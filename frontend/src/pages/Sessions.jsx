@@ -52,10 +52,9 @@ export default function Sessions({ gameType = null } = {}) {
   const [billingResumeSessionId, setBillingResumeSessionId] = useState(null);
   const [clearSessionTarget, setClearSessionTarget] = useState(null);
   const [exhaustionTarget, setExhaustionTarget] = useState(null);
-  const [timerPromptTarget, setTimerPromptTarget] = useState(null);
   const dismissedExhaustionIdRef = useRef(null);
-  const dismissedTimerPromptIdRef = useRef(null);
-  const notifiedTimerPromptIdRef = useRef(null);
+  // Track notifications per session so simultaneous expiries are handled independently.
+  const notifiedTimerPromptIdsRef = useRef(new Set());
   const navigate = useNavigate();
 
   const load = async () => {
@@ -71,11 +70,13 @@ export default function Sessions({ gameType = null } = {}) {
     const pendingTimerPrompts = can("manage_sessions")
       ? scopedSessions.filter((x) => x.game_timer_enabled && x.timer_mode === "awaiting_decision")
       : [];
-    if (pendingTimerPrompts.length === 0) dismissedTimerPromptIdRef.current = null;
-    const timerPrompt = pendingTimerPrompts.find((x) => x.id !== dismissedTimerPromptIdRef.current);
-    setTimerPromptTarget(timerPrompt || null);
-    if (timerPrompt && notifiedTimerPromptIdRef.current !== timerPrompt.id) {
-      notifiedTimerPromptIdRef.current = timerPrompt.id;
+    const pendingTimerPromptIds = new Set(pendingTimerPrompts.map((x) => x.id));
+
+    // Notify independently for every session that has reached zero.
+    pendingTimerPrompts.forEach((timerPrompt) => {
+      if (notifiedTimerPromptIdsRef.current.has(timerPrompt.id)) return;
+
+      notifiedTimerPromptIdsRef.current.add(timerPrompt.id);
       toast.info(`Game time finished · Table ${timerPrompt.table_number}`, {
         description: `${timerPrompt.table?.table_name || "Table"} · ${(timerPrompt.game_type || "snooker").replaceAll("_", " ")}`,
         duration: 10000,
@@ -84,8 +85,12 @@ export default function Sessions({ gameType = null } = {}) {
           onClick: () => navigate("/sessions"),
         },
       });
-    }
-    if (!timerPrompt) notifiedTimerPromptIdRef.current = null;
+    });
+
+    // Reset only after that specific session leaves the expired state.
+    notifiedTimerPromptIdsRef.current.forEach((id) => {
+      if (!pendingTimerPromptIds.has(id)) notifiedTimerPromptIdsRef.current.delete(id);
+    });
     const exhausted = can("manage_sessions")
       ? scopedSessions.find((x) => x.membership_exhausted && x.id !== dismissedExhaustionIdRef.current)
       : null;
@@ -157,8 +162,6 @@ export default function Sessions({ gameType = null } = {}) {
     try {
       await api.post(`/sessions/${session.id}/timer/continue`);
       toast.success("Count-up timer started · ₹5 per minute");
-      dismissedTimerPromptIdRef.current = session.id;
-      setTimerPromptTarget(null);
       await load();
     } catch (e) {
       toast.error(formatApiErrorDetail(e.response?.data?.detail));
@@ -169,8 +172,6 @@ export default function Sessions({ gameType = null } = {}) {
     try {
       await api.post(`/sessions/${session.id}/timer/extend`, { duration_minutes: durationMinutes });
       toast.success(`${durationMinutes}-minute timer started`);
-      dismissedTimerPromptIdRef.current = session.id;
-      setTimerPromptTarget(null);
       await load();
     } catch (e) {
       toast.error(formatApiErrorDetail(e.response?.data?.detail));
@@ -178,8 +179,6 @@ export default function Sessions({ gameType = null } = {}) {
   };
 
   const endExpiredTimer = async (session) => {
-    dismissedTimerPromptIdRef.current = session.id;
-    setTimerPromptTarget(null);
     await openEndModal(session);
   };
 
@@ -418,7 +417,7 @@ export default function Sessions({ gameType = null } = {}) {
                   ))}
                 </div>
               </div>
-              <div className="p-6 pt-2 flex gap-3">
+              <div className="p-4 sm:p-6 pt-2 grid grid-cols-2 sm:flex gap-2 sm:gap-3">
                 {can("manage_sessions") && <>
                   <button
                     onClick={() => setAddSnack(s)}
@@ -474,46 +473,70 @@ export default function Sessions({ gameType = null } = {}) {
                   </button>
                 )}
               </div>
-              {can("manage_sessions") && timerPromptTarget?.id === s.id && (
-                <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/45 backdrop-blur-md p-4 sm:p-6">
-                  <div className="w-full max-w-md scale-[0.88] origin-center rounded-2xl border border-amber-500/50 bg-[#111111]/95 p-5 sm:p-6 space-y-4 shadow-[0_18px_60px_rgba(0,0,0,0.75)]">
-                    <div className="flex items-center gap-2 text-xs uppercase tracking-[0.2em] text-amber-400 font-bold">
+              {can("manage_sessions") && s.game_timer_enabled && s.timer_mode === "awaiting_decision" && (
+                <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/45 backdrop-blur-md p-2">
+                  <div className="w-full max-w-[360px] rounded-xl border border-amber-500/50 bg-[#111111]/95 p-5 space-y-3 shadow-[0_12px_36px_rgba(0,0,0,0.7)]">
+                    <div className="flex items-center gap-2 text-[9px] uppercase tracking-[0.16em] text-amber-400 font-bold">
                       <span className="h-2 w-2 rounded-full bg-amber-400 animate-pulse" />
                       Game time completed
                     </div>
-                    <h3 className="text-xl font-bold">Continue playing?</h3>
-                    <div className="grid grid-cols-3 gap-2 rounded-xl border border-[#303030] bg-[#191919] p-3">
-                      <div>
-                        <div className="text-[10px] uppercase tracking-wider text-gray-500">Table No.</div>
-                        <div className="font-semibold text-white">{s.table_number}</div>
+                    <h3 className="text-base font-bold">Continue playing?</h3>
+                    <div className="grid grid-cols-3 gap-1.5 rounded-lg border border-[#303030] bg-[#191919] p-2">
+                      <div className="min-w-0">
+                        <div className="text-[8px] uppercase tracking-wider text-gray-500">Table No.</div>
+                        <div className="text-xs font-semibold text-white">{s.table_number}</div>
                       </div>
-                      <div>
-                        <div className="text-[10px] uppercase tracking-wider text-gray-500">Table Name</div>
-                        <div className="font-semibold text-white truncate">{s.table?.table_name || `Table ${s.table_number}`}</div>
+                      <div className="min-w-0">
+                        <div className="text-[8px] uppercase tracking-wider text-gray-500">Table Name</div>
+                        <div className="text-xs font-semibold text-white truncate">{s.table?.table_name || `Table ${s.table_number}`}</div>
                       </div>
-                      <div>
-                        <div className="text-[10px] uppercase tracking-wider text-gray-500">Game</div>
-                        <div className="font-semibold text-white capitalize">{(s.game_type || "snooker").replaceAll("_", " ")}</div>
+                      <div className="min-w-0">
+                        <div className="text-[8px] uppercase tracking-wider text-gray-500">Game</div>
+                        <div className="text-xs font-semibold text-white capitalize truncate">{(s.game_type || "snooker").replaceAll("_", " ")}</div>
                       </div>
                     </div>
-                    <p className="text-sm text-gray-300">
+                    <p className="text-[11px] leading-snug text-gray-300">
                       Selected time has ended. The completed block is frozen. Renew the timer or stop and generate the bill.
                     </p>
-                    <div className="grid grid-cols-2 gap-3">
-                      <button onClick={() => extendTimer(s, 30)} className="h-11 rounded-xl bg-green-700 hover:bg-green-800 text-white font-semibold">Add 30 min</button>
-                      <button onClick={() => extendTimer(s, 60)} className="h-11 rounded-xl bg-green-700 hover:bg-green-800 text-white font-semibold">Add 60 min</button>
-                    </div>
-                    {["snooker", "mini_snooker"].includes(s.game_type) && (
-                      <button onClick={() => continueTimer(s)} className="w-full h-11 rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-200 font-semibold">
-                        Continue normally · ₹5/min
-                      </button>
+
+                    {s.game_type === "ps5" ? (
+                      <>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {[
+                            { minutes: 30, label: "Add 30 min" },
+                            { minutes: 60, label: "Add 1 hour" },
+                            { minutes: 90, label: "Add 1 hour 30 min" },
+                            { minutes: 120, label: "Add 2 hours" },
+                          ].map((option) => (
+                            <button
+                              key={option.minutes}
+                              onClick={() => extendTimer(s, option.minutes)}
+                              className="h-8 rounded-md bg-green-700 hover:bg-green-800 text-xs text-white font-semibold"
+                            >
+                              {option.label}
+                            </button>
+                          ))}
+                        </div>
+                        <button onClick={() => endExpiredTimer(s)} className="w-full h-8 rounded-md bg-red-900/50 hover:bg-red-900/70 border border-red-800 text-xs text-red-100 font-semibold">
+                          End & Generate Bill
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <button onClick={() => extendTimer(s, 30)} className="h-8 rounded-md bg-green-700 hover:bg-green-800 text-xs text-white font-semibold">Add 30 min</button>
+                          <button onClick={() => extendTimer(s, 60)} className="h-8 rounded-md bg-green-700 hover:bg-green-800 text-xs text-white font-semibold">Add 60 min</button>
+                        </div>
+                        {["snooker", "mini_snooker"].includes(s.game_type) && (
+                          <button onClick={() => continueTimer(s)} className="w-full h-8 rounded-md border border-amber-500/40 bg-amber-500/10 text-xs text-amber-200 font-semibold">
+                            Continue normally · ₹5/min
+                          </button>
+                        )}
+                        <button onClick={() => endExpiredTimer(s)} className="w-full h-8 rounded-md bg-red-900/50 hover:bg-red-900/70 border border-red-800 text-xs text-red-100 font-semibold">
+                          Stop and generate bill
+                        </button>
+                      </>
                     )}
-                    <button onClick={() => endExpiredTimer(s)} className="w-full h-11 rounded-xl bg-red-900/50 hover:bg-red-900/70 border border-red-800 text-red-100 font-semibold">
-                      Stop and generate bill
-                    </button>
-                    <button onClick={() => navigate("/sessions")} className="w-full h-10 rounded-xl border border-[#3a3a3a] bg-[#202020] hover:bg-[#292929] text-gray-200 font-semibold">
-                      Go to Sessions
-                    </button>
                   </div>
                 </div>
               )}
@@ -629,9 +652,6 @@ export default function Sessions({ gameType = null } = {}) {
               console.error(e);
             }
 
-            if (endModal?.session?.game_timer_enabled && endModal.session.timer_mode === "awaiting_decision") {
-              dismissedTimerPromptIdRef.current = null;
-            }
             setBillingSessionId(null);
             setBillingResumeSessionId(null);
             setEndModal(null);
@@ -662,9 +682,9 @@ export default function Sessions({ gameType = null } = {}) {
 function Stat({ label, value, accent }) {
   return (
     <div
-      className={`p-3 rounded-xl bg-[#0f0f0f] border ${accent === "green" ? "border-green-700/30" : "border-[#262626]"}`}
+      className={`p-2 sm:p-3 rounded-xl bg-[#0f0f0f] border ${accent === "green" ? "border-green-700/30" : "border-[#262626]"}`}
     >
-      <div className="text-[10px] uppercase tracking-wider text-gray-500 font-bold">
+      <div className="text-[9px] sm:text-[10px] uppercase tracking-wider text-gray-500 font-bold whitespace-nowrap">
         {label}
       </div>
       <div

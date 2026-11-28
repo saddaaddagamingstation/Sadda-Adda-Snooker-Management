@@ -373,6 +373,11 @@ class PS5StationIn(BaseModel):
     table_name: str
     status: Literal["available", "maintenance"] = "available"
 
+class PS5StationUpdate(BaseModel):
+    table_number: Optional[str] = None
+    table_name: Optional[str] = None
+    status: Optional[Literal["available", "maintenance"]] = None
+
 class PS5BookingCreate(BaseModel):
     customer_name: str
     phone: Optional[str] = ""
@@ -1494,6 +1499,66 @@ async def create_ps5_station(body: PS5StationIn, user=Depends(require_permission
     }
     await db.tables.insert_one(station.copy())
     return station
+
+
+@api.put("/ps5-stations/{station_id}")
+async def update_ps5_station(
+    station_id: str,
+    body: PS5StationUpdate,
+    user=Depends(require_permission("manage_ps5")),
+):
+    station = await db.tables.find_one(
+        {"id": station_id, "game_type": "ps5"},
+        {"_id": 0},
+    )
+    if not station:
+        raise HTTPException(status_code=404, detail="PS5 station not found")
+
+    update = {
+        key: value.strip() if isinstance(value, str) else value
+        for key, value in body.model_dump(exclude_unset=True).items()
+        if value is not None
+    }
+    if not update:
+        raise HTTPException(status_code=400, detail="No fields to update")
+
+    if "table_number" in update and not update["table_number"]:
+        raise HTTPException(status_code=400, detail="Station number is required")
+    if "table_name" in update and not update["table_name"]:
+        raise HTTPException(status_code=400, detail="Station name is required")
+
+    if "table_number" in update:
+        duplicate = await db.tables.find_one(
+            {
+                "id": {"$ne": station_id},
+                "table_number": {
+                    "$regex": f"^{__import__('re').escape(update['table_number'])}$",
+                    "$options": "i",
+                },
+            },
+            {"_id": 1},
+        )
+        if duplicate:
+            raise HTTPException(
+                status_code=409,
+                detail="A table or PS5 station with this number already exists",
+            )
+
+    if "status" in update:
+        active_session = await db.sessions.find_one(
+            {"table_id": station_id, "status": "active"},
+            {"_id": 1},
+        )
+        if active_session:
+            raise HTTPException(
+                status_code=409,
+                detail="Cannot change station status while it has an active session",
+            )
+
+    await db.tables.update_one({"id": station_id}, {"$set": update})
+    updated = await db.tables.find_one({"id": station_id}, {"_id": 0})
+    return updated
+
 
 @api.put("/tables/{table_id}")
 async def update_table(table_id: str, body: TableUpdate, user=Depends(require_permission("manage_tables"))):

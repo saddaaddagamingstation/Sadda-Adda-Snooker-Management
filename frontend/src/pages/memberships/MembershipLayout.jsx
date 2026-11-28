@@ -1,4 +1,5 @@
 
+import { useState } from "react";
 import { NavLink, Outlet, Link, useNavigate } from "react-router-dom";
 import {
   LayoutDashboard,
@@ -6,7 +7,9 @@ import {
   Users,
   Gamepad2,
   ArrowLeft,
-  LogOut
+  LogOut,
+  Menu,
+  X,
 } from "lucide-react";
 import { useAuth } from "@/lib/auth";
 
@@ -20,26 +23,66 @@ const links = [
 export default function MembershipLayout() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
+  const [menuOpen, setMenuOpen] = useState(false);
+
+  const closeMenu = () => setMenuOpen(false);
+
+  const handleLogout = () => {
+    logout();
+    navigate("/login");
+  };
 
   return (
     <div className="min-h-screen w-full flex bg-[#0A0A0A] text-white overflow-x-hidden">
 
-      {/* Sidebar */}
-      <aside className="w-56 shrink-0 bg-[#0d0d0d] border-r border-[#1c1c1c] min-h-screen flex flex-col">
+      {/* Mobile overlay */}
+      {menuOpen && (
+        <button
+          type="button"
+          aria-label="Close navigation"
+          onClick={closeMenu}
+          className="fixed inset-0 z-40 bg-black/70 backdrop-blur-sm lg:hidden"
+        />
+      )}
 
-        {/* Back to Home - Top */}
-        <div className="p-3 border-b border-[#1c1c1c]">
+      {/* Sidebar */}
+      <aside
+        id="membership-navigation"
+        className={`
+          fixed inset-y-0 left-0 z-50
+          w-72 max-w-[85vw]
+          bg-[#0d0d0d] border-r border-[#1c1c1c]
+          flex flex-col
+          transition-transform duration-300 ease-in-out
+          ${menuOpen ? "translate-x-0" : "-translate-x-full"}
+          lg:sticky lg:top-0 lg:translate-x-0
+          lg:w-56 lg:max-w-none lg:shrink-0
+          lg:h-screen lg:min-h-screen
+        `}
+      >
+        {/* Back to Home */}
+        <div className="p-3 border-b border-[#1c1c1c] flex items-center gap-2">
           <Link
             to="/dashboard"
-            className="flex items-center gap-2 text-sm font-medium text-gray-300 hover:text-white px-3 py-2.5 rounded-lg bg-[#1c1c1c] hover:bg-[#252525] transition-colors"
+            onClick={closeMenu}
+            className="flex-1 flex items-center gap-2 text-sm font-medium text-gray-300 hover:text-white px-3 py-3 rounded-lg bg-[#1c1c1c] hover:bg-[#252525] transition-colors"
           >
             <ArrowLeft className="w-4 h-4" />
             Back to Home
           </Link>
+
+          <button
+            type="button"
+            onClick={closeMenu}
+            aria-label="Close menu"
+            className="lg:hidden p-3 rounded-lg bg-[#1c1c1c] text-gray-300"
+          >
+            <X className="w-5 h-5" />
+          </button>
         </div>
 
-        {/* Membership Branding */}
-        <div className="p-4 border-b border-[#1c1c1c]">
+        {/* Branding */}
+        <div className="p-5 border-b border-[#1c1c1c]">
           <div className="text-xl font-bold">CUE OPS</div>
           <div className="text-xs text-green-500 uppercase tracking-[.2em] mt-1">
             Memberships
@@ -47,14 +90,15 @@ export default function MembershipLayout() {
         </div>
 
         {/* Navigation */}
-        <nav className="flex-1 px-3 py-4 space-y-1">
+        <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
           {links.map(({ to, label, icon: Icon, end }) => (
             <NavLink
               key={to}
               to={to}
               end={end}
+              onClick={closeMenu}
               className={({ isActive }) =>
-                `flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium ${
+                `flex items-center gap-3 px-3 py-3 rounded-lg text-sm font-medium ${
                   isActive
                     ? "bg-green-700/15 text-green-400 border border-green-700/30"
                     : "text-gray-400 hover:bg-[#1c1c1c] hover:text-white border border-transparent"
@@ -74,11 +118,8 @@ export default function MembershipLayout() {
           </div>
 
           <button
-            onClick={() => {
-              logout();
-              navigate("/login");
-            }}
-            className="w-full flex items-center gap-2 px-3 py-2 text-sm text-gray-400 hover:text-red-300"
+            onClick={handleLogout}
+            className="w-full flex items-center gap-2 px-3 py-3 text-sm text-gray-400 hover:text-red-300 rounded-lg hover:bg-red-900/10"
           >
             <LogOut className="w-4 h-4" />
             Sign out
@@ -86,13 +127,27 @@ export default function MembershipLayout() {
         </div>
       </aside>
 
-      {/* Main Content */}
+      {/* Main content */}
       <div className="flex-1 min-w-0 w-0 flex flex-col">
-        <header className="h-16 shrink-0 border-b border-[#1c1c1c] flex items-center px-5 sm:px-8">
-          <h1 className="font-bold text-xl">Membership Management</h1>
+
+        <header className="h-16 shrink-0 border-b border-[#1c1c1c] flex items-center gap-3 px-4 sm:px-6 lg:px-8 bg-[#0A0A0A]">
+          <button
+            type="button"
+            onClick={() => setMenuOpen(true)}
+            aria-label="Open membership navigation"
+            aria-controls="membership-navigation"
+            aria-expanded={menuOpen}
+            className="lg:hidden p-2.5 rounded-lg bg-[#141414] border border-[#262626] hover:bg-[#1c1c1c]"
+          >
+            <Menu className="w-5 h-5" />
+          </button>
+
+          <h1 className="font-bold text-lg sm:text-xl truncate">
+            Membership Management
+          </h1>
         </header>
 
-        <main className="w-full min-w-0 flex-1 p-5 sm:p-8">
+        <main className="w-full min-w-0 flex-1 p-4 sm:p-6 lg:p-8">
           <div className="w-full max-w-[1600px] mx-auto min-w-0">
             <Outlet />
           </div>

@@ -10,6 +10,7 @@ import {
   X,
   Clock,
   Play,
+  CheckCircle2,
   ChevronDown,
   Gamepad2,
 } from "lucide-react";
@@ -107,6 +108,7 @@ export default function Tables() {
   const { can } = useAuth();
   const navigate = useNavigate();
   const isAdmin = can("manage_tables");
+  const canManagePS5 = can("manage_ps5");
   const canSession = can("manage_sessions");
   const [tables, setTables] = useState([]);
   const [sessions, setSessions] = useState([]);
@@ -117,7 +119,7 @@ export default function Tables() {
   const [searchParams, setSearchParams] = useSearchParams();
   const foodOrderId = searchParams.get("food_order");
   const [modal, setModal] = useState(null); // regular table create/edit
-  const [ps5Modal, setPs5Modal] = useState(false);
+  const [ps5Modal, setPs5Modal] = useState(null);
   const [startModal, setStartModal] = useState(null); // table object
   useTimer();
 
@@ -188,13 +190,24 @@ export default function Tables() {
 
   const savePS5Station = async (form) => {
     try {
-      await api.post("/ps5-stations", {
+      const payload = {
         table_number: form.table_number.trim(),
         table_name: form.table_name.trim(),
-        status: form.status,
-      });
-      toast.success("PS5 station added");
-      setPs5Modal(false);
+      };
+
+      // Do not send a status change while this station has an active session.
+      if (!form.active_session) payload.status = form.status;
+
+      if (form.id) {
+        await api.put(`/ps5-stations/${form.id}`, payload);
+        toast.success("PS5 station updated");
+      } else {
+        payload.status = form.status;
+        await api.post("/ps5-stations", payload);
+        toast.success("PS5 station added");
+      }
+
+      setPs5Modal(null);
       await load();
     } catch (e) {
       toast.error(formatApiErrorDetail(e.response?.data?.detail));
@@ -256,12 +269,9 @@ export default function Tables() {
   };
 
   return (
-    <div className="space-y-6" data-testid="tables-page">
+    <div className="space-y-4" data-testid="tables-page">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <div className="text-xs uppercase tracking-[0.25em] text-green-500 font-bold mb-2">
-            Floor Plan
-          </div>
           <h1 className="text-3xl sm:text-4xl font-bold tracking-tight">
             Game Tables
           </h1>
@@ -347,7 +357,7 @@ export default function Tables() {
         </div>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
         {filtered.length === 0 ? (
           <div className="col-span-full min-h-[280px] flex flex-col items-center justify-center text-center">
             <div className="w-16 h-16 rounded-2xl bg-[#141414] border border-[#262626] flex items-center justify-center mb-4">
@@ -378,19 +388,11 @@ export default function Tables() {
               <div
                 key={t.id}
                 data-testid={`table-card-${t.table_number}`}
-                className={`relative overflow-hidden rounded-2xl bg-[#141414] border p-6 flex flex-col justify-between min-h-[220px] transition-all ${t.status === "running" ? `${timerColor?.border || "border-amber-500/40"} ${timerColor?.shadow || "shadow-[0_0_24px_rgba(245,158,11,0.12)]"}` : "border-[#262626] hover:border-green-700/40"}`}
+                className={`relative overflow-hidden rounded-xl bg-[#141414] border p-4 flex flex-col justify-between min-h-[190px] xl:h-[225px] xl:min-h-0 transition-all ${t.status === "running" ? `${timerColor?.border || "border-amber-500/40"} ${timerColor?.shadow || "shadow-[0_0_24px_rgba(245,158,11,0.12)]"}` : "border-[#262626] hover:border-green-700/40"}`}
               >
-                <div className="flex items-start justify-between">
-                  <div>
-                    <div className="text-xs uppercase tracking-[0.2em] text-gray-500 font-bold">
-                      {t.table_name} · {t.game_type === "ps5" ? "PS5 Station" : `${(t.table_size || (["pool", "mini_snooker"].includes(t.game_type) ? "small" : "large")) === "small" ? "Small" : "Large"} Table` }
-                    </div>
-                    <div className="text-3xl font-bold mt-1 font-mono">
-                      {t.table_number}
-                    </div>
-                  </div>
+                <div className="flex flex-col items-start gap-1.5">
                   <span
-                    className={`px-3 py-1 rounded-full text-xs uppercase font-bold tracking-wider border ${
+                    className={`shrink-0 px-3 py-1 rounded-full text-xs uppercase font-bold tracking-wider border ${
                       isPaused
                         ? "bg-amber-500/10 text-amber-400 border-amber-500/30"
                         : STATUS_STYLES[t.status]
@@ -398,13 +400,19 @@ export default function Tables() {
                   >
                     {isPaused ? "paused" : t.status}
                   </span>
+                  <div className="text-2xl font-bold font-mono leading-tight">
+                    {t.table_number}
+                  </div>
+                  <div className="w-full text-xs uppercase tracking-[0.2em] text-gray-500 font-bold leading-snug line-clamp-2">
+                    {t.table_name} · {t.game_type === "ps5" ? "PS5 Station" : `${(t.table_size || (["pool", "mini_snooker"].includes(t.game_type) ? "small" : "large")) === "small" ? "Small" : "Large"} Table`}
+                  </div>
                 </div>
                 {isRunning ? (
-                  <div className={`mt-4 p-3 rounded-xl ${timerColor?.panel || "bg-amber-500/5"} border ${timerColor?.border || "border-amber-500/20"}`}>
-                    <div className={`flex items-center gap-2 text-xs ${timerColor?.text || "text-amber-300/80"}`}>
+                  <div className={`mt-2 p-2 rounded-lg ${timerColor?.panel || "bg-amber-500/5"} border ${timerColor?.border || "border-amber-500/20"}`}>
+                    <div className={`flex items-center gap-2 text-[11px] ${timerColor?.text || "text-amber-300/80"}`}>
                       <Clock className="w-3.5 h-3.5 pulse-dot" /> RUNNING
                     </div>
-                    <div className={`text-2xl font-mono font-bold mt-1 ${timerColor?.text || "text-amber-300"}`}>
+                    <div className={`text-lg font-mono font-bold mt-0.5 ${timerColor?.text || "text-amber-300"}`}>
                       {elapsed(active)}
                     </div>
                     {active.customer_name && (
@@ -414,8 +422,8 @@ export default function Tables() {
                     )}
                   </div>
                 ) : isPaused ? (
-                  <div className={`mt-4 p-3 rounded-xl ${timerColor?.panel || "bg-amber-500/5"} border ${timerColor?.border || "border-amber-500/20"}`}>
-                    <div className={`flex items-center gap-2 text-xs ${timerColor?.text || "text-amber-300/80"}`}>
+                  <div className={`mt-2 p-2 rounded-lg ${timerColor?.panel || "bg-amber-500/5"} border ${timerColor?.border || "border-amber-500/20"}`}>
+                    <div className={`flex items-center gap-2 text-[11px] ${timerColor?.text || "text-amber-300/80"}`}>
                       <Clock className="w-3.5 h-3.5" /> PAUSED
                     </div>
 
@@ -425,21 +433,13 @@ export default function Tables() {
                         : "No frame running"}
                     </div>
                   </div>
-                ) : (
-                  <div className="mt-4">
-                    <div className="text-xs uppercase tracking-wider text-gray-500">Supported Games</div>
-                    <div className="text-sm font-semibold text-green-400 mt-2">
-                      {(t.supported_games || (t.game_type === "ps5" ? ["ps5"] : (t.table_size === "small" || ["pool", "mini_snooker"].includes(t.game_type) ? ["pool", "mini_snooker"] : ["snooker"]))).map((g) => g.replaceAll("_", " ").toUpperCase()).join(" · ")}
-                    </div>
-                    <div className="text-xs text-gray-500 mt-1">Game and pricing are selected when a session starts</div>
-                  </div>
-                )}
-                <div className="mt-4 flex gap-2">
+                ) : null}
+                <div className={`${active ? "mt-auto pt-3" : "mt-3"} flex gap-2`}>
                   {t.status === "available" && canSession && (
                     <button
                       data-testid={`start-session-${t.table_number}`}
                       onClick={() => setStartModal(t)}
-                      className="flex-1 h-10 rounded-lg bg-green-700 hover:bg-green-800 text-white text-sm font-semibold flex items-center justify-center gap-2"
+                      className="flex-1 h-8 rounded-lg bg-green-700 hover:bg-green-800 text-white text-sm font-semibold flex items-center justify-center gap-2"
                     >
                       <Play className="w-4 h-4" /> Start
                     </button>
@@ -447,29 +447,50 @@ export default function Tables() {
                   {t.status === "running" && canSession && (
                     <button
                       onClick={() => navigate("/sessions")}
-                      className="flex-1 h-10 rounded-lg bg-amber-600/20 border border-amber-500/40 text-amber-300 text-sm font-semibold"
+                      className="flex-1 h-8 rounded-lg bg-amber-600/20 border border-amber-500/40 text-amber-300 text-sm font-semibold"
                     >
                       View Session
                     </button>
                   )}
-                  {isAdmin && (
+                  {(isAdmin || (t.game_type === "ps5" && canManagePS5)) && (
                     <>
-                      {t.game_type !== "ps5" && (
+                      {t.game_type === "ps5" ? (
+                        canManagePS5 && (
+                          <button
+                            data-testid={`edit-ps5-${t.table_number}`}
+                            aria-label={`Edit PS5 station ${t.table_number}`}
+                            onClick={() => setPs5Modal({
+                              edit: t,
+                              form: {
+                                ...t,
+                                active_session: Boolean(active),
+                              },
+                            })}
+                            className="h-8 w-8 rounded-lg bg-[#1c1c1c] border border-[#262626] text-gray-300 hover:text-white flex items-center justify-center"
+                          >
+                            <Pencil className="w-4 h-4" />
+                          </button>
+                        )
+                      ) : (
+                        isAdmin && (
+                          <button
+                            data-testid={`edit-table-${t.table_number}`}
+                            onClick={() => setModal({ edit: t, form: t })}
+                            className="h-8 w-8 rounded-lg bg-[#1c1c1c] border border-[#262626] text-gray-300 hover:text-white flex items-center justify-center"
+                          >
+                            <Pencil className="w-4 h-4" />
+                          </button>
+                        )
+                      )}
+                      {isAdmin && (
                         <button
-                          data-testid={`edit-table-${t.table_number}`}
-                          onClick={() => setModal({ edit: t, form: t })}
-                          className="h-10 w-10 rounded-lg bg-[#1c1c1c] border border-[#262626] text-gray-300 hover:text-white flex items-center justify-center"
+                          data-testid={`delete-table-${t.table_number}`}
+                          onClick={() => remove(t.id)}
+                          className="h-8 w-8 rounded-lg bg-[#1c1c1c] border border-[#262626] text-gray-300 hover:text-red-400 flex items-center justify-center"
                         >
-                          <Pencil className="w-4 h-4" />
+                          <Trash2 className="w-4 h-4" />
                         </button>
                       )}
-                      <button
-                        data-testid={`delete-table-${t.table_number}`}
-                        onClick={() => remove(t.id)}
-                        className="h-10 w-10 rounded-lg bg-[#1c1c1c] border border-[#262626] text-gray-300 hover:text-red-400 flex items-center justify-center"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
                     </>
                   )}
                 </div>
@@ -488,8 +509,14 @@ export default function Tables() {
         </Modal>
       )}
       {ps5Modal && (
-        <Modal title="Add PS5 Station" onClose={() => setPs5Modal(false)}>
-          <PS5StationForm onSubmit={savePS5Station} />
+        <Modal
+          title={ps5Modal.edit ? "Edit PS5 Station" : "Add PS5 Station"}
+          onClose={() => setPs5Modal(null)}
+        >
+          <PS5StationForm
+            initial={ps5Modal.form}
+            onSubmit={savePS5Station}
+          />
         </Modal>
       )}
       {startModal && (
@@ -602,12 +629,15 @@ function TableForm({ initial, onSubmit }) {
   );
 }
 
-function PS5StationForm({ onSubmit }) {
+function PS5StationForm({ initial, onSubmit }) {
   const [f, setF] = useState({
-    table_number: "",
-    table_name: "",
-    status: "available",
+    table_number: initial?.table_number || "",
+    table_name: initial?.table_name || "",
+    status: initial?.status === "maintenance" ? "maintenance" : "available",
+    id: initial?.id || null,
+    active_session: Boolean(initial?.active_session),
   });
+  const isEditing = Boolean(f.id);
 
   return (
     <form
@@ -638,23 +668,30 @@ function PS5StationForm({ onSubmit }) {
           className="form-input"
         />
       </Field>
-      <Field label="Status">
-        <select
-          value={f.status}
-          onChange={(e) => setF({ ...f, status: e.target.value })}
-          data-testid="ps5-station-status"
-          className="form-input"
-        >
-          <option value="available">Available</option>
-          <option value="maintenance">Maintenance</option>
-        </select>
-      </Field>
+      {!f.active_session && (
+        <Field label="Status">
+          <select
+            value={f.status}
+            onChange={(e) => setF({ ...f, status: e.target.value })}
+            data-testid="ps5-station-status"
+            className="form-input"
+          >
+            <option value="available">Available</option>
+            <option value="maintenance">Maintenance</option>
+          </select>
+        </Field>
+      )}
+      {f.active_session && (
+        <p className="text-xs text-amber-400/90">
+          This station has an active session. Its status cannot be changed until the session ends.
+        </p>
+      )}
       <button
         type="submit"
         data-testid="ps5-station-submit"
         className="w-full h-12 rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-semibold"
       >
-        Add PS5 Station
+        {isEditing ? "Save Changes" : "Add PS5 Station"}
       </button>
       <style>{`.form-input{width:100%;height:46px;padding:0 14px;border-radius:10px;background:#0f0f0f;border:1px solid #262626;color:#fff;outline:none}.form-input:focus{border-color:#2563eb}`}</style>
     </form>
