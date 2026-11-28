@@ -2,9 +2,9 @@ import asyncio
 import time
 import secrets
 import hashlib
+import hmac
 import smtplib
 from email.message import EmailMessage
-from urllib.parse import quote
 from pymongo.errors import DuplicateKeyError
 from dotenv import load_dotenv
 from pathlib import Path
@@ -102,7 +102,7 @@ def validate_password_strength(password: str):
         raise HTTPException(status_code=400, detail="Password must contain at least one symbol")
 
 
-def _send_password_reset_email_sync(recipient: str, reset_url: str):
+def _send_password_otp_email_sync(recipient: str, otp: str):
     smtp_host = os.environ.get("SMTP_HOST", "smtp.gmail.com")
     smtp_port = int(os.environ.get("SMTP_PORT", "587"))
     smtp_user = os.environ.get("SMTP_USER")
@@ -113,24 +113,25 @@ def _send_password_reset_email_sync(recipient: str, reset_url: str):
         raise RuntimeError("SMTP_USER, SMTP_PASSWORD, and SMTP_FROM must be configured")
 
     message = EmailMessage()
-    message["Subject"] = "Reset your Sadda Adda Snooker password"
+    message["Subject"] = "Sadda Adda Snooker - Password Reset OTP"
     message["From"] = sender
     message["To"] = recipient
     message.set_content(
-        "We received a request to reset your Sadda Adda Snooker password.\\n\\n"
-        f"Use this link within 1 hour: {reset_url}\\n\\n"
+        f"Your Sadda Adda Snooker password reset OTP is: {otp}\n\n"
+        "This code expires in 5 minutes.\n"
+        "Do not share this code with anyone.\n\n"
         "If you did not request this, you can ignore this email."
     )
-    message.add_alternative(
-        f"""<!doctype html>
+    html = f"""<!doctype html>
 <html><body style="font-family:Arial,sans-serif;color:#222;line-height:1.6">
-  <h2>Password reset request</h2>
-  <p>We received a request to reset your Sadda Adda Snooker password.</p>
-  <p><a href="{reset_url}" style="display:inline-block;padding:12px 18px;background:#171717;color:#fff;text-decoration:none;border-radius:6px">Reset password</a></p>
-  <p>This link expires in 1 hour. If you did not request this, you can ignore this email.</p>
-</body></html>""",
-        subtype="html",
-    )
+  <h2>Password reset</h2>
+  <p>Your Sadda Adda Snooker verification code is:</p>
+  <div style="font-size:32px;font-weight:bold;letter-spacing:8px;background:#f3f4f6;padding:18px;text-align:center">{otp}</div>
+  <p>This code expires in <b>5 minutes</b>.</p>
+  <p>Never share this code with anyone.</p>
+  <p>If you did not request this, ignore this email.</p>
+</body></html>"""
+    message.add_alternative(html, subtype="html")
 
     with smtplib.SMTP(smtp_host, smtp_port, timeout=20) as server:
         server.ehlo()
@@ -140,8 +141,9 @@ def _send_password_reset_email_sync(recipient: str, reset_url: str):
         server.send_message(message)
 
 
-async def send_password_reset_email(recipient: str, reset_url: str):
-    await asyncio.to_thread(_send_password_reset_email_sync, recipient, reset_url)
+async def send_password_otp_email(recipient: str, otp: str):
+    await asyncio.to_thread(_send_password_otp_email_sync, recipient, otp)
+
 
 def create_token(user_id: str, email: str, role: str, days: int = 7) -> str:
     payload = {
@@ -356,6 +358,10 @@ class LoginReq(BaseModel):
 
 class ForgotReq(BaseModel):
     email: EmailStr
+
+class VerifyResetOTPReq(BaseModel):
+    email: EmailStr
+    otp: str = Field(pattern=r"^\d{6}$")
 
 class ResetReq(BaseModel):
     token: str
@@ -1015,74 +1021,186 @@ async def logout(user=Depends(get_current_user)):
 
 @api.post("/auth/forgot-password")
 async def forgot(req: ForgotReq):
-    user = await db.users.find_one({"email": req.email.lower()})
-    if user:
-        raw_token = secrets.token_urlsafe(32)
-        token_hash = hashlib.sha256(raw_token.encode()).hexdigest()
+    email = req.email.lower()
+    now = now_utc()
 
-        # Only the newest outstanding reset link remains valid.
-        await db.password_resets.update_many(
-            {"user_id": user["id"], "used": False},
+    # Same response for existing and non-existing accounts.
+    generic_response = {
+        "ok": True,
+        "message": "If an admin account exists, an OTP has been sent."
+    }
+
+    # Only admin accounts can recover their password through email OTP.
+    user = await db.users.find_one({"email": email, "role": "admin"})
+    if not user:
+        return generic_response
+
+    # One OTP email request per admin every 60 seconds.
+    recent_request = await db.password_resets.find_one({
+        "user_id": user["id"],
+        "created_at": {"$gt": now - timedelta(seconds=60)}
+    })
+    if recent_request:
+        return generic_response
+
+    # Invalidate previous recovery requests for this admin.
+    await db.password_resets.update_many(
+        {"user_id": user["id"], "used": False},
+        {"$set": {"used": True}}
+    )
+
+    otp = f"{secrets.randbelow(1_000_000):06d}"
+    # Use a keyed hash because a six-digit OTP has low entropy.
+    otp_hash = hmac.new(
+        JWT_SECRET.encode("utf-8"), otp.encode("utf-8"), hashlib.sha256
+    ).hexdigest()
+
+    recovery_record = {
+        "user_id": user["id"],
+        "email": email,
+        "otp_hash": otp_hash,
+        "otp_expires_at": now + timedelta(minutes=5),
+        "otp_attempts": 0,
+        "verified": False,
+        "token_hash": None,
+        "expires_at": None,
+        "used": False,
+        "created_at": now,
+    }
+    inserted = await db.password_resets.insert_one(recovery_record)
+
+    try:
+        await send_password_otp_email(email, otp)
+    except Exception:
+        logging.exception("Failed to send admin password reset OTP")
+        await db.password_resets.update_one(
+            {"_id": inserted.inserted_id},
             {"$set": {"used": True}}
         )
-        await db.password_resets.insert_one({
-            "token_hash": token_hash,
-            "user_id": user["id"],
-            "expires_at": now_utc() + timedelta(hours=1),
+        raise HTTPException(
+            status_code=503,
+            detail="Unable to send OTP right now. Please try again later."
+        )
+
+    return generic_response
+
+
+@api.post("/auth/verify-reset-otp")
+async def verify_reset_otp(req: VerifyResetOTPReq):
+    email = req.email.lower()
+    now = now_utc()
+
+    record = await db.password_resets.find_one(
+        {
+            "email": email,
             "used": False,
-        })
+            "verified": False,
+            "otp_expires_at": {"$gt": now},
+            "otp_attempts": {"$lt": 5},
+        },
+        sort=[("created_at", -1)]
+    )
 
-        frontend_url = os.environ.get(
-            "FRONTEND_URL",
-            "https://snooker-club-production.vercel.app"
-        ).rstrip("/")
-        reset_url = f"{frontend_url}/reset-password?token={quote(raw_token)}"
+    if not record:
+        raise HTTPException(
+            status_code=400,
+            detail="OTP is invalid or expired. Request a new OTP."
+        )
 
-        try:
-            await send_password_reset_email(user["email"], reset_url)
-        except Exception:
-            logging.exception("Failed to send password reset email")
-            # Keep the response generic so account existence is not disclosed.
-            raise HTTPException(
-                status_code=503,
-                detail="Unable to send the reset email right now. Please try again later."
-            )
+    submitted_hash = hmac.new(
+        JWT_SECRET.encode("utf-8"), req.otp.encode("utf-8"), hashlib.sha256
+    ).hexdigest()
 
-    return {"ok": True, "message": "If the email exists, a reset link has been sent."}
+    if not hmac.compare_digest(submitted_hash, record["otp_hash"]):
+        await db.password_resets.update_one(
+            {
+                "_id": record["_id"],
+                "used": False,
+                "verified": False,
+                "otp_attempts": {"$lt": 5},
+            },
+            {"$inc": {"otp_attempts": 1}}
+        )
+        raise HTTPException(status_code=400, detail="Incorrect OTP.")
+
+    # Exchange the OTP for a short-lived, single-use reset credential.
+    reset_token = secrets.token_urlsafe(32)
+    token_hash = hashlib.sha256(reset_token.encode("utf-8")).hexdigest()
+
+    result = await db.password_resets.update_one(
+        {
+            "_id": record["_id"],
+            "used": False,
+            "verified": False,
+            "otp_attempts": {"$lt": 5},
+            "otp_expires_at": {"$gt": now_utc()},
+        },
+        {
+            "$set": {
+                "verified": True,
+                "token_hash": token_hash,
+                "expires_at": now_utc() + timedelta(minutes=10),
+                "otp_hash": None,
+            }
+        }
+    )
+
+    if result.modified_count != 1:
+        raise HTTPException(
+            status_code=400,
+            detail="OTP expired or already used. Request a new OTP."
+        )
+
+    return {
+        "ok": True,
+        "reset_token": reset_token,
+        "message": "OTP verified successfully."
+    }
 
 
 @api.post("/auth/reset-password")
 async def reset(req: ResetReq):
     validate_password_strength(req.password)
 
-    token_hash = hashlib.sha256(req.token.encode()).hexdigest()
-    rec = await db.password_resets.find_one_and_update(
+    token_hash = hashlib.sha256(req.token.encode("utf-8")).hexdigest()
+    now = now_utc()
+
+    # Consume the verified reset credential exactly once.
+    record = await db.password_resets.find_one_and_update(
         {
             "token_hash": token_hash,
+            "verified": True,
             "used": False,
-            "expires_at": {"$gt": now_utc()}
+            "expires_at": {"$gt": now},
         },
         {"$set": {"used": True}},
         return_document=False
     )
 
-    if not rec:
-        raise HTTPException(status_code=400, detail="Invalid or expired token")
+    if not record:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid or expired reset session."
+        )
 
     result = await db.users.update_one(
-        {"id": rec["user_id"]},
+        {"id": record["user_id"], "role": "admin"},
         {"$set": {"password_hash": hash_password(req.password)}}
     )
-    if result.matched_count == 0:
-        raise HTTPException(status_code=400, detail="Invalid or expired token")
 
-    # Invalidate any other outstanding reset links for this account.
+    if result.matched_count != 1:
+        raise HTTPException(status_code=400, detail="Admin account not found.")
+
+    # Invalidate all other outstanding recovery requests for this admin.
     await db.password_resets.update_many(
-        {"user_id": rec["user_id"], "used": False},
+        {"user_id": record["user_id"], "used": False},
         {"$set": {"used": True}}
     )
 
-    return {"ok": True, "message": "Password updated successfully"}
+    # Clear the cached user. Existing stateless JWTs remain valid until expiry.
+    USER_CACHE.pop(record["user_id"], None)
+
+    return {"ok": True, "message": "Admin password updated successfully."}
 
 
 # ---- Users (admin) ----
