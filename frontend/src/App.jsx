@@ -1,7 +1,7 @@
 
 import "@/App.css";
 import "@/index.css";
-import { lazy } from "react";
+import { lazy, Suspense } from "react";
 import AppLoadingScreen from "@/components/states/AppLoadingScreen";
 import PageState from "@/components/states/PageState";
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
@@ -10,6 +10,7 @@ import { AuthProvider, useAuth } from "@/lib/auth";
 import AppLayout from "@/components/AppLayout";
 import Login from "@/pages/Login";
 
+const ForgotPassword = lazy(() => import("@/pages/ForgotPassword"));
 const ResetPassword = lazy(() => import("@/pages/ResetPassword"));
 const Dashboard = lazy(() => import("@/pages/Dashboard"));
 const Tables = lazy(() => import("@/pages/Tables"));
@@ -68,78 +69,81 @@ export default function App() {
           closeButton
         />
 
-        <Routes>
-          {/* Public routes */}
-          <Route path="/login" element={<Login />} />
-          <Route path="/reset-password" element={<ResetPassword />} />
+        <Suspense fallback={<AppLoadingScreen />}>
+          <Routes>
+            {/* Public routes */}
+            <Route path="/login" element={<Login />} />
+            <Route path="/forgot-password" element={<ForgotPassword />} />
+            <Route path="/reset-password" element={<ResetPassword />} />
 
-          {/* Main protected application */}
-          <Route element={<Protected><AppLayout /></Protected>}>
-            <Route path="/" element={<Navigate to="/dashboard" replace />} />
-            <Route path="/dashboard" element={<Dashboard />} />
-            <Route path="/tables" element={<Tables />} />
+            {/* Main protected application */}
+            <Route element={<Protected><AppLayout /></Protected>}>
+              <Route path="/" element={<Navigate to="/dashboard" replace />} />
+              <Route path="/dashboard" element={<Dashboard />} />
+              <Route path="/tables" element={<Tables />} />
+
+              <Route
+                path="/sessions"
+                element={<Protected perm="view_sessions"><Sessions /></Protected>}
+              />
+
+              <Route path="/snacks" element={<Snacks />} />
+
+              <Route
+                path="/reports"
+                element={<Protected perm="view_reports"><Reports /></Protected>}
+              />
+
+              <Route
+                path="/expenses"
+                element={<Protected perm="view_expenses"><Expenses /></Protected>}
+              />
+
+              <Route
+                path="/staff"
+                element={<Protected perm="manage_users"><Staff /></Protected>}
+              />
+
+              <Route
+                path="/settings"
+                element={<Protected perm="view_settings"><Settings /></Protected>}
+              />
+
+              <Route path="/bill/:id" element={<Bill />} />
+              <Route path="/food-orders" element={<FoodOrders />} />
+            </Route>
+
+            {/* PS5 routes */}
+            <Route
+              path="/ps5"
+              element={<Protected perm="view_ps5"><PS5Layout /></Protected>}
+            >
+              <Route index element={<PS5Overview />} />
+              <Route path="bookings" element={<PS5BookingPage />} />
+              <Route path="reservations" element={<PS5Reservations />} />
+              <Route path="live" element={<PS5LiveSessions />} />
+            </Route>
 
             <Route
-              path="/sessions"
-              element={<Protected perm="view_sessions"><Sessions /></Protected>}
+              path="/ps5-bookings"
+              element={<Navigate to="/ps5/bookings" replace />}
             />
 
-            <Route path="/snacks" element={<Snacks />} />
-
+            {/* Membership routes */}
             <Route
-              path="/reports"
-              element={<Protected perm="view_reports"><Reports /></Protected>}
-            />
+              path="/memberships"
+              element={<Protected perm="view_memberships"><MembershipLayout /></Protected>}
+            >
+              <Route index element={<MembershipOverview />} />
+              <Route path="packages" element={<MembershipPackages />} />
+              <Route path="members" element={<MembershipMembers />} />
+              <Route path="game-records" element={<MembershipGameRecords />} />
+            </Route>
 
-            <Route
-              path="/expenses"
-              element={<Protected perm="view_expenses"><Expenses /></Protected>}
-            />
-
-            <Route
-              path="/staff"
-              element={<Protected perm="manage_users"><Staff /></Protected>}
-            />
-
-            <Route
-              path="/settings"
-              element={<Protected perm="view_settings"><Settings /></Protected>}
-            />
-
-            <Route path="/bill/:id" element={<Bill />} />
-            <Route path="/food-orders" element={<FoodOrders />} />
-          </Route>
-
-          {/* PS5 routes */}
-          <Route
-            path="/ps5"
-            element={<Protected perm="view_ps5"><PS5Layout /></Protected>}
-          >
-            <Route index element={<PS5Overview />} />
-            <Route path="bookings" element={<PS5BookingPage />} />
-            <Route path="reservations" element={<PS5Reservations />} />
-            <Route path="live" element={<PS5LiveSessions />} />
-          </Route>
-
-          <Route
-            path="/ps5-bookings"
-            element={<Navigate to="/ps5/bookings" replace />}
-          />
-
-          {/* Membership routes */}
-          <Route
-            path="/memberships"
-            element={<Protected perm="view_memberships"><MembershipLayout /></Protected>}
-          >
-            <Route index element={<MembershipOverview />} />
-            <Route path="packages" element={<MembershipPackages />} />
-            <Route path="members" element={<MembershipMembers />} />
-            <Route path="game-records" element={<MembershipGameRecords />} />
-          </Route>
-
-          {/* Fallback */}
-          <Route path="*" element={<Navigate to="/dashboard" replace />} />
-        </Routes>
+            {/* Fallback */}
+            <Route path="*" element={<Navigate to="/dashboard" replace />} />
+          </Routes>
+        </Suspense>
       </BrowserRouter>
     </AuthProvider>
   );
