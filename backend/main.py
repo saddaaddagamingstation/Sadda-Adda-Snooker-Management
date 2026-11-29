@@ -1,6 +1,9 @@
 import asyncio
 import time
+import hashlib
+import requests
 import secrets
+from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 from dotenv import load_dotenv
 from pathlib import Path
@@ -307,6 +310,14 @@ class GamePricingUpdate(BaseModel):
 
 class LoginReq(BaseModel):
     email: EmailStr
+    password: str
+
+class ForgotPasswordReq(BaseModel):
+    email: EmailStr
+
+
+class ResetPasswordReq(BaseModel):
+    token: str
     password: str
 
 class TableIn(BaseModel):
@@ -949,6 +960,178 @@ async def login(req: LoginReq, request: Request):
         },
     }
 
+
+# ---- Password reset helpers ----
+PASSWORD_RESET_WINDOW_SECONDS = 15 * 60
+PASSWORD_RESET_MAX_PER_IP = 5
+PASSWORD_RESET_MAX_PER_EMAIL = 3
+PASSWORD_RESET_ATTEMPTS = defaultdict(deque)
+
+
+def _password_reset_rate_key(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def check_password_reset_rate_limit(ip: str, email: str):
+    now = time.monotonic()
+    keys = (f"ip:{ip}", f"email:{_password_reset_rate_key(email)}")
+    limits = (PASSWORD_RESET_MAX_PER_IP, PASSWORD_RESET_MAX_PER_EMAIL)
+
+    for key, limit in zip(keys, limits):
+        attempts = PASSWORD_RESET_ATTEMPTS[key]
+        while attempts and now - attempts[0] > PASSWORD_RESET_WINDOW_SECONDS:
+            attempts.popleft()
+        if len(attempts) >= limit:
+            raise HTTPException(
+                status_code=429,
+                detail="Too many password reset requests. Please try again later."
+            )
+
+    for key in keys:
+        PASSWORD_RESET_ATTEMPTS[key].append(now)
+
+
+async def send_password_reset_email(to_email: str, reset_link: str):
+    api_key = os.getenv("MAILJET_API_KEY")
+    secret_key = os.getenv("MAILJET_SECRET_KEY")
+    sender_email = os.getenv("MAILJET_SENDER_EMAIL")
+    if not api_key or not secret_key or not sender_email:
+        raise RuntimeError("Mailjet configuration is incomplete")
+
+    payload = {
+        "Messages": [{
+            "From": {"Email": sender_email, "Name": CLUB_NAME},
+            "To": [{"Email": to_email}],
+            "Subject": "Reset your Sadda Adda Snooker password",
+            "TextPart": (
+                "We received a request to reset your password. "
+                f"Use this link within 30 minutes: {reset_link} "
+                "If you did not request this, you can ignore this email."
+            ),
+            "HTMLPart": (
+                '<div style="font-family:Arial,sans-serif;max-width:560px;'
+                'margin:0 auto;color:#222;line-height:1.6">'
+                f'<h2 style="color:#15803d">{CLUB_NAME}</h2>'
+                '<h3>Password reset request</h3>'
+                '<p>We received a request to reset your account password.</p>'
+                f'<p><a href="{reset_link}" style="display:inline-block;'
+                'padding:12px 20px;background:#15803d;color:#fff;'
+                'text-decoration:none;border-radius:7px;font-weight:bold">'
+                'Reset password</a></p>'
+                '<p>This link expires in 30 minutes and can only be used once.</p>'
+                '<p>If you did not request this, ignore this email.</p>'
+                '</div>'
+            )
+        }]
+    }
+
+    def _send():
+        response = requests.post(
+            "https://api.mailjet.com/v3.1/send",
+            auth=(api_key, secret_key),
+            json=payload,
+            timeout=20,
+        )
+        response.raise_for_status()
+        result = response.json()
+        messages = result.get("Messages") or []
+        if not messages or messages[0].get("Status") != "success":
+            raise RuntimeError("Mailjet did not accept the password reset email")
+        return result
+
+    return await asyncio.to_thread(_send)
+
+
+@api.post("/auth/forgot-password")
+async def forgot_password(req: ForgotPasswordReq, request: Request):
+    email = str(req.email).strip().lower()
+    ip = request.client.host if request.client else "unknown"
+    check_password_reset_rate_limit(ip, email)
+
+    generic_response = {
+        "message": "If an account exists with this email, a password reset link will be sent."
+    }
+
+    user = await db.users.find_one({"email": email}, {"_id": 0, "id": 1, "email": 1})
+    if not user:
+        return generic_response
+
+    frontend_url = (os.getenv("FRONTEND_URL") or "").strip().rstrip("/")
+    if not frontend_url or not frontend_url.startswith("https://"):
+        logger.error("Password reset unavailable: FRONTEND_URL must be a valid HTTPS URL")
+        return generic_response
+
+    raw_token = secrets.token_urlsafe(32)
+    token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+    created_at = now_utc()
+    expires_at = created_at + timedelta(minutes=30)
+
+    # One active reset token per account. Replacing this document invalidates
+    # any previously issued link for the same account.
+    await db.password_reset_tokens.replace_one(
+        {"_id": user["id"]},
+        {
+            "_id": user["id"],
+            "user_id": user["id"],
+            "token_hash": token_hash,
+            "created_at": created_at,
+            "expires_at": expires_at,
+            "used": False,
+        },
+        upsert=True,
+    )
+
+    reset_link = f"{frontend_url}/reset-password?token={raw_token}"
+    try:
+        await send_password_reset_email(email, reset_link)
+    except Exception:
+        logger.exception("Mailjet password reset email failed")
+
+    return generic_response
+
+
+@api.post("/auth/reset-password")
+async def reset_password(req: ResetPasswordReq):
+    validate_password_strength(req.password)
+
+    if not req.token or len(req.token) > 500:
+        raise HTTPException(status_code=400, detail="Reset link is invalid or expired.")
+
+    token_hash = hashlib.sha256(req.token.encode("utf-8")).hexdigest()
+    current_time = now_utc()
+
+    # Atomically consume the token. A second request with the same token fails.
+    reset_record = await db.password_reset_tokens.find_one_and_update(
+        {
+            "token_hash": token_hash,
+            "used": False,
+            "expires_at": {"$gt": current_time},
+        },
+        {"$set": {"used": True, "used_at": current_time}},
+        return_document=ReturnDocument.BEFORE,
+    )
+
+    if not reset_record:
+        raise HTTPException(
+            status_code=400,
+            detail="Reset link is invalid, expired, or already used.",
+        )
+
+    result = await db.users.update_one(
+        {"id": reset_record["user_id"]},
+        {"$set": {"password_hash": hash_password(req.password)}},
+    )
+
+    if result.matched_count == 0:
+        await db.password_reset_tokens.delete_one({"_id": reset_record["_id"]})
+        raise HTTPException(status_code=400, detail="Unable to reset password.")
+
+    await db.password_reset_tokens.delete_one({"_id": reset_record["_id"]})
+    USER_CACHE.pop(reset_record["user_id"], None)
+
+    return {"message": "Password updated successfully."}
+
+
 @api.get("/auth/me")
 async def me(user=Depends(get_current_user)):
     if user.get("role") == "admin":
@@ -1486,13 +1669,13 @@ async def list_categories(user=Depends(require_permission("view_snacks"))):
 
 @api.post("/categories")
 async def create_category(body: CategoryIn, user=Depends(require_permission("manage_snacks"))):
-    name = body.name.strip()
+    name = " ".join((body.name or "").strip().split())
 
     if not name:
         raise HTTPException(status_code=400, detail="Category name is required")
 
     existing = await db.categories.find_one({
-        "name": {"$regex": f"^{name}$", "$options": "i"}
+        "name": {"$regex": f"^{__import__('re').escape(name)}$", "$options": "i"}
     })
 
     if existing:
@@ -1507,6 +1690,64 @@ async def create_category(body: CategoryIn, user=Depends(require_permission("man
     await db.categories.insert_one(category.copy())
 
     return category
+
+
+@api.put("/categories/{category_id}")
+async def update_category(
+    category_id: str,
+    body: CategoryIn,
+    user=Depends(require_permission("manage_snacks"))
+):
+    name = " ".join((body.name or "").strip().split())
+
+    if not name:
+        raise HTTPException(status_code=400, detail="Category name is required")
+
+    category = await db.categories.find_one({"id": category_id}, {"_id": 0})
+    if not category:
+        raise HTTPException(status_code=404, detail="Category not found")
+
+    duplicate = await db.categories.find_one({
+        "name": {"$regex": f"^{__import__('re').escape(name)}$", "$options": "i"},
+        "id": {"$ne": category_id}
+    })
+    if duplicate:
+        raise HTTPException(status_code=400, detail="Category already exists")
+
+    old_name = category["name"]
+    await db.categories.update_one(
+        {"id": category_id},
+        {"$set": {"name": name, "updated_at": iso(now_utc())}}
+    )
+
+    # Keep existing menu items assigned to this category after it is renamed.
+    if old_name != name:
+        await db.snacks.update_many(
+            {"category": old_name},
+            {"$set": {"category": name}}
+        )
+
+    return await db.categories.find_one({"id": category_id}, {"_id": 0})
+
+
+@api.delete("/categories/{category_id}")
+async def delete_category(
+    category_id: str,
+    user=Depends(require_permission("manage_snacks"))
+):
+    category = await db.categories.find_one({"id": category_id}, {"_id": 0})
+    if not category:
+        raise HTTPException(status_code=404, detail="Category not found")
+
+    assigned_count = await db.snacks.count_documents({"category": category["name"]})
+    if assigned_count:
+        raise HTTPException(
+            status_code=400,
+            detail=f'Cannot delete "{category["name"]}" because {assigned_count} menu item(s) still use it. Reassign or delete those items first.'
+        )
+
+    result = await db.categories.delete_one({"id": category_id})
+    return {"deleted": result.deleted_count}
 
 # ---- Snacks ----
 
@@ -5751,6 +5992,8 @@ async def _ps5_reservation_cutoff_worker():
 async def on_startup():
     global _ps5_no_show_task, _ps5_reservation_cutoff_task, _timer_alert_task
     await seed()
+    await db.password_reset_tokens.create_index("token_hash", unique=True, name="idx_password_reset_token_hash")
+    await db.password_reset_tokens.create_index("expires_at", expireAfterSeconds=0, name="ttl_password_reset_expiry")
     await ensure_performance_indexes()
     await db.timer_alerts.create_index("timer_block_id", unique=True)
     await db.timer_alerts.create_index("created_at")
