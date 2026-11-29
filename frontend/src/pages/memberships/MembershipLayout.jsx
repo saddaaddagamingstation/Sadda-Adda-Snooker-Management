@@ -1,5 +1,5 @@
 
-import { useState } from "react";
+import { useState, Suspense } from "react";
 import { NavLink, Outlet, Link, useNavigate } from "react-router-dom";
 import {
   LayoutDashboard,
@@ -149,7 +149,7 @@ export default function MembershipLayout() {
 
         <main className="w-full min-w-0 flex-1 p-4 sm:p-6 lg:p-8">
           <div className="w-full max-w-[1600px] mx-auto min-w-0">
-            <Outlet />
+            <Suspense fallback={<div className="space-y-5 animate-pulse py-2" role="status" aria-label="Loading page"><div className="h-7 w-48 rounded-lg bg-[#1c1c1c]"/><div className="h-4 w-72 max-w-full rounded bg-[#1c1c1c]"/><div className="grid grid-cols-2 xl:grid-cols-4 gap-3">{[0,1,2,3].map(i=><div key={i} className="h-28 rounded-xl border border-[#262626] bg-[#111]"/>)}</div><div className="h-64 rounded-xl border border-[#262626] bg-[#111]"/></div>}><Outlet /></Suspense>
           </div>
         </main>
       </div>

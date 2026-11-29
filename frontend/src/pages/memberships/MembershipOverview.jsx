@@ -3,11 +3,17 @@ import { Link } from "react-router-dom";
 import { Users, UserCheck, UserX, IndianRupee, Plus, Clock3 } from "lucide-react";
 import api, { inr, formatApiErrorDetail } from "@/lib/api";
 import { toast } from "sonner";
+import PageState from "@/components/states/PageState";
+import PageSkeleton from "@/components/states/PageSkeleton";
 
 export default function MembershipOverview() {
   const [data,setData] = useState(null);
-  const load = async () => { try { const r=await api.get("/membership-admin/overview"); setData(r.data); } catch(e) { toast.error(formatApiErrorDetail(e.response?.data?.detail)); } };
+  const [loading,setLoading] = useState(true);
+  const [error,setError] = useState(null);
+  const load = async () => { setLoading(true); setError(null); try { const r=await api.get("/membership-admin/overview"); setData(r.data); } catch(e) { const message=formatApiErrorDetail(e.response?.data?.detail) || "Could not load membership overview."; setError(message); toast.error(message); } finally { setLoading(false); } };
   useEffect(()=>{load();},[]);
+  if (loading && !data) return <PageSkeleton />;
+  if (error && !data) return <PageState type="error" title="Membership overview unavailable" description={error} onRetry={load} />;
   const cards = data ? [
     ["Total Members",data.total_members,Users,"text-white"],
     ["Active Members",data.active_members,UserCheck,"text-green-400"],

@@ -9,22 +9,28 @@ export default function FoodOrders() {
 
   const [orders, setOrders] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
   const [checkoutOrder, setCheckoutOrder] = useState(null);
   const [discount, setDiscount] = useState(0);
   const [paymentMethod, setPaymentMethod] = useState("UPI");
   const [saving, setSaving] = useState(false);
 
-  const loadOrders = async () => {
+  const loadOrders = async ({ silent = false } = {}) => {
     try {
-      setLoading(true);
-
+      if (!silent) setLoading(true);
       const { data } = await api.get("/food-orders/pending");
-
       setOrders(data);
+      setError("");
     } catch (e) {
-      toast.error(
-        formatApiErrorDetail(e.response?.data?.detail)
-      );
+      const message =
+        formatApiErrorDetail(e.response?.data?.detail) ||
+        "Unable to load pending food orders. Please try again.";
+      // A failed background refresh must not replace already displayed orders.
+      if (!silent && orders.length === 0) {
+        setError(message);
+      } else if (!silent) {
+        toast.error(message);
+      }
     } finally {
       setLoading(false);
     }
@@ -32,9 +38,7 @@ export default function FoodOrders() {
 
   useEffect(() => {
     loadOrders();
-
-    const interval = setInterval(loadOrders, 20000);
-
+    const interval = setInterval(() => loadOrders({ silent: true }), 20000);
     return () => clearInterval(interval);
   }, []);
 
@@ -160,11 +164,39 @@ export default function FoodOrders() {
           </div>
 
           <div className="text-xs text-gray-500">
-            Auto-refreshes every 10 seconds
+            Auto-refreshes every 20 seconds
           </div>
         </div>
 
-        {orders.length === 0 ? (
+        {loading ? (
+          <div className="p-5 space-y-4" aria-label="Loading food orders">
+            {Array.from({ length: 3 }).map((_, index) => (
+              <div key={index} className="flex flex-col lg:flex-row gap-5 rounded-xl border border-[#262626] p-5 animate-pulse">
+                <div className="space-y-2 lg:w-48">
+                  <div className="h-4 w-32 rounded bg-[#262626]" />
+                  <div className="h-3 w-20 rounded bg-[#202020]" />
+                </div>
+                <div className="flex-1 flex gap-2">
+                  <div className="h-12 w-24 rounded-lg bg-[#202020]" />
+                  <div className="h-12 w-24 rounded-lg bg-[#202020]" />
+                </div>
+                <div className="h-6 w-20 rounded bg-[#262626]" />
+                <div className="h-10 w-36 rounded-lg bg-[#202020]" />
+              </div>
+            ))}
+          </div>
+        ) : error ? (
+          <div className="p-14 text-center">
+            <div className="font-semibold text-white">Unable to load food orders</div>
+            <div className="text-sm text-gray-400 mt-2">{error}</div>
+            <button
+              onClick={() => loadOrders()}
+              className="mt-5 h-10 px-5 rounded-xl bg-green-700 hover:bg-green-800 text-white text-sm font-semibold"
+            >
+              Retry
+            </button>
+          </div>
+        ) : orders.length === 0 ? (
           <div className="p-14 text-center">
             <div className="text-gray-500">
               No pending food orders

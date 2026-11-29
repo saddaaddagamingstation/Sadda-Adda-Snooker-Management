@@ -1,7 +1,6 @@
 
 import { useEffect, useState } from "react";
 import api from "@/lib/api";
-import { toast } from "sonner";
 
 export const pad = (n) => String(n).padStart(2, "0");
 
@@ -54,9 +53,10 @@ export function usePS5Data(interval = 30000) {
   });
 
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
 
   const load = async (quiet = false) => {
-    if (!quiet) setLoading(true);
+    if (!quiet) { setLoading(true); setError(null); }
 
     try {
       const [t, b, s, m, p] = await Promise.all([
@@ -93,10 +93,10 @@ export function usePS5Data(interval = 30000) {
             players: { 1: 129, 2: 199, 3: 299, 4: 369 },
           },
       });
+      setError(null);
     } catch (e) {
-      toast.error(
-        e.response?.data?.detail || "Could not load PS5 data"
-      );
+      const message = e.response?.data?.detail || "Could not load PS5 data. Check your connection and try again.";
+      if (!quiet) setError(message);
     } finally {
       setLoading(false);
     }
@@ -110,7 +110,7 @@ export function usePS5Data(interval = 30000) {
     return () => clearInterval(t);
   }, []);
 
-  return { ...data, loading, refresh: load };
+  return { ...data, loading, error, refresh: load };
 }
 
 

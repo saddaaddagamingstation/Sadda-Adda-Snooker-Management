@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import api, { inr, formatApiErrorDetail } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import {
@@ -16,6 +16,8 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { useNavigate, useSearchParams } from "react-router-dom";
+import PageSkeleton from "@/components/states/PageSkeleton";
+import PageState from "@/components/states/PageState";
 
 const STATUS_STYLES = {
   available: "bg-green-500/10 text-green-400 border-green-500/30",
@@ -112,6 +114,9 @@ export default function Tables() {
   const canSession = can("manage_sessions");
   const [tables, setTables] = useState([]);
   const [sessions, setSessions] = useState([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
+  const hasLoadedRef = useRef(false);
   const [pricing, setPricing] = useState(null);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState("all");
@@ -131,19 +136,41 @@ export default function Tables() {
     }
   }, [searchParams]);
 
+  // A failed background refresh must not replace already-rendered table data.
+  // Only the first load exposes a full-page error state with a retry action.
   const load = async () => {
-    const [t, s, p] = await Promise.all([
-      api.get("/tables"),
-      api.get("/sessions/active"),
-      api.get("/settings/game-pricing").catch(() => ({ data: null })),
-    ]);
-    setTables(t.data);
-    setSessions(s.data);
-    if (p.data) setPricing(p.data);
+    try {
+      const [t, s, p] = await Promise.all([
+        api.get("/tables"),
+        api.get("/sessions/active"),
+        api.get("/settings/game-pricing").catch(() => ({ data: null })),
+      ]);
+
+      setTables(Array.isArray(t.data) ? t.data : []);
+      setSessions(Array.isArray(s.data) ? s.data : []);
+      if (p.data) setPricing(p.data);
+      hasLoadedRef.current = true;
+      setLoadError(false);
+      return true;
+    } catch (error) {
+      console.error("Tables load failed:", error);
+      if (!hasLoadedRef.current) setLoadError(true);
+      return false;
+    } finally {
+      setIsLoading(false);
+    }
   };
+
+  const retryLoad = async () => {
+    if (!hasLoadedRef.current) setIsLoading(true);
+    await load();
+  };
+
   useEffect(() => {
     load();
-    const tm = setInterval(load, 10000);
+    const tm = setInterval(() => {
+      load();
+    }, 10000);
     return () => clearInterval(tm);
   }, []);
 
@@ -392,6 +419,22 @@ export default function Tables() {
               </div>
             );
           });
+
+  if (isLoading && !hasLoadedRef.current) {
+    return <PageSkeleton />;
+  }
+
+  if (loadError && !hasLoadedRef.current) {
+    return (
+      <PageState
+        type="error"
+        title="Tables unavailable"
+        description="We couldn't load tables and active sessions. Check your connection and try again."
+        onRetry={retryLoad}
+        actionLabel="Retry"
+      />
+    );
+  }
 
   const renderTableSection = (title, items, testId) => items.length > 0 && (
     <section className="space-y-2" data-testid={testId}>

@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Plus, Pencil, Trash2, X, Package, Power } from "lucide-react";
 import api, { inr, formatApiErrorDetail } from "@/lib/api";
+import PageState from "@/components/states/PageState";
+import PageSkeleton from "@/components/states/PageSkeleton";
 
 const EMPTY_FORM = {
   name: "",
@@ -16,6 +18,7 @@ const EMPTY_FORM = {
 export default function MembershipPackages() {
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(null);
   const [saving, setSaving] = useState(false);
   const [deletingId, setDeletingId] = useState(null);
   const [modalOpen, setModalOpen] = useState(false);
@@ -23,11 +26,15 @@ export default function MembershipPackages() {
   const [form, setForm] = useState(EMPTY_FORM);
 
   const load = useCallback(async () => {
+    setLoading(true);
+    setLoadError(null);
     try {
       const r = await api.get("/membership-admin/packages");
       setItems(Array.isArray(r.data) ? r.data : []);
     } catch (e) {
-      toast.error(formatApiErrorDetail(e.response?.data?.detail) || "Could not load packages");
+      const message = formatApiErrorDetail(e.response?.data?.detail) || "Could not load packages.";
+      setLoadError(message);
+      toast.error(message);
     } finally {
       setLoading(false);
     }
@@ -135,8 +142,10 @@ export default function MembershipPackages() {
         </button>
       </div>
 
-      {loading ? (
-        <p className="text-gray-400">Loading packages…</p>
+      {loading && !items.length ? (
+        <PageSkeleton />
+      ) : loadError && !items.length ? (
+        <PageState type="error" title="Packages unavailable" description={loadError} onRetry={load} />
       ) : items.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-[#303030] bg-[#111] p-10 text-center">
           <Package className="mx-auto mb-3 text-gray-500" size={30} />

@@ -42,26 +42,47 @@ export default function Expenses() {
 /* ---------- Expense List ---------- */
 function ExpenseList({ canManage }) {
   const [items, setItems] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
   const [q, setQ] = useState("");
   const [cat, setCat] = useState("");
   const [cats, setCats] = useState({});
   const [edit, setEdit] = useState(null);
 
   const load = async () => {
-    const params = {};
-    if (cat) params.category = cat;
-    const { data } = await api.get("/expenses", { params });
-    setItems(data);
+    try {
+      setLoading(true);
+      setError("");
+      const params = {};
+      if (cat) params.category = cat;
+      const { data } = await api.get("/expenses", { params });
+      setItems(data);
+    } catch (err) {
+      setError(formatApiErrorDetail(err.response?.data?.detail) || "Unable to load expenses. Please try again.");
+    } finally {
+      setLoading(false);
+    }
   };
+
   useEffect(() => { load(); /* eslint-disable-next-line */ }, [cat]);
-  useEffect(() => { api.get("/expenses/categories").then((r) => setCats(r.data.categories || {})); }, []);
+  useEffect(() => {
+    api.get("/expenses/categories")
+      .then((r) => setCats(r.data.categories || {}))
+      .catch((err) => toast.error(formatApiErrorDetail(err.response?.data?.detail) || "Unable to load expense categories"));
+  }, []);
 
   const filtered = items.filter((e) => !q || `${e.category} ${e.subcategory} ${e.vendor_name} ${e.notes}`.toLowerCase().includes(q.toLowerCase()));
   const total = filtered.reduce((s, e) => s + Number(e.amount || 0), 0);
 
   const remove = async (id) => {
     if (!window.confirm("Delete this expense?")) return;
-    await api.delete(`/expenses/${id}`); toast.success("Deleted"); load();
+    try {
+      await api.delete(`/expenses/${id}`);
+      toast.success("Deleted");
+      load();
+    } catch (err) {
+      toast.error(formatApiErrorDetail(err.response?.data?.detail) || "Unable to delete expense");
+    }
   };
 
   return (
@@ -84,6 +105,25 @@ function ExpenseList({ canManage }) {
         <StatBox label="Vendors" value={new Set(filtered.map((x) => x.vendor_name).filter(Boolean)).size} />
       </div>
 
+      {loading ? (
+        <div className="rounded-2xl border border-[#262626] bg-[#141414] p-5 space-y-3" aria-label="Loading expenses">
+          <div className="grid grid-cols-6 gap-4 border-b border-[#262626] pb-3">
+            {Array.from({ length: 6 }).map((_, i) => <div key={i} className="h-3 rounded bg-[#262626] animate-pulse" />)}
+          </div>
+          {Array.from({ length: 6 }).map((_, i) => (
+            <div key={i} className="grid grid-cols-6 gap-4 py-3 border-b border-[#1c1c1c]">
+              {Array.from({ length: 6 }).map((__, j) => <div key={j} className="h-4 rounded bg-[#202020] animate-pulse" />)}
+            </div>
+          ))}
+        </div>
+      ) : error ? (
+        <div className="rounded-2xl border border-red-500/20 bg-[#141414] px-6 py-12 text-center">
+          <h3 className="text-lg font-semibold text-white">Unable to load expenses</h3>
+          <p className="mt-2 text-sm text-gray-400">{error}</p>
+          <button onClick={load} className="mt-5 h-10 px-5 rounded-xl bg-green-700 hover:bg-green-800 text-white text-sm font-semibold">Retry</button>
+        </div>
+      ) : (
+      <>
       <div className="bg-[#141414] border border-[#262626] rounded-2xl overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
@@ -117,6 +157,8 @@ function ExpenseList({ canManage }) {
       </div>
 
       {edit && <EditExpenseModal expense={edit} categories={cats} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); load(); }} />}
+      </>
+      )}
     </div>
   );
 }
@@ -124,6 +166,8 @@ function ExpenseList({ canManage }) {
 /* ---------- Add Expense ---------- */
 function AddExpense({ canManage, onSaved }) {
   const [cats, setCats] = useState({});
+  const [categoriesLoading, setCategoriesLoading] = useState(true);
+  const [categoriesError, setCategoriesError] = useState("");
   const [f, setF] = useState({
   date: new Date().toISOString().slice(0, 10),
   category: "",
@@ -136,8 +180,21 @@ function AddExpense({ canManage, onSaved }) {
   recurring_frequency: "monthly",
 });
 
+  const loadExpenseCategories = async () => {
+    try {
+      setCategoriesLoading(true);
+      setCategoriesError("");
+      const { data } = await api.get("/expenses/categories");
+      setCats(data.categories || {});
+    } catch (err) {
+      setCategoriesError(formatApiErrorDetail(err.response?.data?.detail) || "Unable to load expense categories.");
+    } finally {
+      setCategoriesLoading(false);
+    }
+  };
+
   useEffect(() => {
-    api.get("/expenses/categories").then((r) => setCats(r.data.categories || {}));
+    loadExpenseCategories();
   }, []);
   const subcats = f.category ? (cats[f.category] || []) : [];
 
@@ -158,10 +215,17 @@ function AddExpense({ canManage, onSaved }) {
       <Field label="Date"><input type="date" value={f.date} onChange={(e) => setF({ ...f, date: e.target.value })} className="form-input" data-testid="exp-date" required /></Field>
       <Field label="Amount (₹)"><input type="number" step="0.01" value={f.amount} onChange={(e) => setF({ ...f, amount: e.target.value })} className="form-input" data-testid="exp-amount" required /></Field>
       <Field label="Category">
-        <select value={f.category} onChange={(e) => setF({ ...f, category: e.target.value, subcategory: "" })} data-testid="exp-category" className="form-input" required>
-          <option value="">Select…</option>
-          {Object.keys(cats).map((c) => <option key={c} value={c}>{c}</option>)}
-        </select>
+        {categoriesError ? (
+          <div className="space-y-2">
+            <p className="text-sm text-red-400">{categoriesError}</p>
+            <button type="button" onClick={loadExpenseCategories} className="text-sm font-semibold text-green-400 hover:text-green-300">Retry loading categories</button>
+          </div>
+        ) : (
+          <select value={f.category} onChange={(e) => setF({ ...f, category: e.target.value, subcategory: "" })} data-testid="exp-category" className="form-input" required disabled={categoriesLoading}>
+            <option value="">{categoriesLoading ? "Loading categories…" : "Select…"}</option>
+            {Object.keys(cats).map((c) => <option key={c} value={c}>{c}</option>)}
+          </select>
+        )}
       </Field>
       <Field label="Sub-category">
         <select value={f.subcategory} onChange={(e) => setF({ ...f, subcategory: e.target.value })} data-testid="exp-subcat" className="form-input" disabled={!subcats.length}>
@@ -199,6 +263,7 @@ function AddExpense({ canManage, onSaved }) {
 function Categories({ canManage }) {
   const [categories, setCategories] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
   const [search, setSearch] = useState("");
 
   const [showAddCategory, setShowAddCategory] = useState(false);
@@ -215,12 +280,11 @@ function Categories({ canManage }) {
   async function loadCategories() {
     try {
       setLoading(true);
-
+      setError("");
       const { data } = await api.get("/expenses/category-management");
-
       setCategories(data.categories || []);
     } catch (err) {
-      toast.error(err.message || "Failed to load categories");
+      setError(formatApiErrorDetail(err.response?.data?.detail) || err.message || "Failed to load categories. Please try again.");
     } finally {
       setLoading(false);
     }
@@ -415,8 +479,25 @@ function Categories({ canManage }) {
 
   if (loading) {
     return (
-      <div className="py-12 text-center text-sm text-slate-500">
-        Loading categories...
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2" aria-label="Loading expense categories">
+        {Array.from({ length: 4 }).map((_, index) => (
+          <div key={index} className="rounded-2xl border border-slate-800 bg-slate-900/40 p-5 animate-pulse space-y-4">
+            <div className="h-5 w-2/5 rounded bg-slate-800" />
+            <div className="h-3 w-1/4 rounded bg-slate-800" />
+            <div className="h-10 rounded-xl bg-slate-900" />
+            <div className="h-10 rounded-xl bg-slate-900" />
+          </div>
+        ))}
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="rounded-2xl border border-red-500/20 bg-[#141414] px-6 py-12 text-center">
+        <h3 className="text-lg font-semibold text-white">Unable to load categories</h3>
+        <p className="mt-2 text-sm text-gray-400">{error}</p>
+        <button onClick={loadCategories} className="mt-5 h-10 px-5 rounded-xl bg-green-700 hover:bg-green-800 text-white text-sm font-semibold">Retry</button>
       </div>
     );
   }

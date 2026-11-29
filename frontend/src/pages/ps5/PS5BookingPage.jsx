@@ -5,6 +5,8 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import api, { formatApiErrorDetail, inr } from "@/lib/api";
+import PageState from "@/components/states/PageState";
+import PageSkeleton from "@/components/states/PageSkeleton";
 
 const money = (n) => inr(Number(n || 0));
 const DURATION_OPTIONS = [30, 60, 90, 120, 180, 240, 300, 360];
@@ -59,6 +61,7 @@ export default function PS5Bookings() {
   const [memberships, setMemberships] = useState([]);
   const [pricing, setPricing] = useState({ players: { 1: 129, 2: 199, 3: 299, 4: 369 } });
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(null);
   const [saving, setSaving] = useState(false);
   const initialTime = useMemo(() => {
     const d = new Date();
@@ -106,7 +109,7 @@ export default function PS5Bookings() {
   const estimated = form.billing_type === "membership" ? 0 : hourlyRate * Number(form.duration_minutes) / 60;
 
   const load = useCallback(async (quiet = false) => {
-    if (!quiet) setLoading(true);
+    if (!quiet) { setLoading(true); setLoadError(null); }
     try {
       const [t, b, p, m, s] = await Promise.all([
         api.get("/tables"), api.get("/ps5-bookings"), api.get("/settings/game-pricing"),
@@ -120,7 +123,9 @@ export default function PS5Bookings() {
       setMemberships((m.data || []).filter(x => !x.is_expired && x.remaining_total_seconds > 0));
       setActiveSessions(Array.isArray(s.data) ? s.data.filter(x => ps5.some(t => t.id === x.table_id)) : []);
     } catch (e) {
-      toast.error(formatApiErrorDetail(e.response?.data?.detail || "Could not load PS5 bookings and availability"));
+      const message = formatApiErrorDetail(e.response?.data?.detail) || "Could not load PS5 bookings and availability.";
+      if (!quiet) setLoadError(message);
+      else toast.error(message);
     } finally { setLoading(false); }
   }, []);
 
@@ -212,6 +217,9 @@ export default function PS5Bookings() {
 
 
 
+
+  if (loading && !tables.length && !bookings.length) return <PageSkeleton />;
+  if (loadError && !tables.length && !bookings.length) return <PageState type="error" title="PS5 bookings unavailable" description={loadError} onRetry={() => load(false)} />;
 
   return <div className="ps5-shell" data-testid="ps5-bookings-page">
     <main className="ps5-main space-y-3">

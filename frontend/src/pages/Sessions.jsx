@@ -41,8 +41,36 @@ function countdownColor(session) {
 }
 
 
+function SessionCardSkeleton() {
+  return (
+    <div className="overflow-hidden rounded-2xl border border-[#262626] bg-[#141414] animate-pulse">
+      <div className="flex items-center justify-between gap-4 border-b border-[#262626] p-6">
+        <div className="space-y-3 flex-1">
+          <div className="h-3 w-16 rounded bg-[#292929]" />
+          <div className="h-7 w-48 max-w-full rounded bg-[#292929]" />
+          <div className="h-3 w-36 max-w-full rounded bg-[#242424]" />
+        </div>
+        <div className="h-9 w-24 rounded bg-[#292929]" />
+      </div>
+      <div className="grid grid-cols-3 gap-3 p-6">
+        {[0, 1, 2].map((item) => (
+          <div key={item} className="h-16 rounded-xl bg-[#202020]" />
+        ))}
+      </div>
+      <div className="space-y-3 px-6 pb-6">
+        <div className="h-3 w-20 rounded bg-[#292929]" />
+        <div className="h-10 rounded-lg bg-[#202020]" />
+        <div className="h-10 rounded-lg bg-[#202020]" />
+      </div>
+    </div>
+  );
+}
+
 export default function Sessions({ gameType = null } = {}) {
   const [sessions, setSessions] = useState([]);
+  const [isInitialLoading, setIsInitialLoading] = useState(true);
+  const [loadError, setLoadError] = useState(null);
+  const hasLoadedSuccessfullyRef = useRef(false);
   const { can } = useAuth();
   const [snacks, setSnacks] = useState([]);
   const [, setTick] = useState(0);
@@ -58,13 +86,18 @@ export default function Sessions({ gameType = null } = {}) {
   const navigate = useNavigate();
 
   const load = async () => {
-    const [s, sn] = await Promise.all([
-      api.get("/sessions/active"),
-      api.get("/snacks"),
-    ]);
-    setSessions(s.data);
-    setSnacks(sn.data);
-    const scopedSessions = gameType
+    try {
+      const [s, sn] = await Promise.all([
+        api.get("/sessions/active"),
+        api.get("/snacks"),
+      ]);
+
+      setSessions(s.data || []);
+      setSnacks(sn.data || []);
+      hasLoadedSuccessfullyRef.current = true;
+      setLoadError(null);
+
+      const scopedSessions = gameType
       ? (s.data || []).filter((x) => String(x.game_type || "").toLowerCase() === String(gameType).toLowerCase())
       : (s.data || []);
     const pendingTimerPrompts = can("manage_sessions")
@@ -94,8 +127,19 @@ export default function Sessions({ gameType = null } = {}) {
     const exhausted = can("manage_sessions")
       ? scopedSessions.find((x) => x.membership_exhausted && x.id !== dismissedExhaustionIdRef.current)
       : null;
-    if (exhausted) setExhaustionTarget(exhausted);
-    else setExhaustionTarget(null);
+      if (exhausted) setExhaustionTarget(exhausted);
+      else setExhaustionTarget(null);
+      return true;
+    } catch (error) {
+      // Only show a page-level error when the first load has never succeeded.
+      // A failed background refresh must not replace existing session data.
+      if (!hasLoadedSuccessfullyRef.current) {
+        setLoadError(formatApiErrorDetail(error.response?.data?.detail) || error.message || "Unable to load sessions.");
+      }
+      return false;
+    } finally {
+      setIsInitialLoading(false);
+    }
   };
   const visibleSessions = useMemo(
     () => gameType
@@ -282,7 +326,31 @@ export default function Sessions({ gameType = null } = {}) {
         </p>
       </div>
 
-      {visibleSessions.length === 0 && (
+      {isInitialLoading ? (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6" data-testid="sessions-loading">
+          {[0, 1].map((item) => <SessionCardSkeleton key={item} />)}
+        </div>
+      ) : loadError && !hasLoadedSuccessfullyRef.current ? (
+        <div className="rounded-2xl border border-red-500/30 bg-[#141414] p-8 text-center" data-testid="sessions-error">
+          <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-full bg-red-500/10 text-red-400">
+            <RotateCw className="h-5 w-5" />
+          </div>
+          <h2 className="mt-4 text-lg font-semibold text-white">Unable to load sessions</h2>
+          <p className="mt-2 text-sm text-gray-400">{loadError}</p>
+          <button
+            onClick={() => {
+              setIsInitialLoading(true);
+              setLoadError(null);
+              load();
+            }}
+            className="mt-5 inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-green-700 px-5 text-sm font-semibold text-white hover:bg-green-800"
+            data-testid="retry-sessions-btn"
+          >
+            <RotateCw className="h-4 w-4" />
+            Retry
+          </button>
+        </div>
+      ) : visibleSessions.length === 0 ? (
         <div className="bg-[#141414] border border-dashed border-[#262626] rounded-2xl p-12 text-center">
           <Clock className="w-10 h-10 mx-auto text-gray-600" />
           <p className="text-gray-400 mt-4">
@@ -296,8 +364,9 @@ export default function Sessions({ gameType = null } = {}) {
             Go to Tables
           </button>
         </div>
-      )}
+      ) : null}
 
+      {!isInitialLoading && !loadError && (
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {visibleSessions.map((s) => {
           const e = computeBill(
@@ -544,7 +613,7 @@ export default function Sessions({ gameType = null } = {}) {
           );
         })}
       </div>
-
+      )}
 
       {can("manage_sessions") && exhaustionTarget && (
         <div className="fixed inset-0 z-[70] bg-black/80 flex items-center justify-center p-4">

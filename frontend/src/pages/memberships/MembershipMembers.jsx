@@ -5,6 +5,8 @@ import { toast } from "sonner";
 import PhoneInput from "react-phone-input-2";
 import "react-phone-input-2/lib/style.css";
 import api, { formatApiErrorDetail } from "@/lib/api";
+import PageState from "@/components/states/PageState";
+import PageSkeleton from "@/components/states/PageSkeleton";
 
 const empty = {
   member_name: "",
@@ -67,6 +69,8 @@ export default function MembershipMembers() {
   const [params, setParams] = useSearchParams();
 
   const [members, setMembers] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(null);
   const [packages, setPackages] = useState([]);
   const [form, setForm] = useState(empty);
   const [show, setShow] = useState(params.get("add") === "1");
@@ -81,6 +85,8 @@ export default function MembershipMembers() {
   });
 
   const load = async () => {
+    setLoading(true);
+    setLoadError(null);
     try {
       const [m, p] = await Promise.all([
         api.get("/membership-admin/members"),
@@ -99,7 +105,11 @@ export default function MembershipMembers() {
         }));
       }
     } catch (e) {
-      toast.error(formatApiErrorDetail(e.response?.data?.detail));
+      const message = formatApiErrorDetail(e.response?.data?.detail) || "Could not load members and packages.";
+      setLoadError(message);
+      toast.error(message);
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -214,6 +224,9 @@ export default function MembershipMembers() {
 
       return dateA - dateB;
     });
+
+  if (loading && !members.length) return <PageSkeleton />;
+  if (loadError && !members.length) return <PageState type="error" title="Members unavailable" description={loadError} onRetry={load} />;
 
   return (
     <div className="space-y-6">

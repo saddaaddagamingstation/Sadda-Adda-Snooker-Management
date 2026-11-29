@@ -32,12 +32,25 @@ const PERMISSION_LABELS = {
 export default function Staff() {
   const { user, refresh } = useAuth();
   const [users, setUsers] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
   const [modal, setModal] = useState(false);
   const [permModal, setPermModal] = useState(null);
   const [pwModal, setPwModal] = useState(null);
   const [f, setF] = useState({ name: "", email: "", password: "", role: "staff" });
 
-  const load = async () => { const { data } = await api.get("/users"); setUsers(data); };
+  const load = async () => {
+    try {
+      setLoading(true);
+      setError("");
+      const { data } = await api.get("/users");
+      setUsers(data);
+    } catch (e) {
+      setError(formatApiErrorDetail(e.response?.data?.detail) || "Unable to load team members. Please try again.");
+    } finally {
+      setLoading(false);
+    }
+  };
   useEffect(() => { load(); }, []);
 
   const create = async () => {
@@ -75,6 +88,35 @@ export default function Staff() {
         <button data-testid="add-user-btn" onClick={() => setModal(true)} className="h-12 px-5 rounded-xl bg-green-700 hover:bg-green-800 text-white font-semibold flex items-center gap-2"><Plus className="w-4 h-4" /> Add User</button>
       </div>
 
+      {loading ? (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4" aria-label="Loading team members">
+          {Array.from({ length: 4 }).map((_, index) => (
+            <div key={index} className="bg-[#141414] border border-[#262626] rounded-2xl p-5 animate-pulse">
+              <div className="flex items-center gap-3">
+                <div className="w-11 h-11 rounded-xl bg-[#262626]" />
+                <div className="flex-1 space-y-2">
+                  <div className="h-4 w-2/5 rounded bg-[#262626]" />
+                  <div className="h-3 w-3/5 rounded bg-[#202020]" />
+                  <div className="h-3 w-1/5 rounded bg-[#202020]" />
+                </div>
+              </div>
+              <div className="mt-5 pt-4 border-t border-[#1c1c1c] flex flex-wrap gap-2">
+                {Array.from({ length: 7 }).map((__, i) => <div key={i} className="h-6 w-20 rounded-full bg-[#202020]" />)}
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : error ? (
+        <div className="rounded-2xl border border-red-500/20 bg-[#141414] px-6 py-14 text-center">
+          <h3 className="text-lg font-semibold text-white">Unable to load staff</h3>
+          <p className="mt-2 text-sm text-gray-400">{error}</p>
+          <button onClick={load} className="mt-5 h-10 px-5 rounded-xl bg-green-700 hover:bg-green-800 text-white text-sm font-semibold">Retry</button>
+        </div>
+      ) : users.length === 0 ? (
+        <div className="rounded-2xl border border-[#262626] bg-[#141414] px-6 py-14 text-center text-sm text-gray-500">
+          No team members found.
+        </div>
+      ) : (
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {users.map((u) => {
           const grantedCount = u.role === "admin" ? Object.keys(PERMISSION_LABELS).length : Object.entries(u.permissions || {}).filter(([, v]) => v).length;
@@ -118,6 +160,7 @@ export default function Staff() {
           );
         })}
       </div>
+      )}
 
       {modal && (
         <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => setModal(false)}>

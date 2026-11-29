@@ -11,6 +11,8 @@ export default function Snacks() {
   console.log("manage_snacks =", can("manage_snacks"));
   console.log("user =", user);
   const [snacks, setSnacks] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
   const [q, setQ] = useState("");
   const [cat, setCat] = useState("all");
   const [stockFilter, setStockFilter] = useState("all");
@@ -20,13 +22,31 @@ export default function Snacks() {
   const [categories, setCategories] = useState([]);
   
   const loadCategories = async () => {
-  const { data } = await api.get("/categories");
-  setCategories(data);};
+    try {
+      const { data } = await api.get("/categories");
+      setCategories(data);
+    } catch (e) {
+      toast.error(formatApiErrorDetail(e.response?.data?.detail) || "Unable to load categories");
+    }
+  };
 
-  const load = async () => { const { data } = await api.get("/snacks"); setSnacks(data); };
+  const load = async () => {
+    try {
+      setLoading(true);
+      setError("");
+      const { data } = await api.get("/snacks");
+      setSnacks(data);
+    } catch (e) {
+      setError(formatApiErrorDetail(e.response?.data?.detail) || "Unable to load snacks. Please try again.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
   useEffect(() => {
-  load();
-  loadCategories();}, []);
+    load();
+    loadCategories();
+  }, []);
 
   const filtered = snacks.filter((s) => {
   const matchesSearch =
@@ -58,7 +78,13 @@ export default function Snacks() {
 
   const remove = async (id) => {
     if (!window.confirm("Delete this snack?")) return;
-    await api.delete(`/snacks/${id}`); toast.success("Deleted"); load();
+    try {
+      await api.delete(`/snacks/${id}`);
+      toast.success("Deleted");
+      load();
+    } catch (e) {
+      toast.error(formatApiErrorDetail(e.response?.data?.detail) || "Unable to delete snack");
+    }
   };
 
 const saveCategory = async () => {
@@ -163,6 +189,28 @@ const saveCategory = async () => {
 </Select>
       </div>
 
+      {loading ? (
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4" aria-label="Loading snacks">
+          {Array.from({ length: 10 }).map((_, index) => (
+            <div key={index} className="rounded-2xl bg-[#141414] border border-[#262626] overflow-hidden animate-pulse">
+              <div className="aspect-square bg-[#202020]" />
+              <div className="p-4 space-y-3">
+                <div className="h-4 w-3/4 rounded bg-[#262626]" />
+                <div className="h-5 w-1/2 rounded-full bg-[#262626]" />
+                <div className="h-6 w-2/5 rounded bg-[#262626]" />
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : error ? (
+        <div className="rounded-2xl border border-red-500/20 bg-[#141414] px-6 py-14 text-center">
+          <h3 className="text-lg font-semibold text-white">Unable to load snacks</h3>
+          <p className="mt-2 text-sm text-gray-400">{error}</p>
+          <button onClick={load} className="mt-5 h-10 px-5 rounded-xl bg-green-700 hover:bg-green-800 text-white text-sm font-semibold">
+            Retry
+          </button>
+        </div>
+      ) : (
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4">
         {filtered.length > 0 ? (filtered.map((s) => (
           <div key={s.id} data-testid={`snack-card-${s.name}`} className="rounded-2xl bg-[#141414] border border-[#262626] overflow-hidden hover:border-green-700/40 transition-colors">
@@ -212,7 +260,8 @@ const saveCategory = async () => {
           </div>
         </div>
       )}
-    </div>
+      </div>
+      )}
       {categoryModal && (
   <div
     className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"

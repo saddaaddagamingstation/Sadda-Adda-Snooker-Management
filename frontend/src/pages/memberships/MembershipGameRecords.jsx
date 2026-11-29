@@ -3,21 +3,34 @@ import { useEffect, useState } from "react";
 import { Search } from "lucide-react";
 import { toast } from "sonner";
 import api, { formatApiErrorDetail } from "@/lib/api";
+import PageState from "@/components/states/PageState";
+import PageSkeleton from "@/components/states/PageSkeleton";
 
 export default function MembershipGameRecords() {
   const [rows, setRows] = useState([]);
   const [search, setSearch] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(null);
 
-  useEffect(() => {
-    api
-      .get("/membership-admin/game-records")
-      .then((r) => setRows(r.data || []))
-      .catch((e) =>
-        toast.error(
-          formatApiErrorDetail(e.response?.data?.detail)
-        )
-      );
-  }, []);
+  const load = async () => {
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const response = await api.get("/membership-admin/game-records");
+      setRows(Array.isArray(response.data) ? response.data : []);
+    } catch (e) {
+      const message = formatApiErrorDetail(e.response?.data?.detail) || "Could not load membership game records.";
+      setLoadError(message);
+      toast.error(message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => { load(); }, []);
+
+  if (loading && !rows.length) return <PageSkeleton />;
+  if (loadError && !rows.length) return <PageState type="error" title="Game records unavailable" description={loadError} onRetry={load} />;
 
   const filtered = rows.filter((x) =>
     `${x.member_name || ""} ${x.member_id || ""} ${x.table_number || ""} ${x.plan || ""}`

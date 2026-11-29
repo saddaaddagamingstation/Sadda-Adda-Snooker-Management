@@ -58,11 +58,38 @@ function ToggleSwitch({ checked, onChange, label, disabled = false }) {
   );
 }
 
+function SettingsSkeleton() {
+  return (
+    <div className="max-w-5xl mx-auto space-y-6 pb-28 animate-pulse" aria-label="Loading settings">
+      <div className="space-y-3">
+        <div className="h-8 w-40 rounded-lg bg-[#242424]" />
+        <div className="h-4 w-72 max-w-full rounded bg-[#202020]" />
+      </div>
+      <div className="rounded-2xl border border-[#292929] bg-[#141414] p-5 space-y-4">
+        <div className="h-6 w-36 rounded bg-[#242424]" />
+        {[1, 2, 3].map((item) => <div key={item} className="h-20 rounded-xl bg-[#0d0d0d]" />)}
+      </div>
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        {[1, 2, 3, 4, 5].map((item) => (
+          <div key={item} className="rounded-2xl border border-[#292929] bg-[#141414] p-5 space-y-4">
+            <div className="h-6 w-36 rounded bg-[#242424]" />
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+              {[1, 2, 3, 4, 5, 6].map((field) => <div key={field} className="h-16 rounded-lg bg-[#202020]" />)}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export default function Settings() {
   const { can } = useAuth();
 
   const [pricing, setPricing] = useState(DEFAULTS);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [saving, setSaving] = useState(false);
   const [savedPricing, setSavedPricing] = useState(null);
 
@@ -85,46 +112,52 @@ export default function Settings() {
   const canManageSettings = can("manage_settings");
 
   useEffect(() => {
-    api.get("/settings/game-pricing")
-      .then(({ data }) => {
+    let active = true;
+
+    const loadPricing = async () => {
+      setLoading(true);
+      setLoadError("");
+      try {
+        const { data } = await api.get("/settings/game-pricing");
+        if (!active) return;
+
         const merged = {
           ...DEFAULTS,
           ...data,
           snooker: {
             ...DEFAULTS.snooker,
             ...data.snooker,
-            players: {
-              ...DEFAULTS.snooker.players,
-              ...data.snooker?.players,
-            },
+            players: { ...DEFAULTS.snooker.players, ...data.snooker?.players },
           },
           mini_snooker: {
             ...DEFAULTS.mini_snooker,
             ...data.mini_snooker,
-            players: {
-              ...DEFAULTS.mini_snooker.players,
-              ...data.mini_snooker?.players,
-            },
+            players: { ...DEFAULTS.mini_snooker.players, ...data.mini_snooker?.players },
           },
           pool: { ...DEFAULTS.pool, ...data.pool },
           ps5: {
             ...DEFAULTS.ps5,
             ...data.ps5,
-            players: {
-              ...DEFAULTS.ps5.players,
-              ...data.ps5?.players,
-            },
+            players: { ...DEFAULTS.ps5.players, ...data.ps5?.players },
           },
         };
-
         setPricing(merged);
         setSavedPricing(JSON.stringify(merged));
-      })
-      .catch((e) =>
-        toast.error(formatApiErrorDetail(e.response?.data?.detail))
-      )
-      .finally(() => setLoading(false));
-  }, []);
+      } catch (e) {
+        if (!active) return;
+        setLoadError(
+          formatApiErrorDetail(e.response?.data?.detail) ||
+          e.message ||
+          "Unable to load game pricing. Check your connection and try again."
+        );
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
+
+    loadPricing();
+    return () => { active = false; };
+  }, [loadAttempt]);
 
   const toggleAlerts = (enabled) => {
     setAlertsEnabled(enabled);
@@ -338,10 +371,23 @@ export default function Settings() {
     </label>
   );
 
-  if (loading) {
+  if (loading) return <SettingsSkeleton />;
+
+  if (loadError) {
     return (
-      <div className="p-8 text-gray-400">
-        Loading settings…
+      <div className="mx-auto flex min-h-[55vh] max-w-xl flex-col items-center justify-center px-5 text-center">
+        <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl border border-red-500/20 bg-red-500/10">
+          <Info className="h-6 w-6 text-red-400" />
+        </div>
+        <h2 className="text-lg font-semibold text-white">Settings could not be loaded</h2>
+        <p className="mt-2 max-w-md text-sm text-gray-400">{loadError}</p>
+        <button
+          type="button"
+          onClick={() => setLoadAttempt((attempt) => attempt + 1)}
+          className="mt-5 rounded-lg bg-green-700 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-green-600"
+        >
+          Try again
+        </button>
       </div>
     );
   }

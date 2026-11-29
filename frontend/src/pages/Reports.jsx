@@ -328,15 +328,101 @@ export default function Reports() {
 /* --- Tabs --- */
 function useReport(url, params) {
   const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+  const [retryCount, setRetryCount] = useState(0);
+  const paramsKey = JSON.stringify(params);
+
   useEffect(() => {
+    let cancelled = false;
+
+    setLoading(true);
+    setError(null);
+    setData(null);
+
     api
       .get(url, { params })
-      .then((r) => setData(r.data))
-      .catch((e) =>
-        toast.error(formatApiErrorDetail(e.response?.data?.detail)),
-      );
-  }, [url, JSON.stringify(params)]);
-  return data;
+      .then((response) => {
+        if (!cancelled) setData(response.data);
+      })
+      .catch((requestError) => {
+        if (!cancelled) setError(requestError);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [url, paramsKey, retryCount]);
+
+  const retry = () => setRetryCount((count) => count + 1);
+
+  return { data, loading, error, retry };
+}
+
+function ReportSkeleton() {
+  return (
+    <div className="space-y-6 animate-pulse" aria-label="Loading report">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        {Array.from({ length: 4 }).map((_, index) => (
+          <div
+            key={index}
+            className="h-28 rounded-2xl border border-[#262626] bg-[#141414] p-5"
+          >
+            <div className="h-3 w-24 rounded bg-[#292929]" />
+            <div className="h-7 w-32 max-w-full rounded bg-[#292929] mt-5" />
+          </div>
+        ))}
+      </div>
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        {Array.from({ length: 2 }).map((_, index) => (
+          <div
+            key={index}
+            className="h-72 rounded-2xl border border-[#262626] bg-[#141414] p-6"
+          >
+            <div className="h-4 w-36 rounded bg-[#292929] mb-7" />
+            <div className="h-48 rounded-xl bg-[#1d1d1d]" />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function ReportError({ error, onRetry }) {
+  const detail = formatApiErrorDetail(error?.response?.data?.detail);
+  const message =
+    typeof detail === "string" && detail.trim()
+      ? detail
+      : "Unable to load this report. Check your connection and try again.";
+
+  return (
+    <div
+      className="min-h-[280px] flex flex-col items-center justify-center text-center rounded-2xl border border-red-500/20 bg-[#141414] px-6 py-10"
+      role="alert"
+    >
+      <div className="w-11 h-11 rounded-full bg-red-500/10 text-red-400 flex items-center justify-center text-xl font-bold mb-4">
+        !
+      </div>
+      <h3 className="text-white font-semibold text-base">Report could not be loaded</h3>
+      <p className="text-sm text-gray-400 mt-2 max-w-md">{message}</p>
+      <button
+        type="button"
+        onClick={onRetry}
+        className="mt-5 h-10 px-5 rounded-xl bg-green-700 hover:bg-green-600 text-white text-sm font-semibold transition-colors"
+      >
+        Retry
+      </button>
+    </div>
+  );
+}
+
+function ReportContentState({ loading, error, retry, children }) {
+  if (loading) return <ReportSkeleton />;
+  if (error) return <ReportError error={error} onRetry={retry} />;
+  return children;
 }
 
 function KpiCard({ icon: Icon, label, value, accent = "green", sub }) {
@@ -406,9 +492,11 @@ function exportCSV(rows, filename) {
 
 /* Overview */
 function OverviewTab({ params }) {
-  const d = useReport("/reports", params);
+  const { data: d, loading, error, retry } = useReport("/reports", params);
   const { can } = useAuth();
-  if (!d) return <div className="text-gray-400">Loading…</div>;
+  if (loading || error || !d) {
+    return <ReportContentState loading={loading || (!error && !d)} error={error} retry={retry} />;
+  }
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -487,7 +575,7 @@ function OverviewTab({ params }) {
 
 /* Revenue */
 function RevenueTab({ params }) {
-  const d = useReport("/reports", params);
+  const { data: d, loading, error, retry } = useReport("/reports", params);
 
   const [sortOrder, setSortOrder] = useState("newest");
   const sortedSessions = [...(d?.sessions || [])].sort((a, b) => {
@@ -497,7 +585,9 @@ function RevenueTab({ params }) {
 
     return new Date(a.ended_at) - new Date(b.ended_at);
   });
-  if (!d) return <div className="text-gray-400">Loading…</div>;
+  if (loading || error || !d) {
+    return <ReportContentState loading={loading || (!error && !d)} error={error} retry={retry} />;
+  }
   const rows = [
     [
       "Invoice",
@@ -696,8 +786,10 @@ function RevenueTab({ params }) {
 
 /* Expenses */
 function ExpensesTab({ params }) {
-  const d = useReport("/reports/expenses", params);
-  if (!d) return <div className="text-gray-400">Loading…</div>;
+  const { data: d, loading, error, retry } = useReport("/reports/expenses", params);
+  if (loading || error || !d) {
+    return <ReportContentState loading={loading || (!error && !d)} error={error} retry={retry} />;
+  }
   const rows = [
     ["Date", "Category", "Sub", "Vendor", "Method", "Amount", "Notes"],
     ...d.expenses.map((e) => [
@@ -852,8 +944,10 @@ function ExpensesTab({ params }) {
 
 /* P&L */
 function PnlTab({ params }) {
-  const d = useReport("/reports/pnl", params);
-  if (!d) return <div className="text-gray-400">Loading…</div>;
+  const { data: d, loading, error, retry } = useReport("/reports/pnl", params);
+  if (loading || error || !d) {
+    return <ReportContentState loading={loading || (!error && !d)} error={error} retry={retry} />;
+  }
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -997,7 +1091,7 @@ function PnlTab({ params }) {
 
 /* Payments */
 function PaymentsTab({ params }) {
-  const d = useReport("/reports/payments", params);
+  const { data: d, loading, error, retry } = useReport("/reports/payments", params);
   const [sortOrder, setSortOrder] = useState("newest");
 
   const sortedPayments = [...(d?.payments || [])].sort((a, b) => {
@@ -1018,7 +1112,9 @@ function PaymentsTab({ params }) {
     ]),
   ];
 
-  if (!d) return <div className="text-gray-400">Loading…</div>;
+  if (loading || error || !d) {
+    return <ReportContentState loading={loading || (!error && !d)} error={error} retry={retry} />;
+  }
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
@@ -1172,11 +1268,11 @@ function PaymentsTab({ params }) {
 /* Snacks */
 
 function SnacksTab({ params }) {
-  const d = useReport("/reports", params);
+  const { data: d, loading, error, retry } = useReport("/reports", params);
   const [sortOrder, setSortOrder] = useState("newest");
 
-  if (!d) {
-    return <div className="text-gray-400">Loading…</div>;
+  if (loading || error || !d) {
+    return <ReportContentState loading={loading || (!error && !d)} error={error} retry={retry} />;
   }
 
   const sortedSnackDetails = [...(d?.snack_details || [])].sort((a, b) => {
