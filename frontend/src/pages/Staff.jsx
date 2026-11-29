@@ -122,8 +122,8 @@ export default function Staff() {
           const grantedCount = u.role === "admin" ? Object.keys(PERMISSION_LABELS).length : Object.entries(u.permissions || {}).filter(([, v]) => v).length;
           return (
             <div key={u.id} className="bg-[#141414] border border-[#262626] rounded-2xl p-5" data-testid={`user-${u.email}`}>
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex items-center gap-3 min-w-0">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                <div className="flex items-center gap-3 min-w-0 w-full sm:flex-1">
                   <div className="w-11 h-11 rounded-xl bg-[#1c1c1c] border border-[#262626] flex items-center justify-center shrink-0"><ShieldCheck className={`w-5 h-5 ${u.role === "admin" ? "text-green-400" : "text-blue-400"}`} /></div>
                   <div className="min-w-0">
                     <div className="font-bold truncate">{u.name}</div>
@@ -131,7 +131,7 @@ export default function Staff() {
                     <div className={`text-xs mt-0.5 font-bold uppercase tracking-wider ${u.role === "admin" ? "text-green-400" : "text-blue-400"}`}>{u.role}</div>
                   </div>
                 </div>
-                <div className="flex gap-2 shrink-0 flex-wrap justify-end">
+                <div className="flex w-full gap-2 shrink-0 flex-wrap justify-start sm:w-auto sm:justify-end">
                   {u.role !== "admin" && (
                     <button data-testid={`edit-perms-${u.email}`} onClick={() => setPermModal(u)} className="h-9 px-3 rounded-lg bg-[#1c1c1c] border border-[#262626] hover:border-green-700/40 text-gray-300 text-xs font-semibold flex items-center gap-1.5"><KeyRound className="w-3.5 h-3.5" /> Permissions</button>
                   )}

@@ -187,37 +187,50 @@ export default function MembershipPackages() {
         </div>
       )}
       {modalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/75 p-4" onMouseDown={(e) => { if (e.target === e.currentTarget) setModalOpen(false); }}>
-          <form onSubmit={savePackage} className="my-8 w-full max-w-lg rounded-2xl border border-white/10 bg-[#151515] p-6 shadow-2xl">
-            <div className="mb-6 flex items-center justify-between">
-              <div>
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center overflow-hidden bg-black/75 p-3 sm:p-4"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setModalOpen(false);
+          }}
+        >
+          <form
+            onSubmit={savePackage}
+            className="flex max-h-[calc(100dvh-24px)] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#151515] shadow-2xl sm:max-h-[calc(100dvh-32px)]"
+          >
+            <div className="flex shrink-0 items-start justify-between gap-4 border-b border-white/5 px-4 py-4 sm:px-6">
+              <div className="min-w-0">
                 <h3 className="text-xl font-bold">{editing ? "Edit Package" : "Add Membership Package"}</h3>
                 <p className="mt-1 text-sm text-gray-500">Set the package price and included play time.</p>
               </div>
-              <button type="button" onClick={() => setModalOpen(false)} className="rounded-lg p-2 text-gray-400 hover:bg-white/5 hover:text-white" aria-label="Close">
+              <button
+                type="button"
+                onClick={() => setModalOpen(false)}
+                className="shrink-0 rounded-lg p-2 text-gray-400 hover:bg-white/5 hover:text-white"
+                aria-label="Close"
+              >
                 <X size={19} />
               </button>
             </div>
 
-            <div className="space-y-4">
+            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-4 py-4 sm:px-6 sm:py-5">
               <label className="block text-sm text-gray-300">Package name
                 <input autoFocus value={form.name} onChange={(e) => updateField("name", e.target.value)} placeholder="e.g. Bronze" maxLength={40} required className="mt-2 w-full rounded-lg border border-white/10 bg-[#0c0c0c] px-3 py-3 text-white outline-none focus:border-green-500" />
               </label>
               <div className="grid grid-cols-2 gap-3">
                 <label className="block text-sm text-gray-300">Price (₹)
-                  <input type="number" min="0" step="0.01" value={form.price} onChange={(e) => updateField("price", e.target.value)} placeholder="1099" required className="mt-2 w-full rounded-lg border border-white/10 bg-[#0c0c0c] px-3 py-3 text-white outline-none focus:border-green-500" />
+                  <input type="number" min="0" step="0.01" value={form.price} onChange={(e) => updateField("price", e.target.value)} placeholder="1099" required className="mt-2 w-full min-w-0 rounded-lg border border-white/10 bg-[#0c0c0c] px-3 py-3 text-white outline-none focus:border-green-500" />
                 </label>
                 <label className="block text-sm text-gray-300">Total hours
-                  <input type="number" min="1" step="1" value={form.total_hours} onChange={(e) => updateField("total_hours", e.target.value)} placeholder="10" required className="mt-2 w-full rounded-lg border border-white/10 bg-[#0c0c0c] px-3 py-3 text-white outline-none focus:border-green-500" />
+                  <input type="number" min="1" step="1" value={form.total_hours} onChange={(e) => updateField("total_hours", e.target.value)} placeholder="10" required className="mt-2 w-full min-w-0 rounded-lg border border-white/10 bg-[#0c0c0c] px-3 py-3 text-white outline-none focus:border-green-500" />
                 </label>
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <label className="block text-sm text-gray-300">Daily play limit (minutes)
-                  <input type="number" min="1" step="1" value={form.daily_minutes} onChange={(e) => updateField("daily_minutes", e.target.value)} required className="mt-2 w-full rounded-lg border border-white/10 bg-[#0c0c0c] px-3 py-3 text-white outline-none focus:border-green-500" />
+                  <input type="number" min="1" step="1" value={form.daily_minutes} onChange={(e) => updateField("daily_minutes", e.target.value)} required className="mt-2 w-full min-w-0 rounded-lg border border-white/10 bg-[#0c0c0c] px-3 py-3 text-white outline-none focus:border-green-500" />
                   <span className="mt-1 block text-xs text-gray-500">Default: 120 minutes/day.</span>
                 </label>
                 <label className="block text-sm text-gray-300">Validity (days)
-                  <input type="number" min="1" step="1" value={form.validity_days} onChange={(e) => updateField("validity_days", e.target.value)} required className="mt-2 w-full rounded-lg border border-white/10 bg-[#0c0c0c] px-3 py-3 text-white outline-none focus:border-green-500" />
+                  <input type="number" min="1" step="1" value={form.validity_days} onChange={(e) => updateField("validity_days", e.target.value)} required className="mt-2 w-full min-w-0 rounded-lg border border-white/10 bg-[#0c0c0c] px-3 py-3 text-white outline-none focus:border-green-500" />
                   <span className="mt-1 block text-xs text-gray-500">Default: 30 days.</span>
                 </label>
               </div>
@@ -232,13 +245,13 @@ export default function MembershipPackages() {
                 </div>
                 <p className="mt-1 text-xs text-gray-500">{Number(form.total_hours) > 0 ? `${form.total_hours} total hours` : "Enter total hours"} · {Number(form.validity_days) > 0 ? `${form.validity_days} days validity` : "Set validity"} · {Number(form.daily_minutes) > 0 ? `${form.daily_minutes} min/day` : "Set daily limit"}</p>
               </div>
-              <label className="flex items-center gap-3 text-sm text-gray-300">
-                <input type="checkbox" checked={form.is_active} onChange={(e) => updateField("is_active", e.target.checked)} className="h-4 w-4 accent-green-500" />
-                Make this package active and available for new members
+              <label className="flex items-start gap-3 text-sm text-gray-300">
+                <input type="checkbox" checked={form.is_active} onChange={(e) => updateField("is_active", e.target.checked)} className="mt-0.5 h-4 w-4 shrink-0 accent-green-500" />
+                <span>Make this package active and available for new members</span>
               </label>
             </div>
 
-            <div className="mt-7 flex justify-end gap-3">
+            <div className="flex shrink-0 justify-end gap-3 border-t border-white/5 bg-[#151515] px-4 py-3 sm:px-6">
               <button type="button" onClick={() => setModalOpen(false)} className="rounded-lg border border-white/10 px-4 py-2.5 text-sm text-gray-300 hover:bg-white/5">Cancel</button>
               <button type="submit" disabled={saving} className="rounded-lg bg-green-500 px-5 py-2.5 text-sm font-semibold text-black hover:bg-green-400 disabled:cursor-not-allowed disabled:opacity-60">
                 {saving ? "Saving…" : editing ? "Save Changes" : "Create Package"}

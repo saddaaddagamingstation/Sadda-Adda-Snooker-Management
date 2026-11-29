@@ -398,45 +398,49 @@
           </div>
 
           {/* Footer */}
-          <div className="px-5 py-4 border-t border-[#262626] flex justify-end gap-3">
-            <button
-    onClick={onClose}
-    disabled={saving}
-    className="h-10 px-5 rounded-lg border border-[#333] text-sm font-semibold hover:bg-[#1c1c1c] disabled:opacity-40"
-  >
-    Cancel
-  </button>
+          <div className="px-3 sm:px-5 py-3 sm:py-4 border-t border-[#262626]">
+            <div className="grid grid-cols-2 gap-2 sm:flex sm:justify-end sm:gap-3">
+              <button
+                onClick={onClose}
+                disabled={saving}
+                className="h-10 sm:px-5 rounded-lg border border-[#333] text-xs sm:text-sm font-semibold hover:bg-[#1c1c1c] disabled:opacity-40"
+              >
+                Cancel
+              </button>
 
-  <button
-    onClick={() => saveOrder("pending")}
-    disabled={saving || cartItems.length === 0}
-    className="h-10 px-5 rounded-lg border border-amber-600/40 bg-amber-500/10 text-amber-400 hover:bg-amber-500/15 disabled:opacity-40 text-sm font-semibold"
-  >
-    Save for Later
-  </button>
+              <button
+                onClick={() => saveOrder("pending")}
+                disabled={saving || cartItems.length === 0}
+                className="h-10 sm:px-5 rounded-lg border border-amber-600/40 bg-amber-500/10 text-amber-400 hover:bg-amber-500/15 disabled:opacity-40 text-xs sm:text-sm font-semibold"
+              >
+                Save for Later
+              </button>
 
-  <button
-    onClick={() => { if (cartItems.length === 0) { toast.error("Add at least one item");
-    return;
-  }
+              <button
+                onClick={() => {
+                  if (cartItems.length === 0) {
+                    toast.error("Add at least one item");
+                    return;
+                  }
 
-  setDiscount(0);
-  setPaymentMethod("UPI");
-  setCheckoutOpen(true);
-}}
-    disabled={saving || cartItems.length === 0}
-    className="h-10 px-5 rounded-lg bg-green-700 hover:bg-green-800 disabled:opacity-40 text-sm font-semibold"
-  >
-    Food Only
-  </button>
+                  setDiscount(0);
+                  setPaymentMethod("UPI");
+                  setCheckoutOpen(true);
+                }}
+                disabled={saving || cartItems.length === 0}
+                className="h-10 sm:px-5 rounded-lg bg-green-700 hover:bg-green-800 disabled:opacity-40 text-xs sm:text-sm font-semibold"
+              >
+                Food Only
+              </button>
 
-  <button
-    onClick={saveAndStartTable}
-    disabled={saving || cartItems.length === 0}
-    className="h-10 px-5 rounded-lg bg-white text-black hover:bg-gray-200 disabled:opacity-40 text-sm font-semibold"
-  >
-    Start Table
-  </button>
+              <button
+                onClick={saveAndStartTable}
+                disabled={saving || cartItems.length === 0}
+                className="h-10 sm:px-5 rounded-lg bg-white text-black hover:bg-gray-200 disabled:opacity-40 text-xs sm:text-sm font-semibold"
+              >
+                Start Table
+              </button>
+            </div>
           </div>
               {/* Food Only Checkout */}
           {checkoutOpen && (

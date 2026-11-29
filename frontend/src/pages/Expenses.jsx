@@ -211,8 +211,8 @@ function AddExpense({ canManage, onSaved }) {
   };
 
   return (
-    <form onSubmit={submit} className="grid grid-cols-1 md:grid-cols-2 gap-4 bg-[#141414] border border-[#262626] rounded-2xl p-6" data-testid="add-expense-form">
-      <Field label="Date"><input type="date" value={f.date} onChange={(e) => setF({ ...f, date: e.target.value })} className="form-input" data-testid="exp-date" required /></Field>
+    <form onSubmit={submit} className="grid min-w-0 grid-cols-1 md:grid-cols-2 gap-4 bg-[#141414] border border-[#262626] rounded-2xl p-4 sm:p-6" data-testid="add-expense-form">
+      <Field label="Date"><input type="date" value={f.date} onChange={(e) => setF({ ...f, date: e.target.value })} className="form-input min-w-0" style={{ boxSizing: "border-box", minWidth: 0, width: "100%" }} data-testid="exp-date" required /></Field>
       <Field label="Amount (₹)"><input type="number" step="0.01" value={f.amount} onChange={(e) => setF({ ...f, amount: e.target.value })} className="form-input" data-testid="exp-amount" required /></Field>
       <Field label="Category">
         {categoriesError ? (
@@ -254,7 +254,7 @@ function AddExpense({ canManage, onSaved }) {
       <div className="md:col-span-2">
         <button type="submit" data-testid="save-expense" disabled={!canManage} className="h-12 px-6 rounded-xl bg-green-700 hover:bg-green-800 disabled:opacity-40 text-white font-semibold">Save Expense</button>
       </div>
-      <style>{`.form-input{width:100%;height:44px;padding:0 14px;border-radius:10px;background:#0f0f0f;border:1px solid #262626;color:#fff;outline:none}.form-input:focus{border-color:#15803d}`}</style>
+      <style>{`.form-input{display:block;box-sizing:border-box;width:100%;min-width:0;max-width:100%;height:44px;padding:0 14px;border-radius:10px;background:#0f0f0f;border:1px solid #262626;color:#fff;outline:none}.form-input:focus{border-color:#15803d}`}</style>
     </form>
   );
 }
