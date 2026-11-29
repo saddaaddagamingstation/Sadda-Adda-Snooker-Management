@@ -197,10 +197,10 @@ export default function Bill() {
       // Membership summary: compact outlined metric cards like the print view.
       if (s.billing_type === "membership" && membershipState) {
         ensureSpace(49);
-        section(isPs5Membership ? "PS5 Membership Summary" : "Membership Summary");
+        section(isPs5Membership ? "Membership Details" : "Membership Summary");
         setText(8.5, dark, "bold");
         doc.text(
-          `${membershipState.member_name || s.customer_name || "Member"}${membershipState.plan ? ` · ${membershipState.plan}` : ""}`,
+          `${membershipState.member_name || s.customer_name || "Member"}${(membershipState.package_name || membershipState.plan) ? ` · ${membershipState.package_name || membershipState.plan}` : ""}`,
           margin + 1,
           y,
         );
@@ -209,9 +209,9 @@ export default function Bill() {
         y += 5;
 
         const metrics = [
-          ["Played today", formatDuration(membershipState.used_seconds_today)],
-          ["Today's time left", formatDuration(membershipState.remaining_seconds_today)],
-          ["Total membership time left", formatDuration(membershipState.remaining_total_seconds)],
+          ["Today's credit used", formatDuration(membershipState.used_seconds_today)],
+          ["Today's credit remaining", formatDuration(membershipState.remaining_seconds_today)],
+          ["Total credits remaining", formatDuration(membershipState.remaining_total_seconds)],
           ["Membership validity left", membershipDaysLeft === null ? "—" : `${membershipDaysLeft} days`],
         ];
         const cardGap = 4;
@@ -584,7 +584,7 @@ export default function Bill() {
                 </div>
                 <div className="font-semibold mt-1">
                   {membershipState.member_name || s.customer_name || "Member"}
-                  {membershipState.plan ? ` · ${membershipState.plan}` : ""}
+                  {(membershipState.package_name || membershipState.plan) ? ` · ${membershipState.package_name || membershipState.plan}` : ""}
                 </div>
               </div>
               <span
@@ -600,16 +600,16 @@ export default function Bill() {
 
             <div className="grid grid-cols-2 gap-4">
               <MembershipMetric
-                label="Played today"
+                label="Today's credit used"
                 value={formatDuration(membershipState.used_seconds_today)}
               />
               <MembershipMetric
-                label="Today's time left"
+                label="Today's credit remaining"
                 value={formatDuration(membershipState.remaining_seconds_today)}
                 accent="green"
               />
               <MembershipMetric
-                label="Total membership time left"
+                label="Total credits remaining"
                 value={formatDuration(membershipState.remaining_total_seconds)}
               />
               <MembershipMetric

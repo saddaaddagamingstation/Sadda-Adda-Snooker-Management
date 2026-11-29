@@ -42,20 +42,30 @@ export default function FoodOrders() {
     return () => clearInterval(interval);
   }, []);
 
-  const cancelOrder = async (id) => {
-    if (!window.confirm("Cancel this food order?")) {
+  const cancelOrder = async (order) => {
+    if (!order?.id) {
+      toast.error("This order has no valid ID. Refresh and try again.");
       return;
     }
 
+    const customer = order.customer_name || "Walk-in Customer";
+    const orderLabel = order.id.slice(0, 8);
+    const confirmed = window.confirm(
+      `Cancel this pending order?\n\n${customer}\nOrder #${orderLabel}\nAmount: ${inr(order.total)}\n\nOnly this pending order will be cancelled.`
+    );
+
+    if (!confirmed) return;
+
     try {
-      await api.delete(`/food-orders/${id}`);
+      await api.delete(`/food-orders/${encodeURIComponent(order.id)}`);
 
-      toast.success("Food order cancelled");
-
-      loadOrders();
+      // Remove only the exact order whose ID was sent to the API.
+      setOrders((current) => current.filter((item) => item.id !== order.id));
+      toast.success(`Order #${orderLabel} cancelled`);
     } catch (e) {
       toast.error(
-        formatApiErrorDetail(e.response?.data?.detail)
+        formatApiErrorDetail(e.response?.data?.detail) ||
+          "Unable to cancel this order. Refresh and try again."
       );
     }
   };
@@ -302,7 +312,7 @@ export default function FoodOrders() {
   </button>
 
   <button
-    onClick={() => cancelOrder(order.id)}
+    onClick={() => cancelOrder(order)}
     className="w-10 h-10 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 hover:bg-red-500/20 flex items-center justify-center"
     title="Cancel order"
   >

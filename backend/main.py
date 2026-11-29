@@ -421,11 +421,15 @@ class FoodOrderCreate(BaseModel):
     items: List[SnackOrderItem]
     discount: float = 0
     payment_method: Optional[str] = None
+    # Food Only sales are completed at checkout; table orders remain pending.
+    status: Literal["pending", "completed"] = "pending"
 
 class FoodOrderAttach(BaseModel):
     table_id: str
-    game_type: Optional[Literal["snooker", "mini_snooker", "pool"]] = None
-    player_count: Optional[int] = Field(default=2, ge=2, le=6)
+    # PS5 is a valid game type when starting a session from a food order.
+    game_type: Optional[Literal["snooker", "mini_snooker", "pool", "ps5"]] = None
+    # PS5 supports a single player; regular cue sports require at least two.
+    player_count: Optional[int] = Field(default=2, ge=1, le=6)
     rd_selected: bool = False
     duration_minutes: Optional[int] = Field(default=30, ge=1, le=1440)
 
@@ -1880,6 +1884,9 @@ async def create_food_order(
 
     discount = max(0, min(float(body.discount or 0), total))
     final_total = round(total - discount, 2)
+    order_status = body.status
+    created_at = iso(now_utc())
+    paid_at = created_at if order_status == "completed" else None
 
     order = {
         "id": str(uuid.uuid4()),
@@ -1889,17 +1896,19 @@ async def create_food_order(
         "discount": round(discount, 2),
         "final_total": final_total,
         "payment_method": body.payment_method,
-        "status": "pending",
+        "status": order_status,
         "session_id": None,
-        "created_at": iso(now_utc()),
-        "paid_at": None,
+        "created_at": created_at,
+        "paid_at": paid_at,
         "created_by": user["id"],
-        "created_by_name": user.get("name", ""),}
+        "created_by_name": user.get("name", ""),
+    }
 
+    if order_status == "completed":
+        order["completed_by"] = user["id"]
+        order["completed_by_name"] = user.get("name", "")
 
     await db.food_orders.insert_one(order.copy())
-
-    order.pop("_id", None)
     return order
 
 async def _session_with_details(s):
@@ -2446,6 +2455,7 @@ async def _membership_status(membership, at=None):
         "member_name": membership.get("member_name", ""),
         "phone": membership.get("phone", ""),
         "plan": membership.get("plan", "").title(),
+        "package_name": membership.get("package_name") or membership.get("plan", "").title(),
         "monthly_fee": membership.get("monthly_fee", 0),
         "total_hours": total_hours,
         "total_used_seconds": int(total_used),
@@ -3245,7 +3255,22 @@ async def get_session(session_id: str, user=Depends(require_permission("view_ses
     s = await db.sessions.find_one({"id": session_id}, {"_id": 0})
     if not s:
         raise HTTPException(status_code=404, detail="Session not found")
+
+    # Settle membership usage before returning an active invoice/preview so the
+    # invoice reads the same persisted credit ledger as the membership module.
+    if s.get("billing_type") == "membership" and s.get("status") == "active" and not s.get("is_paused"):
+        s = await _settle_membership_usage(s, now_utc())
+
     await _session_with_details(s)
+
+    if s.get("billing_type") == "membership" and s.get("membership_id"):
+        membership = await db.memberships.find_one(
+            {"id": s["membership_id"]},
+            {"_id": 0},
+        )
+        if membership:
+            s["membership_state"] = await _membership_status(membership)
+
     return s
 
 @api.delete("/sessions/{session_id}")

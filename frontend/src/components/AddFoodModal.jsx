@@ -108,6 +108,42 @@
       });
     };
 
+    // Food Only is a completed sale, not a pending table order.
+    const completeFoodOnly = async () => {
+      if (cartItems.length === 0) {
+        toast.error("Add at least one item");
+        return;
+      }
+
+      try {
+        setSaving(true);
+
+        const { data } = await api.post("/food-orders", {
+          customer_name: customerName.trim(),
+          items: cartItems.map((item) => ({
+            snack_id: item.snack_id,
+            quantity: item.quantity,
+          })),
+          status: "completed",
+          discount: Number(discount) || 0,
+          payment_method: paymentMethod,
+        });
+
+        toast.success(`Sale completed · ${inr(data.final_total)}`);
+        setCart({});
+        setCustomerName("");
+        setSearch("");
+        setCheckoutOpen(false);
+        setDiscount(0);
+        setPaymentMethod("UPI");
+        onClose();
+      } catch (e) {
+        toast.error(formatApiErrorDetail(e.response?.data?.detail));
+      } finally {
+        setSaving(false);
+      }
+    };
+
     const saveOrder = async (status) => {
   if (cartItems.length === 0) {
     toast.error("Add at least one item");
@@ -558,52 +594,7 @@
 
                   <button
                     type="button"
-                    onClick={async () => {
-                      try {
-                        setSaving(true);
-
-                        const { data } = await api.post(
-                          "/food-orders",
-                          {
-                            customer_name:
-                              customerName.trim(),
-
-                            items: cartItems.map((item) => ({
-                              snack_id: item.snack_id,
-                              quantity: item.quantity,
-                            })),
-
-                            status: "completed",
-
-                            discount:
-                              Number(discount) || 0,
-
-                            payment_method:
-                              paymentMethod,
-                          }
-                        );
-
-                        toast.success(
-                          `Sale completed · ${inr(
-                            data.final_total
-                          )}`
-                        );
-
-                        setCheckoutOpen(false);
-                        setCart({});
-                        setCustomerName("");
-                        setSearch("");
-                        onClose();
-                      } catch (e) {
-                        toast.error(
-                          formatApiErrorDetail(
-                            e.response?.data?.detail
-                          )
-                        );
-                      } finally {
-                        setSaving(false);
-                      }
-                    }}
+                    onClick={completeFoodOnly}
                     disabled={
                       saving || cartItems.length === 0
                     }

@@ -266,10 +266,13 @@ export default function Tables() {
           `/food-orders/${foodOrderId}/start-table`,
           {
             table_id: startModal.id,
+            customer_name: form.customer_name || "",
             player_count: Number(form.player_count || 2),
             rd_selected: Boolean(form.rd_selected),
             duration_minutes: Number(form.duration_minutes || 30),
             game_type: form.game_type,
+            billing_type: startModal?.game_type === "ps5" ? (form.billing_type || "normal") : "normal",
+            membership_id: startModal?.game_type === "ps5" && form.billing_type === "membership" ? form.membership_id : null,
           },
         );
 
@@ -785,9 +788,9 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
   };
 
   useEffect(() => {
-    if (foodOrderId || !isPS5) return;
+    if (!isPS5) return;
     refreshMemberships().catch(() => setMemberships([]));
-  }, [foodOrderId, isPS5]);
+  }, [isPS5]);
 
   // The memberships API exposes the member's name, phone and membership ID.
   // Keep the existing eligibility rules and only make the eligible list searchable.
@@ -844,7 +847,7 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
           </select>
         </Field>
       )}
-      {!foodOrderId && isPS5 && (
+      {isPS5 && (
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <Field label="Billing Type">
             <select
@@ -869,7 +872,7 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
           )}
         </div>
       )}
-      {f.billing_type === "normal" || foodOrderId ? (
+      {!isPS5 || f.billing_type === "normal" ? (
         <div className="space-y-2.5">
           <div className="p-3 rounded-xl bg-[#0f0f0f] border border-[#262626]">
             <div className="text-xs uppercase tracking-wider text-gray-500">Game</div>
@@ -1003,7 +1006,11 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
                           role="option"
                           aria-selected={isSelected}
                           onClick={() => {
-                            setF({ ...f, membership_id: memberId });
+                            setF({
+                              ...f,
+                              membership_id: memberId,
+                              customer_name: m.member_name || "",
+                            });
                             setMembershipSearch("");
                             setShowMembershipResults(false);
                           }}
@@ -1040,7 +1047,7 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
               )}
 
               {selectedMembership && (
-                <div className="flex items-center justify-between gap-3 rounded-lg border border-green-800/50 bg-green-900/10 px-3 py-2">
+                <div className="mt-[3px] flex items-center justify-between gap-3 rounded-lg border border-green-800/50 bg-green-900/10 px-3 py-2">
                   <div className="min-w-0">
                     <div className="text-sm font-semibold text-green-400 truncate">
                       {selectedMembership.member_name}
@@ -1052,13 +1059,13 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
                   <button
                     type="button"
                     onClick={() => {
-                      setF({ ...f, membership_id: "" });
+                      setF({ ...f, membership_id: "", customer_name: "" });
                       setMembershipSearch("");
                       setShowMembershipResults(false);
                     }}
                     className="text-xs font-semibold text-gray-300 hover:text-white shrink-0"
                   >
-                    Change
+                    Remove
                   </button>
                 </div>
               )}
@@ -1111,7 +1118,7 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
           {memberships.length === 0 && <p className="text-sm text-amber-400">No active memberships found. Add a member first.</p>}
         </div>
       )}
-      {!(isPS5 && !foodOrderId && f.billing_type === "membership") && (
+      {!(isPS5 && f.billing_type === "membership") && (
         <Field label="Customer Name (optional)">
           <input
             value={f.customer_name}
@@ -1128,7 +1135,9 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
         data-testid="confirm-start-session"
         className="sticky bottom-0 z-10 w-full h-11 rounded-xl bg-green-700 hover:bg-green-800 disabled:opacity-40 text-white font-semibold shadow-[0_-8px_18px_rgba(20,20,20,0.9)]"
       >
-        Start {gameType.replaceAll("_", " ")} Timer
+        {isPS5 && f.billing_type === "membership"
+          ? "Start PS5 with Membership"
+          : `Start ${gameType.replaceAll("_", " ")} Timer`}
       </button>
       <style>{`.form-input{width:100%;height:40px;padding:7px 12px;border-radius:10px;background:#0f0f0f;border:1px solid #262626;color:#fff;outline:none}.form-input:focus{border-color:#15803d}`}</style>
     </form>
