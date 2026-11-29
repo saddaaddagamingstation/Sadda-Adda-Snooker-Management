@@ -163,6 +163,11 @@ export default function Tables() {
     return matchSearch && matchFilter && matchGame;
   });
 
+  // Keep active sessions and free tables in separate visual groups.
+  const runningTables = filtered.filter((t) => t.status === "running");
+  const availableTables = filtered.filter((t) => t.status === "available");
+  const otherTables = filtered.filter((t) => !["running", "available"].includes(t.status));
+
   const save = async (form) => {
     try {
       if (modal?.edit) {
@@ -268,118 +273,8 @@ export default function Tables() {
     }
   };
 
-  return (
-    <div className="space-y-4" data-testid="tables-page">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h1 className="text-3xl sm:text-4xl font-bold tracking-tight">
-            Game Tables
-          </h1>
-          <p className="text-gray-400 mt-2 text-sm">
-            {tables.length} tables ·{" "}
-            {tables.filter((t) => t.status === "available").length} available
-          </p>
-        </div>
-        {isAdmin && (
-          <div className="flex flex-wrap gap-2">
-            <button
-              data-testid="add-table-btn"
-              onClick={() =>
-                setModal({
-                  edit: null,
-                  form: {
-                    table_number: "",
-                    table_name: "",
-                    status: "available",
-                    table_size: "large",
-                  },
-                })
-              }
-              className="h-12 px-5 rounded-xl bg-green-700 hover:bg-green-800 text-white font-semibold flex items-center gap-2"
-            >
-              <Plus className="w-4 h-4" /> Add Table
-            </button>
-            <button
-              data-testid="add-ps5-btn"
-              onClick={() => setPs5Modal(true)}
-              className="h-12 px-5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-semibold flex items-center gap-2"
-            >
-              <Gamepad2 className="w-4 h-4" /> Add PS5
-            </button>
-          </div>
-        )}
-      </div>
-
-      <div className="flex flex-wrap items-center gap-3">
-        <div className="relative flex-1 min-w-[220px]">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500" />
-          <input
-            data-testid="tables-search"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search tables…"
-            className="w-full h-11 pl-10 pr-4 rounded-lg bg-[#0f0f0f] border border-[#262626] text-white placeholder-gray-600 focus:outline-none focus:border-green-700"
-          />
-        </div>
-        <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
-          <label className="relative">
-            <span className="sr-only">Filter by game</span>
-            <select
-              aria-label="Filter by game"
-              data-testid="game-filter"
-              value={gameFilter}
-              onChange={(e) => setGameFilter(e.target.value)}
-              className="h-11 min-w-[150px] appearance-none rounded-lg border border-[#262626] bg-[#141414] pl-3 pr-9 text-sm font-medium text-white outline-none transition-colors focus:border-green-600"
-            >
-              <option value="all">All</option>
-              <option value="tables">Tables</option>
-              <option value="ps5">PS5</option>
-            </select>
-            <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" />
-          </label>
-          <label className="relative">
-            <span className="sr-only">Filter by status</span>
-            <select
-              aria-label="Filter by status"
-              data-testid="status-filter"
-              value={filter}
-              onChange={(e) => setFilter(e.target.value)}
-              className="h-11 min-w-[150px] appearance-none rounded-lg border border-[#262626] bg-[#141414] pl-3 pr-9 text-sm font-medium capitalize text-white outline-none transition-colors focus:border-green-600"
-            >
-              <option value="all">All Status</option>
-              <option value="available">Available</option>
-              <option value="running">Running</option>
-              <option value="reserved">Reserved</option>
-              <option value="maintenance">Maintenance</option>
-            </select>
-            <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" />
-          </label>
-        </div>
-      </div>
-
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
-        {filtered.length === 0 ? (
-          <div className="col-span-full min-h-[280px] flex flex-col items-center justify-center text-center">
-            <div className="w-16 h-16 rounded-2xl bg-[#141414] border border-[#262626] flex items-center justify-center mb-4">
-              <Circle className="w-7 h-7 text-gray-600" />
-            </div>
-
-            <div className="text-lg font-semibold text-gray-300">
-              {search
-                ? "No Tables Found"
-                : filter === "all"
-                  ? "No Tables"
-                  : `No ${filter.charAt(0).toUpperCase() + filter.slice(1)} Tables`}
-            </div>
-
-            <div className="text-sm text-gray-500 mt-2">
-              {search
-                ? "Try a different search."
-                : `There are currently no tables in ${filter === "all" ? "the club" : `this category`}.`}
-            </div>
-          </div>
-        ) : (
-          filtered.map((t) => {
+  const renderTableCards = (items) =>
+          items.map((t) => {
             const active = sessionFor(t.id);
             const isPaused = active?.is_paused === true;
             const isRunning = active && !isPaused;
@@ -388,7 +283,7 @@ export default function Tables() {
               <div
                 key={t.id}
                 data-testid={`table-card-${t.table_number}`}
-                className={`relative overflow-hidden rounded-xl bg-[#141414] border p-4 flex flex-col justify-between min-h-[190px] xl:h-[225px] xl:min-h-0 transition-all ${t.status === "running" ? `${timerColor?.border || "border-amber-500/40"} ${timerColor?.shadow || "shadow-[0_0_24px_rgba(245,158,11,0.12)]"}` : "border-[#262626] hover:border-green-700/40"}`}
+                className={`relative self-start h-auto min-h-0 overflow-hidden rounded-xl bg-[#141414] border p-4 flex flex-col transition-all ${t.status === "running" ? `${timerColor?.border || "border-amber-500/40"} ${timerColor?.shadow || "shadow-[0_0_24px_rgba(245,158,11,0.12)]"}` : "border-[#262626] hover:border-green-700/40"}`}
               >
                 <div className="flex flex-col items-start gap-1.5">
                   <span
@@ -496,9 +391,134 @@ export default function Tables() {
                 </div>
               </div>
             );
-          })
+          });
+
+  const renderTableSection = (title, items, testId) => items.length > 0 && (
+    <section className="space-y-2" data-testid={testId}>
+      <div className="flex items-center gap-2 px-0.5">
+        <h2 className="text-sm font-semibold tracking-wide text-gray-200">{title}</h2>
+        <span className="text-xs tabular-nums text-gray-500">{items.length}</span>
+      </div>
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 items-start gap-3">
+        {renderTableCards(items)}
+      </div>
+    </section>
+  );
+
+  return (
+    <div className="space-y-4" data-testid="tables-page">
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 className="text-3xl sm:text-4xl font-bold tracking-tight">
+            Game Tables
+          </h1>
+          <p className="text-gray-400 mt-2 text-sm">
+            {tables.length} tables ·{" "}
+            {tables.filter((t) => t.status === "available").length} available
+          </p>
+        </div>
+        {isAdmin && (
+          <div className="flex flex-wrap gap-2">
+            <button
+              data-testid="add-table-btn"
+              onClick={() =>
+                setModal({
+                  edit: null,
+                  form: {
+                    table_number: "",
+                    table_name: "",
+                    status: "available",
+                    table_size: "large",
+                  },
+                })
+              }
+              className="h-12 px-5 rounded-xl bg-green-700 hover:bg-green-800 text-white font-semibold flex items-center gap-2"
+            >
+              <Plus className="w-4 h-4" /> Add Table
+            </button>
+            <button
+              data-testid="add-ps5-btn"
+              onClick={() => setPs5Modal(true)}
+              className="h-12 px-5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-semibold flex items-center gap-2"
+            >
+              <Gamepad2 className="w-4 h-4" /> Add PS5
+            </button>
+          </div>
         )}
       </div>
+
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="relative flex-1 min-w-[220px]">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500" />
+          <input
+            data-testid="tables-search"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search tables…"
+            className="w-full h-11 pl-10 pr-4 rounded-lg bg-[#0f0f0f] border border-[#262626] text-white placeholder-gray-600 focus:outline-none focus:border-green-700"
+          />
+        </div>
+        <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
+          <label className="relative">
+            <span className="sr-only">Filter by game</span>
+            <select
+              aria-label="Filter by game"
+              data-testid="game-filter"
+              value={gameFilter}
+              onChange={(e) => setGameFilter(e.target.value)}
+              className="h-11 min-w-[150px] appearance-none rounded-lg border border-[#262626] bg-[#141414] pl-3 pr-9 text-sm font-medium text-white outline-none transition-colors focus:border-green-600"
+            >
+              <option value="all">All</option>
+              <option value="tables">Tables</option>
+              <option value="ps5">PS5</option>
+            </select>
+            <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" />
+          </label>
+          <label className="relative">
+            <span className="sr-only">Filter by status</span>
+            <select
+              aria-label="Filter by status"
+              data-testid="status-filter"
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              className="h-11 min-w-[150px] appearance-none rounded-lg border border-[#262626] bg-[#141414] pl-3 pr-9 text-sm font-medium capitalize text-white outline-none transition-colors focus:border-green-600"
+            >
+              <option value="all">All Status</option>
+              <option value="available">Available</option>
+              <option value="running">Running</option>
+              <option value="reserved">Reserved</option>
+              <option value="maintenance">Maintenance</option>
+            </select>
+            <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" />
+          </label>
+        </div>
+      </div>
+
+      {filtered.length === 0 ? (
+        <div className="min-h-[280px] flex flex-col items-center justify-center text-center">
+          <div className="w-16 h-16 rounded-2xl bg-[#141414] border border-[#262626] flex items-center justify-center mb-4">
+            <Circle className="w-7 h-7 text-gray-600" />
+          </div>
+          <div className="text-lg font-semibold text-gray-300">
+            {search
+              ? "No Tables Found"
+              : filter === "all"
+                ? "No Tables"
+                : `No ${filter.charAt(0).toUpperCase() + filter.slice(1)} Tables`}
+          </div>
+          <div className="text-sm text-gray-500 mt-2">
+            {search
+              ? "Try a different search."
+              : `There are currently no tables in ${filter === "all" ? "the club" : "this category"}.`}
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-5">
+          {renderTableSection("Available", availableTables, "available-tables-section")}
+          {renderTableSection("Running", runningTables, "running-tables-section")}
+          {renderTableSection("Other Status", otherTables, "other-status-tables-section")}
+        </div>
+      )}
 
       {modal && (
         <Modal
