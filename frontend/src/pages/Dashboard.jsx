@@ -350,6 +350,7 @@ export default function Dashboard() {
                   />
 
                   <Area
+                    isAnimationActive={false}
                     type="monotone"
                     dataKey="revenue"
                     stroke="#22c55e"
@@ -379,6 +380,7 @@ export default function Dashboard() {
             <ResponsiveContainer width="100%" height="100%">
               <PieChart>
                 <Pie
+                  isAnimationActive={false}
                   data={charts?.snack_sales || []}
                   dataKey="qty"
                   nameKey="name"
@@ -452,6 +454,7 @@ export default function Dashboard() {
               />
 
               <Bar
+                isAnimationActive={false}
                 dataKey="sessions"
                 fill="#15803d"
                 radius={[6, 6, 0, 0]}
