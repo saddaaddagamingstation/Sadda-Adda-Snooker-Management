@@ -19,6 +19,7 @@ export default function Snacks() {
   const [modal, setModal] = useState(null);
   const [categoryModal, setCategoryModal] = useState(false);
   const [categoryName, setCategoryName] = useState("");
+  const [categoryEditId, setCategoryEditId] = useState(null);
   const [categories, setCategories] = useState([]);
   
   const loadCategories = async () => {
@@ -88,20 +89,44 @@ export default function Snacks() {
   };
 
 const saveCategory = async () => {
-  try {
-    await api.post("/categories", {
-      name: categoryName,
-    });
+  const name = categoryName.trim();
+  if (!name) {
+    toast.error("Enter a category name");
+    return;
+  }
 
-    toast.success("Category added");
+  try {
+    if (categoryEditId) {
+      await api.put(`/categories/${categoryEditId}`, { name });
+      toast.success("Category updated");
+    } else {
+      await api.post("/categories", { name });
+      toast.success("Category added");
+    }
 
     await loadCategories();
-
+    await load();
     setCategoryName("");
-    setCategoryModal(false);
-
+    setCategoryEditId(null);
   } catch (e) {
-    toast.error(formatApiErrorDetail(e.response?.data?.detail));
+    toast.error(formatApiErrorDetail(e.response?.data?.detail) || "Unable to save category");
+  }
+};
+
+const editCategory = (category) => {
+  setCategoryEditId(category.id);
+  setCategoryName(category.name);
+};
+
+const removeCategory = async (category) => {
+  if (!window.confirm(`Delete category "${category.name}"? Categories assigned to menu items cannot be deleted.`)) return;
+
+  try {
+    await api.delete(`/categories/${category.id}`);
+    toast.success("Category deleted");
+    await loadCategories();
+  } catch (e) {
+    toast.error(formatApiErrorDetail(e.response?.data?.detail) || "Unable to delete category");
   }
 };
 
@@ -137,7 +162,11 @@ const saveCategory = async () => {
 
     <button
       data-testid="add-category-btn"
-      onClick={() => setCategoryModal(true)}
+      onClick={() => {
+        setCategoryEditId(null);
+        setCategoryName("");
+        setCategoryModal(true);
+      }}
       className="h-12 px-5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-semibold flex items-center gap-2"
     >
       <Plus className="w-4 h-4" />
@@ -265,29 +294,73 @@ const saveCategory = async () => {
       {categoryModal && (
   <div
     className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
-    onClick={() => setCategoryModal(false)}
+    onClick={() => {
+      setCategoryModal(false);
+      setCategoryEditId(null);
+      setCategoryName("");
+    }}
   >
     <div
       onClick={(e) => e.stopPropagation()}
       className="w-full max-w-sm bg-[#141414] border border-[#262626] rounded-2xl p-5"
     >
-      <h3 className="text-lg font-bold mb-4">
-        Add Category
-      </h3>
+      <div className="flex items-center justify-between mb-4">
+        <h3 className="text-lg font-bold">Manage Categories</h3>
+        <button
+          type="button"
+          onClick={() => {
+            setCategoryEditId(null);
+            setCategoryName("");
+          }}
+          className="text-xs text-blue-400 hover:text-blue-300"
+        >
+          + New
+        </button>
+      </div>
 
-      <input
-        value={categoryName}
-        onChange={(e) => setCategoryName(e.target.value)}
-        placeholder="Category Name"
-        className="w-full h-11 px-3 rounded-lg bg-[#0f0f0f] border border-[#262626] text-white focus:outline-none focus:border-blue-700"
-      />
+      <div className="flex gap-2">
+        <input
+          value={categoryName}
+          onChange={(e) => setCategoryName(e.target.value)}
+          placeholder="Category Name"
+          className="min-w-0 flex-1 h-11 px-3 rounded-lg bg-[#0f0f0f] border border-[#262626] text-white focus:outline-none focus:border-blue-700"
+        />
+        <button
+          onClick={saveCategory}
+          disabled={!categoryName.trim()}
+          className="h-11 px-4 rounded-xl bg-blue-700 hover:bg-blue-800 disabled:opacity-50 text-white font-semibold"
+        >
+          {categoryEditId ? "Update" : "Add"}
+        </button>
+      </div>
 
-      <button
-        onClick={saveCategory}
-        className="w-full h-11 mt-4 rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-semibold"
-      >
-        Save
-      </button>
+      <div className="mt-5 space-y-2 max-h-64 overflow-y-auto">
+        {categories.length ? categories.map((category) => (
+          <div key={category.id} className="flex items-center justify-between gap-3 rounded-lg border border-[#262626] bg-[#0f0f0f] px-3 py-2">
+            <span className="min-w-0 truncate text-sm text-gray-200">{category.name}</span>
+            <div className="flex shrink-0 gap-1">
+              <button
+                type="button"
+                aria-label={`Edit ${category.name}`}
+                onClick={() => editCategory(category)}
+                className="w-8 h-8 rounded-md flex items-center justify-center text-gray-400 hover:text-white hover:bg-[#242424]"
+              >
+                <Pencil className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                aria-label={`Delete ${category.name}`}
+                onClick={() => removeCategory(category)}
+                className="w-8 h-8 rounded-md flex items-center justify-center text-gray-400 hover:text-red-400 hover:bg-[#242424]"
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )) : (
+          <p className="py-4 text-center text-sm text-gray-500">No categories yet.</p>
+        )}
+      </div>
     </div>
   </div>
 )}
