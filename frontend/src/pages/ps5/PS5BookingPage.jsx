@@ -23,11 +23,45 @@ const localDateTime = (date, time) => new Date(`${date}T${time}:00`);
 const fmt = (value) => new Date(value).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" });
 
 function getActiveSessionReleaseTime(session) {
-  if (!session?.game_timer_enabled || session.is_paused) return null;
+  if (!session) return null;
+
+  // Membership sessions release the station when today's usable credit ends.
+  if (session.billing_type === "membership") {
+    if (session.membership_exhausted && session.pause_started_at) {
+      const exhaustedAt = new Date(session.pause_started_at);
+      return Number.isNaN(exhaustedAt.getTime()) ? null : exhaustedAt;
+    }
+
+    if (session.is_paused || !session.membership_state) return null;
+
+    const dailyRemaining = Math.max(
+      0,
+      Number(session.membership_state.remaining_seconds_today || 0)
+    );
+    const totalRemaining = Math.max(
+      0,
+      Number(session.membership_state.remaining_total_seconds || 0)
+    );
+    const creditSeconds = Math.min(dailyRemaining, totalRemaining);
+    let availableAt = new Date(Date.now() + creditSeconds * 1000);
+
+    const expiry = session.membership_state.expires_at
+      ? new Date(session.membership_state.expires_at)
+      : null;
+    if (expiry && !Number.isNaN(expiry.getTime()) && expiry < availableAt) {
+      availableAt = expiry;
+    }
+    return availableAt;
+  }
+
+  if (!session.game_timer_enabled || session.is_paused) return null;
   if (session.timer_mode === "awaiting_decision") {
-    return session.timer_expired_at ? new Date(session.timer_expired_at) : null;
+    if (!session.timer_expired_at) return null;
+    const expiredAt = new Date(session.timer_expired_at);
+    return Number.isNaN(expiredAt.getTime()) ? null : expiredAt;
   }
   if (session.timer_mode !== "countdown" || !session.timer_started_at) return null;
+
   const startedAt = new Date(session.timer_started_at);
   if (Number.isNaN(startedAt.getTime())) return null;
   return new Date(startedAt.getTime() + Number(session.timer_remaining_seconds || 0) * 1000);
@@ -40,7 +74,7 @@ function getBookingConflict(station, start, end, bookings, activeSessions) {
   const active = activeSessions.find(s => s.table_id === station.id);
   if (active) {
     const expectedEnd = getActiveSessionReleaseTime(active);
-    const availableAt = expectedEnd ? new Date(expectedEnd.getTime() + 15 * 60000) : null;
+    const availableAt = expectedEnd;
     if (!availableAt || start < availableAt) {
       return { type: "session", label: `In session · ${active.customer_name || "Playing"}` };
     }

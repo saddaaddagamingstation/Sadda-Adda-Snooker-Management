@@ -1242,7 +1242,7 @@ def _ps5_parse_datetime(value: str) -> datetime:
 async def _ps5_active_session_blocks_booking(table_id: str, booking_start: datetime) -> bool:
     """Return whether an active PS5 session still occupies the station at booking_start.
 
-    Timed sessions release the station 15 minutes after their countdown expires.
+    Timed sessions release the station at their exact countdown expiry.
     Paused, membership, and untimed sessions remain blocking because their end
     time cannot be predicted safely.
     """
@@ -1252,6 +1252,42 @@ async def _ps5_active_session_blocks_booking(table_id: str, booking_start: datet
     )
     if not active_session:
         return False
+
+    # Membership sessions have no fixed game timer. Settle their credit ledger
+    # first, then release the station when today's usable credit is exhausted.
+    if active_session.get("billing_type") == "membership":
+        if active_session.get("is_paused"):
+            if active_session.get("membership_exhausted") and active_session.get("pause_started_at"):
+                pause_at = _ps5_parse_datetime(active_session["pause_started_at"])
+                return booking_start < pause_at
+            return True
+
+        active_session = await _settle_membership_usage(active_session, now_utc())
+        if active_session.get("membership_exhausted") and active_session.get("pause_started_at"):
+            pause_at = _ps5_parse_datetime(active_session["pause_started_at"])
+            return booking_start < pause_at
+
+        membership = await db.memberships.find_one(
+            {"id": active_session.get("membership_id")},
+            {"_id": 0}
+        )
+        if not membership:
+            return True
+
+        now = now_utc()
+        state = await _membership_status(membership, at=now)
+        if state.get("is_expired"):
+            expected_end = _ps5_parse_datetime(membership["expires_at"])
+        else:
+            credit_seconds = min(
+                max(0, int(state.get("remaining_seconds_today") or 0)),
+                max(0, int(state.get("remaining_total_seconds") or 0)),
+            )
+            expected_end = now + timedelta(seconds=credit_seconds)
+            expiry = _ps5_parse_datetime(membership["expires_at"])
+            if expiry < expected_end:
+                expected_end = expiry
+        return booking_start < expected_end
 
     if not active_session.get("game_timer_enabled"):
         return True
@@ -1277,8 +1313,7 @@ async def _ps5_active_session_blocks_booking(table_id: str, booking_start: datet
         # Do not assume a release time for count-up or unknown timer modes.
         return True
 
-    available_at = expected_end + timedelta(minutes=15)
-    return booking_start < available_at
+    return booking_start < expected_end
 
 
 async def _ps5_station_is_available(table_id: str, start: datetime, end: datetime):
@@ -3401,7 +3436,7 @@ async def start_session(body: SessionStart, user=Depends(require_permission("man
                     raise HTTPException(status_code=400, detail="Selected membership does not match this booking")
                 body.membership_id = linked_booking["membership_id"]
         else:
-            # Walk-ins are allowed until 15 minutes before the earliest confirmed reservation.
+            # Walk-ins are allowed until the exact start time of the earliest confirmed reservation.
             now_for_cutoff = now_utc()
             future_bookings = await db.ps5_bookings.find({
                 "table_id": table["id"], "status": "confirmed",
@@ -3410,11 +3445,10 @@ async def start_session(body: SessionStart, user=Depends(require_permission("man
             if future_bookings:
                 next_booking = future_bookings[0]
                 reservation_start = _ps5_parse_datetime(next_booking["start_at"])
-                ps5_auto_end_at = reservation_start - timedelta(minutes=15)
+                ps5_auto_end_at = reservation_start
                 if ps5_auto_end_at <= now_for_cutoff:
-                    cutoff_label = ps5_auto_end_at.astimezone(CLUB_TIMEZONE).strftime("%I:%M %p").lstrip("0")
                     reservation_label = reservation_start.astimezone(CLUB_TIMEZONE).strftime("%I:%M %p").lstrip("0")
-                    raise HTTPException(status_code=409, detail=f"Walk-ins are closed for this station. The next reservation starts at {reservation_label}; the 15-minute cutoff was {cutoff_label}.")
+                    raise HTTPException(status_code=409, detail=f"Walk-ins are closed for this station because the next reservation starts at {reservation_label}.")
                 ps5_auto_end_booking_id = next_booking["id"]
     pricing = await _get_game_pricing()
     game_timer_enabled = body.billing_type == "normal" and game_type in ("snooker", "mini_snooker", "pool", "ps5")
@@ -3648,7 +3682,7 @@ async def extend_game_timer(session_id: str, body: TimerExtend, user=Depends(req
         cutoff = _ps5_parse_datetime(s["ps5_auto_end_at"])
         remaining_to_cutoff = int((cutoff - now).total_seconds())
         if remaining_to_cutoff <= 0:
-            raise HTTPException(status_code=409, detail="The 15-minute reservation cutoff has been reached. This session will end automatically.")
+            raise HTTPException(status_code=409, detail="The next reservation start time has been reached. This session will end automatically.")
         extension_seconds = min(extension_seconds, remaining_to_cutoff)
         extension_minutes = max(1, math.ceil(extension_seconds / 60))
         segment = _new_fixed_segment(game_type, int(s.get("player_count") or 1), extension_minutes, now, pricing)
@@ -4160,7 +4194,7 @@ async def end_session(session_id: str, body: SessionEnd, user=Depends(require_pe
         "ended_at": iso(end),
         "payment_method": primary_method,
         "payments": split_payments,
-        "payment_notes": ("Automatically ended 15 minutes before the next PS5 reservation. Payment pending as credit." if automatic_end else (body.payment_notes or "")),
+        "payment_notes": ("Automatically ended at the next PS5 reservation start time. Payment pending as credit." if automatic_end else (body.payment_notes or "")),
         "automatic_end_reason": "UPCOMING_RESERVATION" if automatic_end else None,
         "ended_by": user["id"],
         "ended_by_name": user.get("name", ""),
@@ -5937,7 +5971,7 @@ async def _ps5_no_show_worker():
 
 
 async def _ps5_reservation_cutoff_worker():
-    """Close walk-in PS5 sessions at the 15-minute reservation buffer."""
+    """Close walk-in PS5 sessions exactly when the next reservation starts."""
     system_user = {"id": "system-ps5-reservation-cutoff", "name": "Automatic PS5 Reservation Cutoff"}
     while True:
         try:
@@ -5970,7 +6004,7 @@ async def _ps5_reservation_cutoff_worker():
                         )
                         continue
                     cutoff_booking = next_booking[0]
-                    revised_cutoff = _ps5_parse_datetime(cutoff_booking["start_at"]) - timedelta(minutes=15)
+                    revised_cutoff = _ps5_parse_datetime(cutoff_booking["start_at"])
                     await db.sessions.update_one(
                         {"id": session_id, "status": "active"},
                         {"$set": {

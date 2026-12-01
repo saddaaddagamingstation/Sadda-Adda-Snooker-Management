@@ -219,11 +219,7 @@ export function conflictFor(station, start, end, bookings, sessions) {
         };
       }
 
-      // Preserve the existing 15-minute grace period.
-      availableAt = new Date(
-        availableAt.getTime() + 15 * 60 * 1000
-      );
-
+      // A timed PS5 session releases the station at its exact timer end.
       if (start < availableAt) {
         return {
           kind: "live",
