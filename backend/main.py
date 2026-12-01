@@ -136,7 +136,7 @@ def iso(dt: datetime) -> str:
     return dt.isoformat()
 
 
-# ---- Game timer billing (PS5 intentionally does not use this system) ----
+# ---- Fixed-block game timer billing (PS5 has no per-minute overtime) ----
 DEFAULT_GAME_PRICING = {
     "snooker": {"players": {"2": 170, "3": 170, "4": 180, "5": 220, "6": 260}, "extra_minute": 5},
     "mini_snooker": {"players": {"2": 110, "3": 120, "4": 130, "5": 140, "6": 150}, "extra_minute": 5},
@@ -428,7 +428,10 @@ class FoodOrderAttach(BaseModel):
     table_id: str
     # PS5 is a valid game type when starting a session from a food order.
     game_type: Optional[Literal["snooker", "mini_snooker", "pool", "ps5"]] = None
-    # PS5 supports a single player; regular cue sports require at least two.
+    # Membership billing is supported only for PS5 and is validated by start_session.
+    billing_type: Literal["normal", "membership"] = "normal"
+    membership_id: Optional[str] = None
+    # PS5 supports 1-4 players; cue sports are validated by start_session.
     player_count: Optional[int] = Field(default=2, ge=1, le=6)
     rd_selected: bool = False
     duration_minutes: Optional[int] = Field(default=30, ge=1, le=1440)
@@ -2220,6 +2223,8 @@ async def start_table_from_food_order(
             game_type=body.game_type,
             customer_name=order.get("customer_name", ""),
             notes="",
+            billing_type=body.billing_type,
+            membership_id=body.membership_id,
             player_count=body.player_count,
             rd_selected=body.rd_selected,
             duration_minutes=body.duration_minutes,
@@ -3420,8 +3425,8 @@ async def start_session(body: SessionStart, user=Depends(require_permission("man
         if game_type in ("snooker", "mini_snooker") and not 2 <= int(body.player_count or 0) <= 6:
             raise HTTPException(status_code=400, detail="Choose 2 to 6 players")
         if game_type == "ps5":
-            if duration not in (30, 60, 90, 120, 180, 240, 300, 360):
-                raise HTTPException(status_code=400, detail="PS5 sessions must be 30 minutes, 1 hour, 1.5 hours, or 2 to 6 hours")
+            if duration not in (30, 60, 90, 120):
+                raise HTTPException(status_code=400, detail="PS5 sessions must be 30, 60, 90, or 120 minutes")
             if not 1 <= int(body.player_count or 1) <= 4:
                 raise HTTPException(status_code=400, detail="PS5 supports 1 to 4 players")
     membership = None
@@ -3631,8 +3636,8 @@ async def extend_game_timer(session_id: str, body: TimerExtend, user=Depends(req
     game_type = _game_type(s)
     if game_type == "pool" and duration not in (30, 60):
         raise HTTPException(status_code=400, detail="Pool packages are 30 or 60 minutes")
-    if game_type == "ps5" and duration != 30:
-        raise HTTPException(status_code=400, detail="PS5 extensions are fixed 30-minute blocks")
+    if game_type == "ps5" and duration not in (30, 60, 90, 120):
+        raise HTTPException(status_code=400, detail="PS5 extensions must be 30, 60, 90, or 120 minutes")
     if game_type in ("snooker", "mini_snooker") and duration not in (30, 60):
         raise HTTPException(status_code=400, detail="Choose a 30 or 60 minute extension")
     now = now_utc()

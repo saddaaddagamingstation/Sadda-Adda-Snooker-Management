@@ -1,4 +1,3 @@
-
 import { useState } from "react";
 import { useAuth } from "@/lib/auth";
 import { useNavigate, Link } from "react-router-dom";
@@ -47,12 +46,16 @@ export default function Login() {
 
   return (
     <div className="min-h-screen flex flex-col lg:flex-row bg-[#0A0A0A]">
-
       {/* Left visual */}
       <div className="hidden lg:flex lg:w-1/2 relative overflow-hidden">
         <img
-          src="https://images.unsplash.com/photo-1593070962926-4169ebeece92?crop=entropy&cs=srgb&fm=jpg&q=85"
+          src="https://images.unsplash.com/photo-1593070962926-4169ebeece92?auto=format&fit=crop&w=1600&h=900&q=75"
           alt="Snooker"
+          width="1600"
+          height="900"
+          loading="eager"
+          fetchPriority="high"
+          decoding="async"
           className="absolute inset-0 w-full h-full object-cover opacity-60"
         />
 
@@ -66,7 +69,7 @@ export default function Login() {
 
             <div>
               <div className="text-xs uppercase tracking-[0.3em] text-green-400 font-bold">
-                Sadda Adda Snooker
+                Cue Ops
               </div>
               <div className="text-xl font-bold tracking-tight">
                 Snooker Management Suite
@@ -76,13 +79,13 @@ export default function Login() {
 
           <div>
             <h1 className="text-5xl xl:text-6xl font-bold tracking-tight leading-[1.05]">
-              Run your{" "}
-              <span className="text-green-500">snooker</span> club like a champion.
+              Run your <span className="text-green-500">snooker</span> club like
+              a champion.
             </h1>
 
             <p className="mt-6 text-gray-400 text-lg max-w-md">
-              Live tables, locked rates, snack orders, instant billing.
-              Every cue stroke accounted for.
+              Live tables, locked rates, snack orders, instant billing. Every
+              cue stroke accounted for.
             </p>
           </div>
         </div>
@@ -91,16 +94,13 @@ export default function Login() {
       {/* Right form */}
       <div className="flex-1 flex items-center justify-center px-6 py-12">
         <div className="w-full max-w-md">
-
           {/* Mobile brand */}
           <div className="lg:hidden mb-8 flex items-center gap-3">
             <div className="w-10 h-10 rounded-full bg-green-700 flex items-center justify-center">
               <Circle className="w-5 h-5 fill-white/20" />
             </div>
 
-            <div className="text-lg font-bold">
-              Sadda Adda Snooker
-            </div>
+            <div className="text-lg font-bold">Sadda Adda Snooker</div>
           </div>
 
           <div className="text-xs uppercase tracking-[0.25em] text-green-500 font-bold mb-3">
@@ -211,7 +211,6 @@ export default function Login() {
               )}
             </button>
           </form>
-
         </div>
       </div>
     </div>

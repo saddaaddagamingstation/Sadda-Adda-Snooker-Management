@@ -898,7 +898,7 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
                 onChange={(e) => setF({ ...f, duration_minutes: Number(e.target.value) })}
                 className="form-input"
               >
-                {[30, 60, 90, 120, 180, 240, 300, 360].map((n) => (
+                {[30, 60, 90, 120].map((n) => (
                   <option key={n} value={n}>
                     {n === 30 ? "30 minutes" : n % 60 === 0 ? `${n / 60} ${n === 60 ? "hour" : "hours"}` : `${Math.floor(n / 60)} hour 30 minutes`}
                   </option>
