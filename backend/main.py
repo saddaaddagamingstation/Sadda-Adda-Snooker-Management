@@ -210,19 +210,60 @@ def _game_timer_played_seconds(session, now=None):
 
 
 def _game_timer_amount(session, now=None):
+    """Return the sum of every fixed block and every count-up segment."""
     now = now or now_utc()
-    total = sum(
-        float(seg.get("amount", 0))
-        for seg in session.get("game_billing_segments", [])
-        if seg.get("kind") == "fixed"
-    )
-    for seg in session.get("game_billing_segments", []):
-        if seg.get("kind") == "countup":
-            seconds = float(seg.get("elapsed_seconds", 0))
+    total = 0.0
+    for seg in session.get("game_billing_segments", []) or []:
+        if seg.get("kind") == "fixed":
+            total += float(seg.get("amount", 0) or 0)
+        elif seg.get("kind") == "countup":
+            seconds = float(seg.get("elapsed_seconds", 0) or 0)
             if seg.get("started_at") and not session.get("is_paused"):
                 seconds += _dt_seconds_since(seg.get("started_at"), now)
-            total += ((int(seconds) + 59) // 60) * float(seg.get("rate_per_minute", 5))
-    return round(total + float(session.get("rd_amount", 0)), 2)
+            total += ((int(seconds) + 59) // 60) * float(seg.get("rate_per_minute", 5) or 5)
+    return round(total + float(session.get("rd_amount", 0) or 0), 2)
+
+
+def _game_timer_segment_summary(session, now=None):
+    """Stable, invoice-safe breakdown of all timer blocks in chronological order."""
+    now = now or now_utc()
+    rows = []
+    total_seconds = 0
+    total_amount = 0.0
+    for index, seg in enumerate(session.get("game_billing_segments", []) or [], start=1):
+        kind = seg.get("kind")
+        if kind == "fixed":
+            seconds = float(seg.get("played_seconds", 0) or 0)
+            if seg.get("started_at") and not session.get("is_paused"):
+                seconds += _dt_seconds_since(seg.get("started_at"), now)
+            amount = float(seg.get("amount", 0) or 0)
+            label = f"Timer block {index}"
+        elif kind == "countup":
+            seconds = float(seg.get("elapsed_seconds", 0) or 0)
+            if seg.get("started_at") and not session.get("is_paused"):
+                seconds += _dt_seconds_since(seg.get("started_at"), now)
+            amount = ((int(seconds) + 59) // 60) * float(seg.get("rate_per_minute", 5) or 5)
+            label = f"Extra time {index}"
+        else:
+            continue
+        seconds = max(0, int(seconds))
+        total_seconds += seconds
+        total_amount += amount
+        rows.append({
+            "id": seg.get("id") or f"segment-{index}",
+            "kind": kind,
+            "label": label,
+            "duration_seconds": seconds,
+            "duration_minutes": int(seconds // 60),
+            "amount": round(amount, 2),
+            "status": seg.get("status") or ("active" if seg.get("started_at") else "completed"),
+        })
+    return {
+        "segments": rows,
+        "duration_seconds": total_seconds,
+        "duration_minutes": int(total_seconds // 60),
+        "table_amount": round(total_amount + float(session.get("rd_amount", 0) or 0), 2),
+    }
 
 
 def _pause_game_timer(session, now):
@@ -3654,7 +3695,15 @@ async def continue_game_timer(session_id: str, user=Depends(require_permission("
     segments = list(s.get("game_billing_segments", []))
     pricing = s.get("pricing_snapshot") or await _get_game_pricing()
     segments.append({"id": str(uuid.uuid4()), "kind": "countup", "elapsed_seconds": 0, "started_at": iso(now), "status": "active", "rate_per_minute": float(pricing.get(_game_type(s), {}).get("extra_minute", 5))})
-    await db.sessions.update_one({"id": session_id}, {"$set": {"timer_mode": "countup", "timer_started_at": iso(now), "timer_remaining_seconds": 0, "game_billing_segments": segments, "timer_expired_at": None}})
+    result = await db.sessions.update_one(
+        {"id": session_id, "status": "active", "timer_mode": "awaiting_decision"},
+        {
+            "$push": {"game_billing_segments": segments[-1]},
+            "$set": {"timer_mode": "countup", "timer_started_at": iso(now), "timer_remaining_seconds": 0, "timer_expired_at": None},
+        },
+    )
+    if result.modified_count != 1:
+        raise HTTPException(status_code=409, detail="Timer state changed. Refresh the session and try again.")
     return await _session_with_details(await db.sessions.find_one({"id": session_id}, {"_id": 0}))
 
 
@@ -3692,11 +3741,23 @@ async def extend_game_timer(session_id: str, body: TimerExtend, user=Depends(req
         segments.append(segment)
     else:
         segments.append(_new_fixed_segment(game_type, int(s.get("player_count") or 2), duration, now, pricing))
-    await db.sessions.update_one({"id": session_id}, {"$set": {
-        "timer_mode": "countdown", "timer_remaining_seconds": extension_seconds,
-        "timer_started_at": iso(now), "timer_expired_at": None,
-        "game_billing_segments": segments,
-    }})
+    # Append atomically so a simultaneous timer sync/alert request cannot replace
+    # earlier completed billing blocks with only the newest extension.
+    new_segment = segments[-1]
+    result = await db.sessions.update_one(
+        {"id": session_id, "status": "active", "timer_mode": "awaiting_decision"},
+        {
+            "$push": {"game_billing_segments": new_segment},
+            "$set": {
+                "timer_mode": "countdown",
+                "timer_remaining_seconds": extension_seconds,
+                "timer_started_at": iso(now),
+                "timer_expired_at": None,
+            },
+        },
+    )
+    if result.modified_count != 1:
+        raise HTTPException(status_code=409, detail="Timer state changed. Refresh the session and try again.")
     return await _session_with_details(await db.sessions.find_one({"id": session_id}, {"_id": 0}))
 
 
@@ -4016,10 +4077,12 @@ async def finalize_preview(session_id: str, user=Depends(require_permission("man
     duration_minutes = int(duration_seconds / 60)
     rate = float(s.get("rate_used", 0))
 
+    timer_summary = None
     if s.get("game_timer_enabled"):
-        duration_seconds = _game_timer_played_seconds(s, end)
-        duration_minutes = int(duration_seconds / 60)
-        table_amount = _game_timer_amount(s, end)
+        timer_summary = _game_timer_segment_summary(s, end)
+        duration_seconds = timer_summary["duration_seconds"]
+        duration_minutes = timer_summary["duration_minutes"]
+        table_amount = timer_summary["table_amount"]
     elif s.get("billing_type") == "membership":
         table_amount = float(s.get("membership_extra_player_charge", 0))
     else:
@@ -4053,6 +4116,7 @@ async def finalize_preview(session_id: str, user=Depends(require_permission("man
             "snacks_amount": snacks_amount,
             "grand_total_exact": grand_total_exact,
             "grand_total": grand_total,
+            "billing_segments": (timer_summary or {}).get("segments", []),
         },
     }
 
@@ -4093,10 +4157,12 @@ async def end_session(session_id: str, body: SessionEnd, user=Depends(require_pe
     rate = float(s.get("rate_used", 0))
 
     # Calculate table amount using the same billing logic as finalize-preview.
+    timer_summary = None
     if s.get("game_timer_enabled"):
-        duration_seconds = _game_timer_played_seconds(s, end)
-        duration_minutes = int(duration_seconds / 60)
-        table_amount = _game_timer_amount(s, end)
+        timer_summary = _game_timer_segment_summary(s, end)
+        duration_seconds = timer_summary["duration_seconds"]
+        duration_minutes = timer_summary["duration_minutes"]
+        table_amount = timer_summary["table_amount"]
 
     elif s.get("billing_type") == "membership":
         table_amount = float(s.get("membership_extra_player_charge", 0))
@@ -4181,7 +4247,9 @@ async def end_session(session_id: str, body: SessionEnd, user=Depends(require_pe
     update = {
         "end_time": iso(end),
         "duration_minutes": duration_minutes,
+        "duration_seconds": int(duration_seconds),
         "table_amount": table_amount,
+        "billed_timer_segments": (timer_summary or {}).get("segments", []),
         "rd_amount": rd_amount,
         "discount": discount,
         "tax_percent": tax_percent,
@@ -4250,45 +4318,82 @@ async def end_session(session_id: str, body: SessionEnd, user=Depends(require_pe
     return s
 
 @api.post("/sessions/{session_id}/continue-normal")
-async def continue_membership_as_normal(session_id: str, user=Depends(require_permission("manage_sessions"))):
-    """Close an exhausted membership session and start normal billing on the same table.
-    Existing snacks move to the new session so they are billed once.
+async def continue_membership_as_normal(session_id: str, body: TimerExtend, user=Depends(require_permission("manage_sessions"))):
+    """Convert an exhausted PS5 membership session into paid PS5 time in-place.
+
+    The membership portion remains in the same session's audit history. A paid
+    fixed timer block is appended; no second session is created and snacks stay
+    attached exactly once.
     """
-    old = await db.sessions.find_one({"id": session_id}, {"_id": 0})
-    if not old or old.get("status") != "active" or old.get("billing_type") != "membership":
+    session = await db.sessions.find_one({"id": session_id}, {"_id": 0})
+    if not session or session.get("status") != "active" or session.get("billing_type") != "membership":
         raise HTTPException(status_code=400, detail="Active membership session not found")
-    if not old.get("membership_exhausted"):
+    if not session.get("membership_exhausted"):
         raise HTTPException(status_code=409, detail="Membership allowance has not been exhausted")
-    table = await db.tables.find_one({"id": old["table_id"]}, {"_id": 0})
-    if not table:
-        raise HTTPException(status_code=404, detail="Table not found")
+
+    duration = int(body.duration_minutes)
+    if duration not in (30, 60, 90, 120):
+        raise HTTPException(status_code=400, detail="Choose a 30, 60, 90, or 120 minute paid PS5 block")
+
     now = now_utc()
-    exhausted_at = datetime.fromisoformat(old.get("pause_started_at") or iso(now))
-    await db.sessions.update_one({"id": session_id}, {"$set": {
-        "status": "completed", "end_time": iso(exhausted_at), "ended_at": iso(exhausted_at),
-        "table_amount": 0.0,
-        "grand_total": 0, "grand_total_exact": 0.0, "discount": 0.0,
-        "tax_amount": 0.0, "payment_method": "membership", "membership_converted": True,
-        "ended_by": user["id"], "ended_by_name": user.get("name", ""),
-        "session_ended_alert_sent": True,
-    }})
-    await _send_session_ended_alert({**old, "grand_total": 0, "ended_at": iso(exhausted_at)})
-    new_session = {
-        "id": str(uuid.uuid4()), "table_id": table["id"], "table_number": table["table_number"],
-        "customer_name": old.get("customer_name", ""), "notes": old.get("notes", ""),
-        "billing_type": "normal", "membership_id": None, "start_time": iso(now), "end_time": None,
-        "is_paused": False, "pause_started_at": None, "paused_seconds": 0, "pause_reason": None,
-        "duration_minutes": 0, "rate_used": float(table["hourly_rate"]), "table_amount": 0.0,
-        "snacks": old.get("snacks", []), "snacks_amount": float(old.get("snacks_amount", 0)),
-        "discount": 0.0, "tax_percent": 0.0, "tax_amount": 0.0, "grand_total": 0.0,
-        "status": "active", "started_by": user["id"], "started_by_name": user.get("name", ""),
-        "payment_method": None, "payment_notes": "",
-        "continued_from_membership_session_id": session_id,
+    player_count = int(session.get("player_count") or session.get("membership_player_count") or 1)
+    pricing = session.get("pricing_snapshot") or await _get_game_pricing()
+    extension_seconds = duration * 60
+    if session.get("ps5_auto_end_at"):
+        cutoff = _ps5_parse_datetime(session["ps5_auto_end_at"])
+        remaining_to_cutoff = int((cutoff - now).total_seconds())
+        if remaining_to_cutoff <= 0:
+            raise HTTPException(status_code=409, detail="The next reservation start time has been reached. This session must end.")
+        extension_seconds = min(extension_seconds, remaining_to_cutoff)
+        duration = max(1, math.ceil(extension_seconds / 60))
+
+    segment = _new_fixed_segment("ps5", player_count, duration, now, pricing)
+    if extension_seconds != duration * 60:
+        segment["duration_seconds"] = extension_seconds
+        segment["duration_minutes"] = duration
+        hourly_rate = float(pricing["ps5"]["players"][str(player_count)])
+        segment["amount"] = round(hourly_rate * extension_seconds / 3600.0, 2)
+
+    segments = list(session.get("game_billing_segments") or [])
+    segments.append(segment)
+    update = {
+        "billing_type": "normal",
+        "membership_converted": True,
+        "membership_conversion_at": iso(now),
+        "membership_conversion_player_count": player_count,
+        "membership_history": {
+            "membership_id": session.get("membership_id"),
+            "plan": session.get("membership_plan"),
+            "player_count": session.get("membership_player_count") or player_count,
+            "exhausted_at": session.get("pause_started_at"),
+            "converted_at": iso(now),
+        },
+        "membership_exhausted": False,
+        "membership_id": None,
+        "membership_usage_cursor": None,
+        "is_paused": False,
+        "pause_started_at": None,
+        "pause_reason": None,
+        "game_type": "ps5",
+        "game_timer_enabled": True,
+        "player_count": player_count,
+        "game_billing_segments": segments,
+        "timer_mode": "countdown",
+        "timer_remaining_seconds": extension_seconds,
+        "timer_started_at": iso(now),
+        "timer_expired_at": None,
+        "duration_minutes": sum(int(x.get("duration_seconds") or int(x.get("duration_minutes") or 0) * 60) for x in segments if x.get("kind") == "fixed") // 60,
+        "rate_used": float(pricing["ps5"]["players"][str(player_count)]),
     }
-    await db.sessions.insert_one(new_session.copy())
-    await db.sessions.update_one({"id": session_id}, {"$set": {"snacks": [], "snacks_amount": 0.0}})
-    new_session["table"] = table
-    return new_session
+    result = await db.sessions.update_one(
+        {"id": session_id, "status": "active", "billing_type": "membership", "membership_exhausted": True},
+        {"$set": update},
+    )
+    if result.modified_count != 1:
+        raise HTTPException(status_code=409, detail="Session changed while continuing. Refresh and try again.")
+    updated = await db.sessions.find_one({"id": session_id}, {"_id": 0})
+    updated["table"] = await db.tables.find_one({"id": updated["table_id"]}, {"_id": 0})
+    return await _session_with_details(updated)
 
 
 async def timed_dashboard_query(name, operation):

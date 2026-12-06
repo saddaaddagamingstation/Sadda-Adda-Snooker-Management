@@ -62,6 +62,47 @@ export default function Bill() {
     const m = Math.floor((safeSeconds % 3600) / 60);
     return h > 0 ? `${h}h ${m}m` : `${m} min`;
   };
+
+  // Build invoice rows from every persisted timer segment. Do not rely only on
+  // session.duration_minutes, which may represent just the latest extension.
+  const timerSegments = (Array.isArray(s.game_billing_segments) ? s.game_billing_segments : [])
+    .filter((segment) => segment && ["fixed", "countup"].includes(segment.kind))
+    .map((segment, index) => {
+      const seconds = Math.max(
+        0,
+        Math.floor(Number(
+          segment.kind === "fixed"
+            ? (Number(segment.played_seconds || 0) || Number(segment.duration_seconds || 0) || (Number(segment.duration_minutes || 0) * 60))
+            : (Number(segment.elapsed_seconds || 0) || Number(segment.played_seconds || 0))
+        ) || 0)
+      );
+      const amount = segment.kind === "fixed"
+        ? Number(segment.amount || 0)
+        : Math.ceil(seconds / 60) * Number(segment.rate_per_minute || 0);
+      return {
+        id: segment.id || `timer-segment-${index + 1}`,
+        kind: segment.kind,
+        label: segment.kind === "countup" ? `Extra time ${index + 1}` : `Timer block ${index + 1}`,
+        seconds,
+        amount: Number.isFinite(amount) ? amount : 0,
+        rate: segment.kind === "countup" ? `${inr(segment.rate_per_minute || 0)}/min` : "Session charge",
+      };
+    });
+
+  const hasTimerSegments = timerSegments.length > 0;
+  const timerTotalSeconds = hasTimerSegments
+    ? timerSegments.reduce((sum, segment) => sum + segment.seconds, 0)
+    : Math.max(0, Number(s.duration_minutes || 0) * 60);
+  const timerHours = Math.floor(timerTotalSeconds / 3600);
+  const timerMinutes = Math.floor((timerTotalSeconds % 3600) / 60);
+  const invoiceDuration = `${timerHours}h ${timerMinutes}m`;
+  const timerSegmentAmount = timerSegments.reduce((sum, segment) => sum + segment.amount, 0);
+  const tableChargeBeforeRd = hasTimerSegments
+    ? timerSegmentAmount
+    : Math.max(0, Number(s.table_amount || 0) - rdAmount);
+  const invoiceTableCharge = hasTimerSegments
+    ? tableChargeBeforeRd
+    : tableChargeDisplay;
   const membershipDaysLeft = membershipState?.expires_at
     ? Math.max(
         0,
@@ -288,12 +329,23 @@ export default function Bill() {
         y += 3;
       };
 
-      addItem(
-        `Table ${s.table_number ?? ""} · ${gameTypeLabel} session${s.billing_type === "membership" ? " (Membership)" : ""}`,
-        `${hours}h ${minutes}m`,
-        "Session charge",
-        money(tableChargeDisplay),
-      );
+      if (hasTimerSegments) {
+        timerSegments.forEach((segment) => {
+          addItem(
+            `Table ${s.table_number ?? ""} · ${gameTypeLabel} · ${segment.label}`,
+            formatDuration(segment.seconds),
+            segment.rate,
+            money(segment.amount),
+          );
+        });
+      } else {
+        addItem(
+          `Table ${s.table_number ?? ""} · ${gameTypeLabel} session${s.billing_type === "membership" ? " (Membership)" : ""}`,
+          `${hours}h ${minutes}m`,
+          "Session charge",
+          money(tableChargeDisplay),
+        );
+      }
       groupedSnacks.forEach((item) =>
         addItem(item.name, item.quantity, money(item.price), money(item.subtotal)),
       );
@@ -308,7 +360,8 @@ export default function Bill() {
       };
 
       y += 1;
-      totalRow("Table Charge", money(tableChargeDisplay));
+      if (hasTimerSegments) totalRow("Total Game Time", invoiceDuration);
+      totalRow("Table Charge", money(invoiceTableCharge));
       if (s.rd_selected) totalRow("R.D. Add-on", money(rdAmount));
       totalRow("Snacks Total", money(s.snacks_amount));
       totalRow("Discount", `- ${money(s.discount)}`);
@@ -654,21 +707,40 @@ export default function Bill() {
               </tr>
             </thead>
             <tbody>
-              <tr className="border-t border-[#262626]">
-                <td className="py-2.5">
-                  Table {s.table_number} · Game session
-                  {s.billing_type === "membership" ? " (Membership)" : ""}
-                </td>
-                <td className="py-2.5 text-right font-mono">
-                  {hours}h {minutes}m
-                </td>
-                <td className="py-2.5 text-right font-mono">
-                  Session charge
-                </td>
-                <td className="py-2.5 text-right font-mono font-bold">
-                  {inr(tableChargeDisplay)}
-                </td>
-              </tr>
+              {hasTimerSegments ? (
+                timerSegments.map((segment) => (
+                  <tr key={segment.id} className="border-t border-[#262626]">
+                    <td className="py-2.5">
+                      Table {s.table_number} · {gameTypeLabel} · {segment.label}
+                    </td>
+                    <td className="py-2.5 text-right font-mono">
+                      {formatDuration(segment.seconds)}
+                    </td>
+                    <td className="py-2.5 text-right font-mono">
+                      {segment.rate}
+                    </td>
+                    <td className="py-2.5 text-right font-mono font-bold">
+                      {inr(segment.amount)}
+                    </td>
+                  </tr>
+                ))
+              ) : (
+                <tr className="border-t border-[#262626]">
+                  <td className="py-2.5">
+                    Table {s.table_number} · Game session
+                    {s.billing_type === "membership" ? " (Membership)" : ""}
+                  </td>
+                  <td className="py-2.5 text-right font-mono">
+                    {hours}h {minutes}m
+                  </td>
+                  <td className="py-2.5 text-right font-mono">
+                    Session charge
+                  </td>
+                  <td className="py-2.5 text-right font-mono font-bold">
+                    {inr(tableChargeDisplay)}
+                  </td>
+                </tr>
+              )}
               {groupedSnacks.map((it, i) => (
                 <tr key={`sn-${i}`} className="border-t border-[#262626]">
                   <td className="py-2.5">{it.name}</td>
@@ -687,7 +759,7 @@ export default function Bill() {
 
         <div className="py-6 space-y-2 text-sm">
           <div data-testid="bill-table-charge">
-            <Row label="Table Charge" value={inr(tableChargeDisplay)} />
+            <Row label="Table Charge" value={inr(invoiceTableCharge)} />
           </div>
           {s.rd_selected && (
             <div data-testid="bill-rd-charge">

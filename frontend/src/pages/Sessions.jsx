@@ -22,7 +22,10 @@ function countdownColor(session) {
     total = Number(session.membership_state.daily_minutes || 0) * 60;
     const liveElapsed = !session.is_paused && session.membership_state.as_of
       ? Math.max(0, (Date.now() - new Date(session.membership_state.as_of).getTime()) / 1000) : 0;
-    remaining = Math.max(0, Number(session.membership_state.remaining_seconds_today || 0) - liveElapsed);
+    // The exhausted flag is authoritative; never display stale daily allowance.
+    remaining = session.membership_exhausted
+      ? 0
+      : Math.max(0, Number(session.membership_state.remaining_seconds_today || 0) - liveElapsed);
   } else if (session.timer_mode === "countdown") {
     const segs = session.game_billing_segments || [];
     const last = [...segs].reverse().find((x) => x.kind === "fixed");
@@ -389,9 +392,11 @@ export default function Sessions({ gameType = null } = {}) {
             0,
           );
           const bill = tableAmount + snacksAmount;
-          const membershipRemaining = s.membership_state
-            ? Math.max(0, Math.floor(Number(s.membership_state.remaining_seconds_today || 0) - (!s.is_paused && s.membership_state.as_of ? (Date.now() - new Date(s.membership_state.as_of).getTime()) / 1000 : 0)))
-            : 0;
+          const membershipRemaining = s.membership_exhausted
+            ? 0
+            : s.membership_state
+              ? Math.max(0, Math.floor(Number(s.membership_state.remaining_seconds_today || 0) - (!s.is_paused && s.membership_state.as_of ? (Date.now() - new Date(s.membership_state.as_of).getTime()) / 1000 : 0)))
+              : 0;
           return (
             <div
               key={s.id}
@@ -542,7 +547,7 @@ export default function Sessions({ gameType = null } = {}) {
                   </button>
                 )}
               </div>
-              {can("manage_sessions") && s.game_timer_enabled && s.timer_mode === "awaiting_decision" && (
+              {can("manage_sessions") && !exhaustionTarget && s.game_timer_enabled && s.timer_mode === "awaiting_decision" && (
                 <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/45 backdrop-blur-md p-2">
                   <div className="w-full max-w-[360px] rounded-xl border border-amber-500/50 bg-[#111111]/95 p-5 space-y-3 shadow-[0_12px_36px_rgba(0,0,0,0.7)]">
                     <div className="flex items-center gap-2 text-[9px] uppercase tracking-[0.16em] text-amber-400 font-bold">
@@ -621,23 +626,28 @@ export default function Sessions({ gameType = null } = {}) {
             <h3 className="text-xl font-bold text-amber-300">Daily membership time finished</h3>
             <p className="text-sm text-gray-300">
               {exhaustionTarget.membership_state?.member_name || exhaustionTarget.customer_name || "Member"} has used today's membership allowance on Table {exhaustionTarget.table_number}.
-              The membership timer is paused. Choose how to proceed.
+              The membership timer is paused. Choose a paid PS5 timer block to continue on this same session, or stop and close it.
             </p>
             <div className="flex gap-3">
-              <button
-                className="flex-1 h-11 rounded-xl bg-green-700 hover:bg-green-800 text-white font-semibold"
-                onClick={async () => {
-                  try {
-                    dismissedExhaustionIdRef.current = exhaustionTarget.id;
-                    await api.post(`/sessions/${exhaustionTarget.id}/continue-normal`);
-                    toast.success("Membership finished. Normal billing started.");
-                    setExhaustionTarget(null);
-                    await load();
-                  } catch (e) {
-                    toast.error(formatApiErrorDetail(e.response?.data?.detail));
-                  }
-                }}
-              >Continue with normal billing</button>
+              <div className="grid grid-cols-2 gap-2">
+                {[30, 60, 90, 120].map((minutes) => (
+                  <button
+                    key={minutes}
+                    className="h-10 rounded-xl bg-green-700 hover:bg-green-800 text-white text-sm font-semibold"
+                    onClick={async () => {
+                      try {
+                        await api.post(`/sessions/${exhaustionTarget.id}/continue-normal`, { duration_minutes: minutes });
+                        dismissedExhaustionIdRef.current = exhaustionTarget.id;
+                        setExhaustionTarget(null);
+                        toast.success(`Membership converted. ${minutes}-minute paid PS5 timer started in the same session.`);
+                        await load();
+                      } catch (e) {
+                        toast.error(formatApiErrorDetail(e.response?.data?.detail));
+                      }
+                    }}
+                  >Continue · {minutes >= 60 ? `${minutes / 60} hr${minutes > 60 ? "s" : ""}` : `${minutes} min`}</button>
+                ))}
+              </div>
               <button
                 className="flex-1 h-11 rounded-xl border border-[#444] bg-[#222] text-white font-semibold"
                 onClick={async () => {
@@ -998,11 +1008,43 @@ function EndForm({ session, snapshot, onSubmit }) {
       <div className="px-5 py-5 pr-7 space-y-4 overflow-y-auto flex-1">
 
         <div className="grid grid-cols-2 gap-3">
-          <Stat label="Duration" value={frozenDisplay} />
+          <Stat label="Total played" value={frozenDisplay} />
           <Stat label="Table" value={inr(tableAmount)} />
           <Stat label="Snacks" value={inr(snacksAmount)} />
           <Stat label="Subtotal" value={inr(tableAmount + snacksAmount)} />
         </div>
+
+        {Array.isArray(snapshot?.billing_segments) && snapshot.billing_segments.length > 0 && (
+          <div className="rounded-xl border border-[#262626] bg-[#0f0f0f] p-3 space-y-2" data-testid="timer-billing-breakdown">
+            <div className="flex items-center justify-between">
+              <div className="text-xs uppercase tracking-wider text-gray-400 font-semibold">
+                Timer billing breakdown
+              </div>
+              <div className="text-xs text-gray-500">
+                {snapshot.billing_segments.length} block{snapshot.billing_segments.length === 1 ? "" : "s"}
+              </div>
+            </div>
+            {snapshot.billing_segments.map((segment, index) => {
+              const seconds = Number(segment.duration_seconds || 0);
+              const minutes = Math.floor(seconds / 60);
+              const remainder = seconds % 60;
+              const durationLabel = `${minutes}m${remainder ? ` ${remainder}s` : ""}`;
+              return (
+                <div key={segment.id || index} className="flex items-center justify-between gap-3 text-sm">
+                  <div className="min-w-0">
+                    <div className="text-gray-200">{segment.label || `Timer block ${index + 1}`}</div>
+                    <div className="text-xs text-gray-500">{durationLabel}</div>
+                  </div>
+                  <div className="font-mono font-semibold text-gray-100">{inr(Number(segment.amount || 0))}</div>
+                </div>
+              );
+            })}
+            <div className="border-t border-[#262626] pt-2 flex items-center justify-between text-sm font-semibold">
+              <span className="text-gray-300">All timer blocks total</span>
+              <span className="font-mono text-green-400">{inr(tableAmount)}</span>
+            </div>
+          </div>
+        )}
         <div className="grid grid-cols-2 gap-3">
           <div>
             <div className="text-xs uppercase tracking-wider text-gray-400 font-semibold mb-2">
