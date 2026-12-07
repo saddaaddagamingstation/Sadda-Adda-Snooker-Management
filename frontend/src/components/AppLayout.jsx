@@ -42,6 +42,7 @@ export default function AppLayout() {
   const { user, logout, can } = useAuth();
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
   const [club, setClub] = useState("Sadda Adda Snooker");
 
   const audioContextRef = useRef(null);
@@ -261,11 +262,11 @@ export default function AppLayout() {
               {open ? <X aria-hidden="true" className="w-5 h-5" /> : <Menu aria-hidden="true" className="w-5 h-5" />}
             </button>
           </div>
-          <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 max-w-[42%] sm:max-w-[50%] pointer-events-none">
-            <div className="text-lg sm:text-xl font-bold tracking-tight whitespace-nowrap truncate text-center" aria-label={`Club: ${club}`}>{club}</div>
+          <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[calc(100%-140px)] sm:w-auto sm:max-w-[50%] pointer-events-none">
+            <div className="text-base sm:text-xl font-bold tracking-tight whitespace-nowrap truncate text-center" aria-label={`Club: ${club}`}>{club}</div>
           </div>
-          <div className="ml-auto min-w-0 flex items-center justify-end">
-            <div className="flex items-center gap-2 sm:gap-3 rounded-xl border border-[#262626] bg-[#141414] px-2.5 sm:px-3 py-2 max-w-[46vw]" aria-label={`Signed in as ${user?.name || "user"}, ${user?.role || "user"}`}>
+          <div className="relative ml-auto min-w-0 flex items-center justify-end">
+            <div className="hidden sm:flex items-center gap-2 sm:gap-3 rounded-xl border border-[#262626] bg-[#141414] px-2.5 sm:px-3 py-2 max-w-[46vw]" aria-label={`Signed in as ${user?.name || "user"}, ${user?.role || "user"}`}>
               <div className="w-8 h-8 rounded-full bg-green-700/15 border border-green-700/30 flex items-center justify-center shrink-0 text-green-400 text-xs font-bold">
                 {(user?.name || "U").trim().charAt(0).toUpperCase()}
               </div>
@@ -273,6 +274,23 @@ export default function AppLayout() {
                 <div className="text-[10px] sm:text-xs text-gray-300 whitespace-nowrap">Hi, <span className="text-white font-semibold">{user?.name || "there"}</span> <span className="text-green-400 font-semibold capitalize">({user?.role || "user"})</span></div>
               </div>
             </div>
+
+            <button
+              type="button"
+              className="sm:hidden w-9 h-9 rounded-full bg-green-700/15 border border-green-700/30 flex items-center justify-center text-green-400 text-sm font-bold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-500"
+              aria-label={`Profile: ${user?.name || "user"}, ${user?.role || "user"}`}
+              aria-expanded={profileOpen}
+              onClick={() => setProfileOpen((value) => !value)}
+            >
+              {(user?.name || "U").trim().charAt(0).toUpperCase()}
+            </button>
+
+            {profileOpen && (
+              <div className="sm:hidden absolute right-0 top-full mt-2 z-50 min-w-[180px] rounded-xl border border-[#303030] bg-[#171717] p-3 shadow-xl">
+                <div className="text-sm font-semibold text-white">{user?.name || "there"}</div>
+                <div className="mt-1 text-xs text-green-400 capitalize">{user?.role || "user"}</div>
+              </div>
+            )}
           </div>
         </header>
 
