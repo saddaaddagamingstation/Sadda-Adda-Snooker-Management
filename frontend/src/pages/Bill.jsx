@@ -8,7 +8,7 @@ import {
   ArrowLeft,
   Circle,
 } from "lucide-react";
-import html2pdf from "html2pdf.js";
+import { jsPDF } from "jspdf";
 
 export default function Bill() {
   const { id } = useParams();
@@ -144,14 +144,105 @@ export default function Bill() {
     }, {}),
   );
 
+  // Membership usage is supplied by the session endpoint. Keep this section
+  // data-driven so the invoice never invents credit or expiry values.
+  const membershipState = s.membership_state || {};
+  const isMembershipBill = s.billing_type === "membership";
+  const membershipMemberName =
+    membershipState.member_name ||
+    membershipState.customer_name ||
+    s.membership_member_name ||
+    s.member_name ||
+    s.customer_name ||
+    "Member";
+  const membershipPlanName =
+    membershipState.plan_name ||
+    membershipState.membership_plan ||
+    s.membership_plan ||
+    "Membership";
+  const usedSecondsToday = Number(membershipState.used_seconds_today ?? 0);
+  const remainingSecondsToday = membershipState.remaining_seconds_today;
+  const remainingTotalSeconds = membershipState.remaining_total_seconds;
+  const dailyAllowanceSeconds =
+    membershipState.daily_allowance_seconds ??
+    membershipState.daily_limit_seconds ??
+    membershipState.daily_credit_seconds ??
+    (remainingSecondsToday !== undefined
+      ? usedSecondsToday + Number(remainingSecondsToday || 0)
+      : undefined);
+  const membershipExpiry =
+    membershipState.expires_at ||
+    membershipState.expiry_date ||
+    s.membership_expires_at ||
+    s.membership_expiry_date;
+
+  // Prefer an explicit API value. If it is not provided, derive the number
+  // of calendar days from the membership expiry date and this bill's date.
+  // Using the bill date keeps old/reprinted invoices stable.
+  const getCalendarDaysRemaining = (expiryValue, referenceValue) => {
+    if (!expiryValue) return undefined;
+
+    const toCalendarDate = (value) => {
+      if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value)) {
+        const [year, month, day] = value.split("-").map(Number);
+        return { year, month, day };
+      }
+
+      const date = new Date(value);
+      if (Number.isNaN(date.getTime())) return null;
+      return {
+        year: date.getFullYear(),
+        month: date.getMonth() + 1,
+        day: date.getDate(),
+      };
+    };
+
+    const expiryDate = toCalendarDate(expiryValue);
+    const referenceDate = toCalendarDate(
+      referenceValue || s.ended_at || s.end_time || s.start_time || new Date(),
+    );
+    if (!expiryDate || !referenceDate) return undefined;
+
+    const expiryDay = Date.UTC(
+      expiryDate.year,
+      expiryDate.month - 1,
+      expiryDate.day,
+    );
+    const referenceDay = Date.UTC(
+      referenceDate.year,
+      referenceDate.month - 1,
+      referenceDate.day,
+    );
+    return Math.max(0, Math.ceil((expiryDay - referenceDay) / 86400000));
+  };
+
+  const explicitRemainingValidityDays =
+    membershipState.remaining_validity_days ??
+    membershipState.days_until_expiry ??
+    s.membership_days_left;
+
+  const remainingValidityDays =
+    explicitRemainingValidityDays != null
+      ? Number(explicitRemainingValidityDays)
+      : getCalendarDaysRemaining(
+          membershipExpiry,
+          s.ended_at || s.end_time || s.start_time,
+        );
+
+  const membershipStatus =
+    membershipState.status ||
+    (membershipState.is_active === false ? "Expired" : "Active");
+  const formatMembershipDate = (value) =>
+    value ? new Date(value).toLocaleDateString("en-IN", {
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+    }) : "—";
+  const membershipProgress = dailyAllowanceSeconds > 0
+    ? Math.min(100, Math.max(0, (usedSecondsToday / Number(dailyAllowanceSeconds)) * 100))
+    : 0;
+
   const downloadInvoicePdf = async () => {
-    const element = document.getElementById("printable-bill");
-
-    if (!element) {
-      alert("Invoice not found.");
-      return;
-    }
-
     const invoiceNumber = String(s.invoice_no || id).replace(
       /[^a-zA-Z0-9_-]/g,
       "_",
@@ -159,82 +250,289 @@ export default function Bill() {
     const filename = `${invoiceNumber}.pdf`;
 
     try {
-      await html2pdf()
-        .set({
-          margin: [4, 4, 4, 4],
-          filename,
-          image: {
-            type: "jpeg",
-            quality: 0.98,
-          },
-          html2canvas: {
-            scale: 2,
-            useCORS: true,
-            backgroundColor: "#ffffff",
-            onclone: (clonedDoc) => {
-              const clonedBill = clonedDoc.getElementById("printable-bill");
+      // Generate a true vector PDF (text and lines), not a screenshot of the
+      // page. This avoids the washed-out/grey output caused by canvas capture.
+      const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
+      const pageWidth = doc.internal.pageSize.getWidth();
+      const pageHeight = doc.internal.pageSize.getHeight();
+      const margin = 14;
+      const contentWidth = pageWidth - margin * 2;
+      const right = pageWidth - margin;
+      let y = 15;
 
-              if (!clonedBill) return;
+      const pdfText = (value) =>
+        String(value ?? "—")
+          .replace(/₹/g, "INR ")
+          .replace(/[•·]/g, "-")
+          .replace(/[–—]/g, "-");
 
-              const compactPrintStyle = clonedDoc.createElement("style");
-              compactPrintStyle.textContent = `
-                @page { size: A4 portrait; margin: 4mm !important; }
-                #printable-bill {
-                  box-sizing: border-box !important;
-                  width: 100% !important;
-                  max-width: 100% !important;
-                  padding: 6mm !important;
-                  border-radius: 0 !important;
-                  font-size: 10px !important;
-                  line-height: 1.2 !important;
-                }
-                #printable-bill .text-2xl { font-size: 18px !important; line-height: 1.2 !important; }
-                #printable-bill .text-4xl { font-size: 25px !important; line-height: 1.1 !important; }
-                #printable-bill .pb-6 { padding-bottom: 8px !important; }
-                #printable-bill .py-6 { padding-top: 8px !important; padding-bottom: 8px !important; }
-                #printable-bill .pt-4 { padding-top: 8px !important; }
-                #printable-bill .mt-8 { margin-top: 8px !important; }
-                #printable-bill .mt-2 { margin-top: 3px !important; }
-                #printable-bill .gap-6 { gap: 8px !important; }
-                #printable-bill .gap-3 { gap: 8px !important; }
-                #printable-bill .space-y-2 > :not([hidden]) ~ :not([hidden]) { margin-top: 4px !important; }
-                #printable-bill .space-y-1.5 > :not([hidden]) ~ :not([hidden]) { margin-top: 3px !important; }
-                #printable-bill th { padding-bottom: 4px !important; }
-                #printable-bill td { padding-top: 4px !important; padding-bottom: 4px !important; }
-                #printable-bill tr { break-inside: avoid !important; page-break-inside: avoid !important; }
-                #printable-bill table { font-size: 10px !important; }
-              `;
-              clonedDoc.head.appendChild(compactPrintStyle);
+      const moneyText = (value) => pdfText(inr(value));
+      const dateText = (value) =>
+        value ? pdfText(new Date(value).toLocaleString("en-IN")) : "—";
+      const ensureSpace = (needed = 8) => {
+        if (y + needed > pageHeight - 14) {
+          doc.addPage();
+          y = 15;
+        }
+      };
+      const line = (color = [220, 220, 220]) => {
+        doc.setDrawColor(...color);
+        doc.setLineWidth(0.25);
+        doc.line(margin, y, right, y);
+        y += 5;
+      };
+      const sectionTitle = (label) => {
+        ensureSpace(10);
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(8);
+        doc.setTextColor(95, 105, 100);
+        doc.text(pdfText(label.toUpperCase()), margin, y);
+        y += 5;
+      };
+      const keyValue = (label, value, x, top, width, align = "left") => {
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(7);
+        doc.setTextColor(125, 132, 128);
+        doc.text(pdfText(label.toUpperCase()), x, top);
+        doc.setFont("helvetica", "normal");
+        doc.setFontSize(9);
+        doc.setTextColor(30, 35, 32);
+        const lines = doc.splitTextToSize(pdfText(value), width);
+        doc.text(lines, align === "right" ? x + width : x, top + 5, {
+          align,
+        });
+        return Math.max(10, lines.length * 4 + 5);
+      };
+      const tableRow = (description, qty, played, rate, amount, bold = false) => {
+        const cols = [
+          { x: margin, w: 66, text: description, align: "left" },
+          { x: margin + 67, w: 18, text: qty, align: "right" },
+          { x: margin + 87, w: 30, text: played, align: "right" },
+          { x: margin + 119, w: 25, text: rate, align: "right" },
+          { x: right, w: 0, text: amount, align: "right" },
+        ];
+        const wrapped = doc.splitTextToSize(pdfText(description), 64);
+        const rowHeight = Math.max(7, wrapped.length * 4 + 3);
+        ensureSpace(rowHeight + 2);
+        doc.setFont("helvetica", bold ? "bold" : "normal");
+        doc.setFontSize(8);
+        doc.setTextColor(35, 40, 37);
+        doc.text(wrapped, cols[0].x, y + 3);
+        doc.text(pdfText(qty), cols[1].x + cols[1].w, y + 3, { align: "right" });
+        doc.text(pdfText(played), cols[2].x + cols[2].w, y + 3, { align: "right" });
+        doc.text(pdfText(rate), cols[3].x + cols[3].w, y + 3, { align: "right" });
+        doc.text(pdfText(amount), right, y + 3, { align: "right" });
+        y += rowHeight;
+        doc.setDrawColor(232, 234, 232);
+        doc.line(margin, y, right, y);
+      };
+      const summaryRow = (label, value, color = [45, 50, 47], bold = false) => {
+        ensureSpace(7);
+        doc.setFont("helvetica", bold ? "bold" : "normal");
+        doc.setFontSize(8.5);
+        doc.setTextColor(105, 112, 108);
+        doc.text(pdfText(label), margin, y);
+        doc.setTextColor(...color);
+        doc.text(pdfText(value), right, y, { align: "right" });
+        y += 6;
+      };
+      const formatPdfPlayedTime = (seconds = 0) => {
+        const totalMinutes = Math.floor(Math.max(0, Number(seconds) || 0) / 60);
+        return `${Math.floor(totalMinutes / 60)}h ${totalMinutes % 60}m`;
+      };
 
-              const forceStyle = (element, property, value) => {
-                element.style.setProperty(property, value, "important");
-              };
+      // Invoice header
+      doc.setFillColor(20, 125, 67);
+      doc.circle(margin + 5, y + 2, 4.5, "F");
+      doc.setTextColor(20, 125, 67);
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(8);
+      doc.text("TAX INVOICE", margin + 13, y);
+      doc.setTextColor(25, 30, 27);
+      doc.setFontSize(17);
+      doc.text(pdfText(club), margin + 13, y + 7);
+      doc.setFontSize(7);
+      doc.setTextColor(120, 126, 122);
+      doc.text("INVOICE NO", right, y - 1, { align: "right" });
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(9);
+      doc.setTextColor(30, 35, 32);
+      doc.text(pdfText(s.invoice_no || id), right, y + 5, { align: "right" });
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(7);
+      doc.setTextColor(120, 126, 122);
+      doc.text(dateText(s.ended_at), right, y + 10, { align: "right" });
+      y += 19;
+      line();
 
-              forceStyle(clonedBill, "background-color", "#ffffff");
-              forceStyle(clonedBill, "color", "#000000");
-              forceStyle(clonedBill, "opacity", "1");
-              forceStyle(clonedBill, "animation", "none");
-              forceStyle(clonedBill, "transform", "none");
-              forceStyle(clonedBill, "box-shadow", "none");
+      // Session information
+      const half = (contentWidth - 12) / 2;
+      const fields = [
+        ["Customer", s.credit_customer_name || s.customer_name || "Walk-in", "Table", `${s.table_number || ""} - ${s.table?.table_name || s.table_name || ""}`],
+        ["Start", dateText(s.start_time), "End", dateText(s.end_time)],
+        ["Game", gameTypeLabel, "Billing", billingTypeLabel],
+        ["Payment Type", s.billing_type === "credit" || s.payment_method === "credit" ? "Credit Billing" : "Paid Billing", "Players", playerCountLabel || "—"],
+      ];
+      fields.forEach(([leftLabel, leftValue, rightLabel, rightValue]) => {
+        ensureSpace(15);
+        const leftHeight = keyValue(leftLabel, leftValue, margin, y, half);
+        const rightHeight = keyValue(rightLabel, rightValue, margin + half + 12, y, half, "right");
+        y += Math.max(leftHeight, rightHeight) + 2;
+      });
+      if (s.billing_type === "credit") {
+        summaryRow("Credit account reference", s.credit_reference || "Credit account", [160, 105, 25], true);
+      }
+      if (s.rd_selected) {
+        summaryRow("R.D.", "Selected", [20, 125, 67], true);
+      }
+      line();
 
-              clonedBill.querySelectorAll("*").forEach((el) => {
-                forceStyle(el, "background-color", "#ffffff");
-                forceStyle(el, "color", "#000000");
-                forceStyle(el, "border-color", "#dddddd");
-                forceStyle(el, "opacity", "1");
-                forceStyle(el, "animation", "none");
-                forceStyle(el, "text-shadow", "none");
-              });
-            },
-          },
-          jsPDF: {
-            unit: "mm",
-            format: "a4",
-            orientation: "portrait",
-          },
-        })
-        .from(element)
-        .save();
+      // Membership summary: compact two-column layout with daily usage bar.
+      if (isMembershipBill) {
+        ensureSpace(42);
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(8);
+        doc.setTextColor(105, 112, 108);
+        doc.text("PS5 MEMBERSHIP SUMMARY", margin, y);
+        y += 6;
+
+        doc.setFontSize(11);
+        doc.setTextColor(30, 35, 32);
+        doc.text(pdfText(`${membershipMemberName} - ${membershipPlanName}`), margin, y);
+        doc.setFontSize(8);
+        doc.setTextColor(String(membershipStatus).toLowerCase() === "expired" ? 185 : 20, String(membershipStatus).toLowerCase() === "expired" ? 55 : 125, String(membershipStatus).toLowerCase() === "expired" ? 55 : 67);
+        doc.text(pdfText(String(membershipStatus).toUpperCase()), right, y, { align: "right" });
+        y += 8;
+
+        const statColumnWidth = (contentWidth - 10) / 2;
+        const stat = (label, value, x, top, align = "left") => {
+          doc.setFont("helvetica", "normal");
+          doc.setFontSize(8);
+          doc.setTextColor(115, 122, 118);
+          doc.text(pdfText(label), x, top);
+          doc.setFont("helvetica", "bold");
+          doc.setFontSize(9);
+          doc.setTextColor(35, 40, 37);
+          doc.text(pdfText(value), align === "right" ? x + statColumnWidth : x, top, { align });
+        };
+        stat("Played today", formatPdfPlayedTime(usedSecondsToday), margin, y);
+        stat("Today's time left", remainingSecondsToday != null ? formatPdfPlayedTime(remainingSecondsToday) : "—", margin + statColumnWidth + 10, y, "right");
+        y += 11;
+        stat("Total time left", remainingTotalSeconds != null ? formatPdfPlayedTime(remainingTotalSeconds) : "—", margin, y);
+        stat("Membership days left", remainingValidityDays != null ? `${remainingValidityDays} days` : "—", margin + statColumnWidth + 10, y, "right");
+        y += 12;
+
+        doc.setFont("helvetica", "normal");
+        doc.setFontSize(7.5);
+        doc.setTextColor(115, 122, 118);
+        const dailyUsageLabel = dailyAllowanceSeconds > 0
+          ? `Daily usage: ${formatPdfPlayedTime(usedSecondsToday)} / ${formatPdfPlayedTime(dailyAllowanceSeconds)}`
+          : `Daily usage: ${formatPdfPlayedTime(usedSecondsToday)}`;
+        doc.text(pdfText(dailyUsageLabel), margin, y);
+        doc.setFont("helvetica", "bold");
+        doc.setTextColor(20, 125, 67);
+        doc.text(`${membershipProgress.toFixed(1)}%`, right, y, { align: "right" });
+        y += 4;
+        doc.setFillColor(230, 233, 231);
+        doc.roundedRect(margin, y, contentWidth, 3, 1.5, 1.5, "F");
+        if (membershipProgress > 0) {
+          doc.setFillColor(20, 160, 85);
+          doc.roundedRect(margin, y, Math.max(1, contentWidth * membershipProgress / 100), 3, 1.5, 1.5, "F");
+        }
+        y += 7;
+        doc.setFont("helvetica", "normal");
+        doc.setFontSize(7);
+        doc.setTextColor(115, 122, 118);
+        const allowanceFooter = dailyAllowanceSeconds != null
+          ? `Daily allowance: ${Math.round(Number(dailyAllowanceSeconds) / 60)} minutes`
+          : "Daily allowance: —";
+        const expiryFooter = membershipExpiry
+          ? `Expires ${new Date(membershipExpiry).toLocaleDateString("en-IN")}`
+          : "Expiry: —";
+        doc.text(pdfText(`${allowanceFooter}  ·  ${expiryFooter}`), margin, y);
+        y += 5;
+        line();
+      }
+
+      // Item table
+      ensureSpace(15);
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(7);
+      doc.setTextColor(110, 118, 113);
+      doc.text("DESCRIPTION", margin, y);
+      doc.text("QTY", margin + 85, y, { align: "right" });
+      doc.text("AMOUNT PLAYED", margin + 117, y, { align: "right" });
+      doc.text("RATE", margin + 143, y, { align: "right" });
+      doc.text("AMOUNT", right, y, { align: "right" });
+      y += 4;
+      line([205, 210, 206]);
+
+      if (s.game_timer_enabled) {
+        tableRow(tableDescription, selectedTimerQuantity || "-", formatPdfPlayedTime(timerPlayedSeconds), "Session charge", moneyText(tableChargeDisplay));
+      } else if ((s.frames || []).length > 0) {
+        (s.frames || []).forEach((frame) => {
+          const played = frame.duration_seconds ?? Number(frame.duration_minutes || 0) * 60;
+          tableRow(
+            tableDescription,
+            frame.quantity_label || frame.selected_amount || frame.package_label || frame.quantity || "-",
+            formatPdfPlayedTime(played),
+            `${moneyText(s.rate_used)}/hr`,
+            moneyText(frame.amount || 0),
+          );
+        });
+      } else {
+        tableRow(
+          tableDescription,
+          s.quantity_label || s.selected_amount || s.package_label || "-",
+          formatPdfPlayedTime(s.duration_seconds ?? Number(s.duration_minutes || 0) * 60),
+          `${moneyText(s.rate_used)}/hr`,
+          moneyText(s.table_amount),
+        );
+      }
+      groupedSnacks.forEach((item) => {
+        tableRow(item.name, item.quantity, "-", moneyText(item.price), moneyText(item.subtotal));
+      });
+      y += 4;
+      line();
+
+      // Totals and payment details
+      summaryRow("Table Charge", moneyText(tableChargeDisplay));
+      if (s.rd_selected) summaryRow("R.D. Add-on", moneyText(rdAmount));
+      summaryRow("Snacks Total", moneyText(s.snacks_amount));
+      summaryRow("Discount", `- ${moneyText(s.discount)}`);
+      summaryRow(`Tax (${s.tax_percent}%)`, moneyText(s.tax_amount));
+      if (s.billing_type === "credit" || (s.payments && s.payments.length > 0)) {
+        y += 2;
+        line();
+        sectionTitle("Payment Details");
+        if (s.billing_type === "credit") {
+          summaryRow("Amount Added to Credit", moneyText(s.grand_total), [160, 105, 25], true);
+        }
+        (s.payments || []).forEach((payment) => {
+          summaryRow(String(payment.method || "Payment").toUpperCase(), moneyText(payment.amount));
+        });
+        summaryRow("Status", s.billing_type === "credit" ? "Added to Credit" : "Paid", s.billing_type === "credit" ? [160, 105, 25] : [20, 125, 67], true);
+      }
+      if (s.payment_notes) summaryRow("Payment Note", s.payment_notes);
+      if (s.ended_by_name) summaryRow("Processed By", s.ended_by_name);
+      y += 2;
+      line();
+      ensureSpace(18);
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(10);
+      doc.setTextColor(75, 82, 77);
+      doc.text("GRAND TOTAL", margin, y + 2);
+      doc.setFontSize(17);
+      doc.setTextColor(20, 125, 67);
+      doc.text(moneyText(s.grand_total), right, y + 3, { align: "right" });
+      y += 13;
+      ensureSpace(10);
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(8);
+      doc.setTextColor(125, 132, 128);
+      doc.text(`Thank you for playing at ${pdfText(club)}. Rack 'em up again soon.`, pageWidth / 2, y + 4, { align: "center" });
+
+      doc.save(filename);
     } catch (error) {
       console.error("Invoice PDF generation failed:", error);
       alert("Could not generate the invoice PDF. Please try again.");
@@ -327,21 +625,7 @@ export default function Bill() {
             <Printer className="w-4 h-4" /> Print
           </button>
           <button
-            onClick={() => {
-              const invoiceNumber = String(s.invoice_no || id).replace(
-                /[^a-zA-Z0-9_-]/g,
-                "_",
-              );
-
-              const originalTitle = document.title;
-              document.title = invoiceNumber;
-
-              window.print();
-
-              setTimeout(() => {
-                document.title = originalTitle;
-              }, 1000);
-            }}
+            onClick={downloadInvoicePdf}
             data-testid="download-pdf"
             className="h-11 px-4 rounded-xl bg-[#1c1c1c] hover:bg-[#262626] border border-[#262626] text-white flex items-center gap-2"
           >
@@ -465,6 +749,61 @@ export default function Bill() {
             </div>
           )}
         </div>
+
+        {isMembershipBill && (
+          <div className="py-5 border-b border-[#262626]" data-testid="membership-bill-summary">
+            <div className="text-xs uppercase tracking-wider text-gray-500 font-bold mb-2">
+              PS5 Membership Summary
+            </div>
+            <div className="flex items-center justify-between gap-3 mb-4">
+              <div className="font-bold text-base">
+                {membershipMemberName} <span className="text-gray-500">·</span> {membershipPlanName}
+              </div>
+              <div className={`text-xs font-bold uppercase ${String(membershipStatus).toLowerCase() === "expired" ? "text-red-400" : "text-green-500"}`}>
+                {membershipStatus}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-x-8 gap-y-5 text-sm">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-gray-500">Played today</span>
+                <span className="font-bold tabular-nums">{formatPlayedTime(usedSecondsToday)}</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-gray-500">Today's time left</span>
+                <span className="font-bold tabular-nums">{remainingSecondsToday != null ? formatPlayedTime(remainingSecondsToday) : "—"}</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-gray-500">Total time left</span>
+                <span className="font-bold tabular-nums">{remainingTotalSeconds != null ? formatPlayedTime(remainingTotalSeconds) : "—"}</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-gray-500">Membership days left</span>
+                <span className="font-bold tabular-nums">{remainingValidityDays != null ? `${remainingValidityDays} days` : "—"}</span>
+              </div>
+            </div>
+
+            <div className="mt-6">
+              <div className="flex items-center justify-between gap-3 text-xs mb-2">
+                <span className="text-gray-500">
+                  Daily usage: {formatPlayedTime(usedSecondsToday)} / {dailyAllowanceSeconds != null ? formatPlayedTime(dailyAllowanceSeconds) : "—"}
+                </span>
+                <span className="font-bold text-green-500 tabular-nums">{membershipProgress.toFixed(1)}%</span>
+              </div>
+              <div className="h-2.5 rounded-full bg-[#292929] overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-green-600 transition-none"
+                  style={{ width: `${membershipProgress}%` }}
+                />
+              </div>
+              <div className="text-xs text-gray-500 mt-2">
+                Daily allowance: {dailyAllowanceSeconds != null ? `${Math.round(Number(dailyAllowanceSeconds) / 60)} minutes` : "—"}
+                <span className="mx-1">·</span>
+                Expires {formatMembershipDate(membershipExpiry)}
+              </div>
+            </div>
+          </div>
+        )}
 
         <div className="py-6 border-b border-[#262626]">
           <table className="w-full text-sm">
