@@ -850,58 +850,158 @@ async def mongodb_latency(
         )
 
 
-# Default staff permissions
+# Staff permissions: one module-level access switch plus focused action permissions.
+# Existing manage_* permissions are migrated by normalize_permissions for compatibility.
 DEFAULT_STAFF_PERMISSIONS = {
-    # Read-only access is enabled by default. Every write/manage permission is opt-in.
+    # Module access (view-only access is enabled by default).
     "view_dashboard": True,
     "view_tables": True,
-    "manage_tables": False,
     "view_ps5": True,
-    "manage_ps5": False,
     "view_memberships": True,
-    "manage_memberships": False,
     "view_sessions": True,
-    "manage_sessions": False,
-    "clear_session": False,
     "view_snacks": True,
-    "manage_snacks": False,
     "view_food_orders": True,
-    "manage_food_orders": False,
     "view_expenses": True,
-    "manage_expenses": False,
-    "view_revenue": True,
-    "view_profit": True,
     "view_reports": True,
     "view_settings": True,
-    "manage_users": False,
-    "manage_settings": False,
+    "view_credit": True,
+    "view_staff": False,  # Staff management remains admin-only.
+
+    # Tables
+    "tables_create": False,
+    "tables_edit": False,
+    "tables_delete": False,
+
+    # PS5 bookings and stations
+    "ps5_create_booking": False,
+    "ps5_cancel_booking": False,
+    "ps5_stations_create": False,
+    "ps5_stations_edit": False,
+    "ps5_stations_delete": False,
+
+    # Memberships
+    "memberships_create_member": False,
+    "memberships_edit_member": False,
+    "memberships_delete_member": False,
+    "memberships_manage_packages": False,
+
+    # Sessions
+    "sessions_start": False,
+    "sessions_pause": False,
+    "sessions_resume": False,
+    "sessions_extend": False,
+    "sessions_end": False,
+    "sessions_clear": False,
+    "sessions_add_snacks": False,
+    "sessions_remove_snacks": False,
+
+    # Snacks and categories
+    "snacks_create": False,
+    "snacks_edit": False,
+    "snacks_delete": False,
+    "snacks_manage_categories": False,
+
+    # Food orders
+    "food_orders_create": False,
+    "food_orders_complete": False,
+    "food_orders_cancel": False,
+    "food_orders_attach": False,
+    "food_orders_start_table": False,
+
+    # Expenses
+    "expenses_create": False,
+    "expenses_edit": False,
+    "expenses_delete": False,
+    "expenses_manage_setup": False,
+
+    # Reports: separate financial visibility
+    "view_revenue": True,
+    "view_profit": True,
+
+    # Settings
+    "settings_update": False,
+
+    # Credit management
+    "credit_create_customer": False,
+    "credit_edit_customer": False,
+    "credit_delete_customer": False,
+    "credit_record_payment": False,
 }
 ALL_PERMISSIONS = list(DEFAULT_STAFF_PERMISSIONS.keys())
 
-# A manage permission automatically grants its matching view permission.
-MANAGE_TO_VIEW = {
-    "manage_tables": "view_tables",
-    "manage_ps5": "view_ps5",
-    "manage_memberships": "view_memberships",
-    "manage_sessions": "view_sessions",
-    "manage_snacks": "view_snacks",
-    "manage_food_orders": "view_food_orders",
-    "manage_expenses": "view_expenses",
-    "manage_settings": "view_settings",
+PERMISSION_PARENT = {
+    **{key: "view_tables" for key in ("tables_create", "tables_edit", "tables_delete")},
+    **{key: "view_ps5" for key in ("ps5_create_booking", "ps5_cancel_booking", "ps5_stations_create", "ps5_stations_edit", "ps5_stations_delete")},
+    **{key: "view_memberships" for key in ("memberships_create_member", "memberships_edit_member", "memberships_delete_member", "memberships_manage_packages")},
+    **{key: "view_sessions" for key in ("sessions_start", "sessions_pause", "sessions_resume", "sessions_extend", "sessions_end", "sessions_clear", "sessions_add_snacks", "sessions_remove_snacks")},
+    **{key: "view_snacks" for key in ("snacks_create", "snacks_edit", "snacks_delete", "snacks_manage_categories")},
+    **{key: "view_food_orders" for key in ("food_orders_create", "food_orders_complete", "food_orders_cancel", "food_orders_attach", "food_orders_start_table")},
+    **{key: "view_expenses" for key in ("expenses_create", "expenses_edit", "expenses_delete", "expenses_manage_setup")},
+    "view_revenue": "view_reports",
+    "view_profit": "view_reports",
+    "settings_update": "view_settings",
+    **{key: "view_credit" for key in ("credit_create_customer", "credit_edit_customer", "credit_delete_customer", "credit_record_payment")},
 }
+
+# Old broad permissions are converted to their equivalent granular permissions.
+# This preserves existing staff access until an admin chooses a more restricted setup.
+LEGACY_MANAGE_TO_ACTIONS = {
+    "manage_tables": ("tables_create", "tables_edit", "tables_delete"),
+    "manage_ps5": ("ps5_create_booking", "ps5_cancel_booking", "ps5_stations_create", "ps5_stations_edit", "ps5_stations_delete"),
+    "manage_memberships": ("memberships_create_member", "memberships_edit_member", "memberships_delete_member", "memberships_manage_packages"),
+    "manage_sessions": ("sessions_start", "sessions_pause", "sessions_resume", "sessions_extend", "sessions_end", "sessions_add_snacks", "sessions_remove_snacks"),
+    "manage_snacks": ("snacks_create", "snacks_edit", "snacks_delete", "snacks_manage_categories"),
+    "manage_food_orders": ("food_orders_create", "food_orders_complete", "food_orders_cancel", "food_orders_attach", "food_orders_start_table"),
+    "manage_expenses": ("expenses_create", "expenses_edit", "expenses_delete", "expenses_manage_setup"),
+    "manage_settings": ("settings_update",),
+}
+
 
 def normalize_permissions(raw):
     raw = raw or {}
-    return {key: bool(raw.get(key, DEFAULT_STAFF_PERMISSIONS[key])) for key in ALL_PERMISSIONS}
+    normalized = {key: bool(raw.get(key, DEFAULT_STAFF_PERMISSIONS[key])) for key in ALL_PERMISSIONS}
+
+    # One-time compatibility mapping for users who had the old broad manage toggles.
+    for legacy_key, action_keys in LEGACY_MANAGE_TO_ACTIONS.items():
+        if raw.get(legacy_key):
+            for action_key in action_keys:
+                if action_key not in raw:
+                    normalized[action_key] = True
+    if raw.get("clear_session") and "sessions_clear" not in raw:
+        normalized["sessions_clear"] = True
+
+    # An explicitly disabled parent always wins and blocks every child action.
+    for child, parent in PERMISSION_PARENT.items():
+        if parent in raw and not bool(raw.get(parent)):
+            normalized[child] = False
+
+    # If a child is enabled while the parent was not explicitly disabled,
+    # ensure its module is available. The editor also applies this rule client-side.
+    for child, parent in PERMISSION_PARENT.items():
+        if normalized.get(child) and parent not in raw:
+            normalized[parent] = True
+
+    # Turning a module off disables every child permission, including financial views.
+    for child, parent in PERMISSION_PARENT.items():
+        if not normalized.get(parent, False):
+            normalized[child] = False
+
+    # Staff administration is intentionally restricted to administrators.
+    normalized["view_staff"] = False
+    return normalized
+
 
 def has_permission(user: dict, perm: str) -> bool:
     if user.get("role") == "admin":
         return True
-    permissions = user.get("permissions") or {}
-    if permissions.get(perm, False):
-        return True
-    return any(view_perm == perm and permissions.get(manage_perm, False)
-               for manage_perm, view_perm in MANAGE_TO_VIEW.items())
+    if perm == "view_staff":
+        return False
+    permissions = normalize_permissions(user.get("permissions"))
+    parent = PERMISSION_PARENT.get(perm)
+    if parent and not permissions.get(parent, False):
+        return False
+    return bool(permissions.get(perm, False))
+
 
 def require_permission(perm: str):
     def _dep(user=Depends(get_current_user)):
@@ -916,7 +1016,7 @@ async def get_game_pricing(user=Depends(require_permission("view_settings"))):
     return await _get_game_pricing()
 
 @api.put("/settings/game-pricing")
-async def update_game_pricing(body: GamePricingUpdate, user=Depends(require_permission("manage_settings"))):
+async def update_game_pricing(body: GamePricingUpdate, user=Depends(require_permission("settings_update"))):
     p = body.pricing or {}
     try:
         for game in ("snooker", "mini_snooker"):
@@ -1197,6 +1297,11 @@ async def logout(user=Depends(get_current_user)):
 @api.get("/users")
 async def list_users(user=Depends(require_admin)):
     users = await db.users.find({}, {"_id": 0, "password_hash": 0}).to_list(1000)
+    for target in users:
+        if target.get("role") == "admin":
+            target["permissions"] = {key: True for key in ALL_PERMISSIONS}
+        else:
+            target["permissions"] = normalize_permissions(target.get("permissions"))
     return users
 
 class UserIn(BaseModel):
@@ -1432,7 +1537,7 @@ async def list_ps5_bookings(user=Depends(require_permission("view_ps5"))):
 
 
 @api.post("/ps5-bookings")
-async def create_ps5_booking(body: PS5BookingCreate, user=Depends(require_permission("manage_ps5"))):
+async def create_ps5_booking(body: PS5BookingCreate, user=Depends(require_permission("ps5_create_booking"))):
     customer_name = body.customer_name.strip()
     if not customer_name:
         raise HTTPException(status_code=400, detail="Customer name is required")
@@ -1580,7 +1685,7 @@ async def create_ps5_booking(body: PS5BookingCreate, user=Depends(require_permis
 
 
 @api.post("/ps5-bookings/{booking_id}/cancel")
-async def cancel_ps5_booking(booking_id: str, user=Depends(require_permission("manage_ps5"))):
+async def cancel_ps5_booking(booking_id: str, user=Depends(require_permission("ps5_cancel_booking"))):
     booking = await db.ps5_bookings.find_one({"id": booking_id})
     if not booking:
         raise HTTPException(status_code=404, detail="PS5 booking not found")
@@ -1601,8 +1706,21 @@ async def cancel_ps5_booking(booking_id: str, user=Depends(require_permission("m
 
 
 @api.get("/tables")
-async def list_tables(user=Depends(require_permission("view_tables"))):
+async def list_tables(user=Depends(get_current_user)):
+    # Session-start access may need a table/station picker even when the staff
+    # member does not have the standalone Tables or PS5 sidebar module.
+    can_start_sessions = has_permission(user, "sessions_start")
+    can_view_tables = has_permission(user, "view_tables") or can_start_sessions
+    can_view_ps5 = has_permission(user, "view_ps5") or can_start_sessions
+    if not can_view_tables and not can_view_ps5:
+        raise HTTPException(status_code=403, detail="Permission denied: view_tables or view_ps5")
+
     tables = await db.tables.find({}, {"_id": 0}).sort("table_number", 1).to_list(1000)
+    if not can_view_tables:
+        tables = [table for table in tables if table.get("game_type") == "ps5"]
+    elif not can_view_ps5:
+        tables = [table for table in tables if table.get("game_type") != "ps5"]
+
     for table in tables:
         if table.get("game_type") == "ps5":
             table["table_size"] = "ps5"
@@ -1615,7 +1733,7 @@ async def list_tables(user=Depends(require_permission("view_tables"))):
     return tables
 
 @api.post("/tables")
-async def create_table(body: TableIn, user=Depends(require_permission("manage_tables"))):
+async def create_table(body: TableIn, user=Depends(require_permission("tables_create"))):
     table_number = body.table_number.strip()
     table_name = body.table_name.strip()
     if not table_number or not table_name:
@@ -1632,7 +1750,7 @@ async def create_table(body: TableIn, user=Depends(require_permission("manage_ta
     return {k: v for k, v in t.items() if k != "_id"}
 
 @api.post("/ps5-stations")
-async def create_ps5_station(body: PS5StationIn, user=Depends(require_permission("manage_ps5"))):
+async def create_ps5_station(body: PS5StationIn, user=Depends(require_permission("ps5_stations_create"))):
     table_number = body.table_number.strip()
     table_name = body.table_name.strip()
 
@@ -1670,7 +1788,7 @@ async def create_ps5_station(body: PS5StationIn, user=Depends(require_permission
 async def update_ps5_station(
     station_id: str,
     body: PS5StationUpdate,
-    user=Depends(require_permission("manage_ps5")),
+    user=Depends(require_permission("ps5_stations_edit")),
 ):
     station = await db.tables.find_one(
         {"id": station_id, "game_type": "ps5"},
@@ -1726,7 +1844,7 @@ async def update_ps5_station(
 
 
 @api.put("/tables/{table_id}")
-async def update_table(table_id: str, body: TableUpdate, user=Depends(require_permission("manage_tables"))):
+async def update_table(table_id: str, body: TableUpdate, user=Depends(require_permission("tables_edit"))):
     update = {k: v for k, v in body.model_dump().items() if v is not None}
     if not update:
         raise HTTPException(status_code=400, detail="No fields to update")
@@ -1744,10 +1862,14 @@ async def update_table(table_id: str, body: TableUpdate, user=Depends(require_pe
     return t
 
 @api.delete("/tables/{table_id}")
-async def delete_table(table_id: str, user=Depends(require_permission("manage_tables"))):
+async def delete_table(table_id: str, user=Depends(get_current_user)):
     table = await db.tables.find_one({"id": table_id}, {"_id": 0})
     if not table:
         raise HTTPException(status_code=404, detail="Table not found")
+
+    required_permission = "ps5_stations_delete" if table.get("game_type") == "ps5" else "tables_delete"
+    if not has_permission(user, required_permission):
+        raise HTTPException(status_code=403, detail=f"Permission denied: {required_permission}")
 
     if table.get("game_type") == "ps5":
         active_session = await db.sessions.find_one(
@@ -1774,7 +1896,7 @@ async def list_categories(user=Depends(require_permission("view_snacks"))):
     return categories
 
 @api.post("/categories")
-async def create_category(body: CategoryIn, user=Depends(require_permission("manage_snacks"))):
+async def create_category(body: CategoryIn, user=Depends(require_permission("snacks_manage_categories"))):
     name = " ".join((body.name or "").strip().split())
 
     if not name:
@@ -1802,7 +1924,7 @@ async def create_category(body: CategoryIn, user=Depends(require_permission("man
 async def update_category(
     category_id: str,
     body: CategoryIn,
-    user=Depends(require_permission("manage_snacks"))
+    user=Depends(require_permission("snacks_manage_categories"))
 ):
     name = " ".join((body.name or "").strip().split())
 
@@ -1839,7 +1961,7 @@ async def update_category(
 @api.delete("/categories/{category_id}")
 async def delete_category(
     category_id: str,
-    user=Depends(require_permission("manage_snacks"))
+    user=Depends(require_permission("snacks_manage_categories"))
 ):
     category = await db.categories.find_one({"id": category_id}, {"_id": 0})
     if not category:
@@ -1867,13 +1989,13 @@ async def list_snacks(user=Depends(require_permission("view_snacks"))):
     return snacks
 
 @api.post("/snacks")
-async def create_snack(body: SnackIn, user=Depends(require_permission("manage_snacks"))):
+async def create_snack(body: SnackIn, user=Depends(require_permission("snacks_create"))):
     s = {"id": str(uuid.uuid4()), **body.model_dump(), "created_at": iso(now_utc())}
     await db.snacks.insert_one(s.copy())
     return {k: v for k, v in s.items() if k != "_id"}
 
 @api.put("/snacks/{snack_id}")
-async def update_snack(snack_id: str, body: SnackUpdate, user=Depends(require_permission("manage_snacks"))):
+async def update_snack(snack_id: str, body: SnackUpdate, user=Depends(require_permission("snacks_edit"))):
     update = {k: v for k, v in body.model_dump().items() if v is not None}
     if not update:
         raise HTTPException(status_code=400, detail="No fields to update")
@@ -1884,7 +2006,7 @@ async def update_snack(snack_id: str, body: SnackUpdate, user=Depends(require_pe
     return s
 
 @api.delete("/snacks/{snack_id}")
-async def delete_snack(snack_id: str, user=Depends(require_permission("manage_snacks"))):
+async def delete_snack(snack_id: str, user=Depends(require_permission("snacks_delete"))):
     res = await db.snacks.delete_one({"id": snack_id})
     return {"deleted": res.deleted_count}
 
@@ -1893,7 +2015,7 @@ async def delete_snack(snack_id: str, user=Depends(require_permission("manage_sn
 @api.post("/food-orders")
 async def create_food_order(
     body: FoodOrderCreate,
-    user=Depends(require_permission("manage_food_orders"))
+    user=Depends(require_permission("food_orders_create"))
 ):
     if not body.items:
         raise HTTPException(status_code=400, detail="At least one item is required")
@@ -2052,7 +2174,7 @@ async def get_food_order(
 async def complete_food_order(
     order_id: str,
     body: dict,
-    user=Depends(require_permission("manage_food_orders"))
+    user=Depends(require_permission("food_orders_complete"))
 ):
     order = await db.food_orders.find_one(
         {"id": order_id},
@@ -2118,7 +2240,7 @@ async def complete_food_order(
 @api.delete("/food-orders/{order_id}")
 async def cancel_food_order(
     order_id: str,
-    user=Depends(require_permission("manage_food_orders"))
+    user=Depends(require_permission("food_orders_cancel"))
 ):
     order = await db.food_orders.find_one(
         {"id": order_id},
@@ -2179,7 +2301,7 @@ async def cancel_food_order(
 async def attach_food_order(
     order_id: str,
     session_id: str = Query(...),
-    user=Depends(require_permission("manage_food_orders"))
+    user=Depends(require_permission("food_orders_attach"))
 ):
     order = await db.food_orders.find_one(
         {"id": order_id},
@@ -2276,7 +2398,7 @@ async def attach_food_order(
 async def start_table_from_food_order(
     order_id: str,
     body: FoodOrderAttach,
-    user=Depends(require_permission("manage_food_orders"))
+    user=Depends(require_permission("food_orders_start_table"))
 ):
     # 1. Find the food order
     order = await db.food_orders.find_one(
@@ -2583,7 +2705,7 @@ async def list_memberships(user=Depends(require_permission("view_memberships")))
 
 
 @api.post("/memberships")
-async def create_membership(body: MembershipCreate, user=Depends(require_permission("manage_memberships"))):
+async def create_membership(body: MembershipCreate, user=Depends(require_permission("memberships_create_member"))):
     name = body.member_name.strip()
     if not name:
         raise HTTPException(status_code=400, detail="Member name is required")
@@ -2670,7 +2792,7 @@ async def membership_packages(
 
 
 @api.post("/membership-admin/packages")
-async def create_membership_package(body: MembershipPackageIn, user=Depends(require_permission("manage_memberships"))):
+async def create_membership_package(body: MembershipPackageIn, user=Depends(require_permission("memberships_manage_packages"))):
     name = body.name.strip()
     if not name:
         raise HTTPException(status_code=400, detail="Package name is required")
@@ -2683,7 +2805,7 @@ async def create_membership_package(body: MembershipPackageIn, user=Depends(requ
     return item
 
 @api.put("/membership-admin/packages/{package_id}")
-async def update_membership_package(package_id: str, body: MembershipPackageIn, user=Depends(require_permission("manage_memberships"))):
+async def update_membership_package(package_id: str, body: MembershipPackageIn, user=Depends(require_permission("memberships_manage_packages"))):
     item = await db.membership_packages.find_one({"id": package_id})
     if not item:
         raise HTTPException(status_code=404, detail="Package not found")
@@ -2696,7 +2818,7 @@ async def update_membership_package(package_id: str, body: MembershipPackageIn, 
 @api.post("/membership-admin/packages/{package_id}/activate")
 async def activate_membership_package(
     package_id: str,
-    user=Depends(require_permission("manage_memberships"))
+    user=Depends(require_permission("memberships_manage_packages"))
 ):
     result = await db.membership_packages.update_one(
         {"id": package_id},
@@ -2720,7 +2842,7 @@ async def activate_membership_package(
 @api.post("/membership-admin/packages/{package_id}/deactivate")
 async def deactivate_membership_package(
     package_id: str,
-    user=Depends(require_permission("manage_memberships"))
+    user=Depends(require_permission("memberships_manage_packages"))
 ):
     result = await db.membership_packages.update_one(
         {"id": package_id},
@@ -2746,7 +2868,7 @@ async def deactivate_membership_package(
 @api.delete("/membership-admin/packages/{package_id}")
 async def delete_membership_package(
     package_id: str,
-    user=Depends(require_permission("manage_memberships"))
+    user=Depends(require_permission("memberships_manage_packages"))
 ):
     package = await db.membership_packages.find_one({"id": package_id})
 
@@ -2786,7 +2908,7 @@ async def managed_members(user=Depends(require_permission("view_memberships"))):
 @api.post("/membership-admin/members")
 async def create_managed_member(
     body: ManagedMemberIn,
-    user=Depends(require_permission("manage_memberships"))
+    user=Depends(require_permission("memberships_create_member"))
 ):
     package = await db.membership_packages.find_one(
         {"id": body.package_id, "is_active": True},
@@ -2906,7 +3028,7 @@ async def create_managed_member(
 async def update_managed_member(
     member_id: str,
     body: ManagedMemberUpdate,
-    user=Depends(require_permission("manage_memberships"))
+    user=Depends(require_permission("memberships_edit_member"))
 ):
     values = {
         k: v
@@ -2975,7 +3097,7 @@ async def update_managed_member(
 @api.delete("/membership-admin/members/{member_id}")
 async def delete_managed_member(
     member_id: str,
-    user=Depends(require_permission("manage_memberships"))
+    user=Depends(require_permission("memberships_delete_member"))
 ):
     result = await db.memberships.update_one(
         {"id": member_id, "status": {"$ne": "inactive"}},
@@ -3139,7 +3261,7 @@ async def staff_alerts_websocket(websocket: WebSocket):
         await websocket.close(code=4401, reason="Not authenticated")
         return
 
-    if not has_permission(user, "manage_sessions"):
+    if not has_permission(user, "view_sessions"):
         await websocket.close(code=4403, reason="Permission denied")
         return
 
@@ -3237,14 +3359,14 @@ async def _timer_alert_worker():
 
 
 @api.get("/timer-alerts/pending")
-async def pending_timer_alerts(user=Depends(require_permission("manage_sessions"))):
+async def pending_timer_alerts(user=Depends(require_permission("view_sessions"))):
     delivered = await db.timer_alert_deliveries.find({"user_id": user["id"]}, {"_id": 0, "alert_id": 1}).to_list(5000)
     delivered_ids = [x["alert_id"] for x in delivered]
     return await db.timer_alerts.find({"id": {"$nin": delivered_ids}}, {"_id": 0}).sort("created_at", 1).to_list(100)
 
 
 @api.post("/timer-alerts/{alert_id}/claim")
-async def claim_timer_alert(alert_id: str, user=Depends(require_permission("manage_sessions"))):
+async def claim_timer_alert(alert_id: str, user=Depends(require_permission("view_sessions"))):
     alert = await db.timer_alerts.find_one({"id": alert_id}, {"_id": 0})
     if not alert:
         raise HTTPException(status_code=404, detail="Timer alert not found")
@@ -3380,10 +3502,10 @@ async def get_session(session_id: str, user=Depends(require_permission("view_ses
 @api.delete("/sessions/{session_id}")
 async def clear_session(
     session_id: str,
-    user=Depends(require_permission("clear_session"))
+    user=Depends(require_permission("sessions_clear"))
 ):
     # Separate permission required to permanently clear sessions
-    if not has_permission(user, "clear_session"):
+    if not has_permission(user, "sessions_clear"):
         raise HTTPException(
             status_code=403,
             detail="You don't have permission to clear sessions"
@@ -3456,7 +3578,7 @@ async def clear_session(
 }
 
 @api.post("/sessions/start")
-async def start_session(body: SessionStart, user=Depends(require_permission("manage_sessions"))):
+async def start_session(body: SessionStart, user=Depends(require_permission("sessions_start"))):
     table = await db.tables.find_one(
     {"id": body.table_id},
     {"_id": 0}
@@ -3705,7 +3827,7 @@ async def start_session(body: SessionStart, user=Depends(require_permission("man
     return session
 
 @api.post("/sessions/{session_id}/timer/continue")
-async def continue_game_timer(session_id: str, user=Depends(require_permission("manage_sessions"))):
+async def continue_game_timer(session_id: str, user=Depends(require_permission("sessions_resume"))):
     s = await db.sessions.find_one({"id": session_id}, {"_id": 0})
     if not s or s.get("status") != "active" or not s.get("game_timer_enabled"):
         raise HTTPException(status_code=400, detail="Active game timer session not found")
@@ -3731,7 +3853,7 @@ async def continue_game_timer(session_id: str, user=Depends(require_permission("
 
 
 @api.post("/sessions/{session_id}/timer/extend")
-async def extend_game_timer(session_id: str, body: TimerExtend, user=Depends(require_permission("manage_sessions"))):
+async def extend_game_timer(session_id: str, body: TimerExtend, user=Depends(require_permission("sessions_extend"))):
     s = await db.sessions.find_one({"id": session_id}, {"_id": 0})
     if not s or s.get("status") != "active" or not s.get("game_timer_enabled"):
         raise HTTPException(status_code=400, detail="Active game timer session not found")
@@ -3785,7 +3907,7 @@ async def extend_game_timer(session_id: str, body: TimerExtend, user=Depends(req
 
 
 @api.post("/sessions/{session_id}/snacks")
-async def add_snack_to_session(session_id: str, body: SnackOrderItem, user=Depends(require_permission("manage_sessions"))):
+async def add_snack_to_session(session_id: str, body: SnackOrderItem, user=Depends(require_permission("sessions_add_snacks"))):
     s = await db.sessions.find_one({"id": session_id}, {"_id": 0})
     if not s or s["status"] != "active":
         raise HTTPException(status_code=400, detail="Session is not active")
@@ -3886,7 +4008,7 @@ async def add_snack_to_session(session_id: str, body: SnackOrderItem, user=Depen
 async def remove_snack_from_session(
     session_id: str,
     index: int,
-    user=Depends(require_permission("manage_sessions"))
+    user=Depends(require_permission("sessions_remove_snacks"))
 ):
     s = await db.sessions.find_one(
         {"id": session_id, "status": "active"},
@@ -3960,7 +4082,7 @@ async def remove_snack_from_session(
 async def pause_session(
     session_id: str,
     reason: str = "MANUAL",
-    user=Depends(require_permission("manage_sessions")),
+    user=Depends(require_permission("sessions_pause")),
 ):
     s = await db.sessions.find_one({"id": session_id}, {"_id": 0})
 
@@ -4018,7 +4140,7 @@ async def pause_session(
 @api.post("/sessions/{session_id}/resume")
 async def resume_session(
     session_id: str,
-    user=Depends(require_permission("manage_sessions")),
+    user=Depends(require_permission("sessions_resume")),
 ):
     s = await db.sessions.find_one({"id": session_id}, {"_id": 0})
 
@@ -4075,7 +4197,7 @@ async def resume_session(
     return s
 
 @api.post("/sessions/{session_id}/finalize-preview")
-async def finalize_preview(session_id: str, user=Depends(require_permission("manage_sessions"))):
+async def finalize_preview(session_id: str, user=Depends(require_permission("sessions_end"))):
     """Build a fresh, session-level billing snapshot without persisting a freeze."""
     s = await db.sessions.find_one({"id": session_id}, {"_id": 0})
     if not s or s["status"] != "active":
@@ -4144,7 +4266,7 @@ async def finalize_preview(session_id: str, user=Depends(require_permission("man
     }
 
 @api.post("/sessions/{session_id}/end")
-async def end_session(session_id: str, body: SessionEnd, user=Depends(require_permission("manage_sessions"))):
+async def end_session(session_id: str, body: SessionEnd, user=Depends(require_permission("sessions_end"))):
     s = await db.sessions.find_one({"id": session_id}, {"_id": 0})
     if not s or s["status"] != "active":
         raise HTTPException(status_code=400, detail="Session is not active")
@@ -4526,7 +4648,7 @@ async def _khata_apply_payment(customer_id, amount_paise, method, notes, user, m
 
 
 @api.get("/credit/overview")
-async def khata_overview(user=Depends(get_current_user)):
+async def khata_overview(user=Depends(require_permission("view_credit"))):
     customers = db.customers.find({"status": {"$ne": "deleted"}}, {"_id": 0})
     total_outstanding = total_advance = outstanding_customers = 0
     async for customer in customers:
@@ -4591,7 +4713,7 @@ async def khata_overview(user=Depends(get_current_user)):
 
 
 @api.get("/credit/customers")
-async def khata_list_customers(search: str = Query(default="", max_length=100), limit: int = Query(default=100, ge=1, le=250), user=Depends(get_current_user)):
+async def khata_list_customers(search: str = Query(default="", max_length=100), limit: int = Query(default=100, ge=1, le=250), user=Depends(require_permission("view_credit"))):
     query = {"status": {"$ne": "deleted"}}
     if search.strip():
         import re
@@ -4607,7 +4729,7 @@ async def khata_list_customers(search: str = Query(default="", max_length=100), 
 
 
 @api.post("/credit/customers")
-async def khata_create_customer(body: CustomerCreate, user=Depends(get_current_user)):
+async def khata_create_customer(body: CustomerCreate, user=Depends(require_permission("credit_create_customer"))):
     name = body.name.strip()
     mobile = (body.mobile or "").strip()
     if not name:
@@ -4672,7 +4794,7 @@ async def khata_create_customer(body: CustomerCreate, user=Depends(get_current_u
 
 
 @api.get("/credit/customers/{customer_id}")
-async def khata_customer_detail(customer_id: str, user=Depends(get_current_user)):
+async def khata_customer_detail(customer_id: str, user=Depends(require_permission("view_credit"))):
     customer = await _khata_customer_or_404(customer_id)
     summary = await _khata_refresh_account(customer_id)
     customer.update(summary)
@@ -4694,7 +4816,7 @@ async def khata_customer_detail(customer_id: str, user=Depends(get_current_user)
 
 
 @api.patch("/credit/customers/{customer_id}")
-async def khata_update_customer(customer_id: str, body: CustomerUpdate, user=Depends(get_current_user)):
+async def khata_update_customer(customer_id: str, body: CustomerUpdate, user=Depends(require_permission("credit_edit_customer"))):
     await _khata_customer_or_404(customer_id)
     update = {}
     if body.name is not None:
@@ -4715,7 +4837,7 @@ async def khata_update_customer(customer_id: str, body: CustomerUpdate, user=Dep
 
 
 @api.delete("/credit/customers/{customer_id}")
-async def khata_delete_customer(customer_id: str, user=Depends(get_current_user)):
+async def khata_delete_customer(customer_id: str, user=Depends(require_permission("credit_delete_customer"))):
     """Soft-delete an account only when no debt or advance remains.
 
     Ledger and receipt history are retained for audit purposes.
@@ -4746,7 +4868,7 @@ async def khata_delete_customer(customer_id: str, user=Depends(get_current_user)
 async def khata_transactions(customer_id: Optional[str] = None, customer_search: Optional[str] = None,
                              transaction_type: Optional[str] = None, start: Optional[str] = None,
                              end: Optional[str] = None, staff: Optional[str] = None,
-                             limit: int = Query(default=250, ge=1, le=500), user=Depends(get_current_user)):
+                             limit: int = Query(default=250, ge=1, le=500), user=Depends(require_permission("view_credit"))):
     query = {}
     if customer_id:
         query["customer_id"] = customer_id
@@ -4787,7 +4909,7 @@ async def khata_transactions(customer_id: Optional[str] = None, customer_search:
 
 
 @api.get("/credit/receipts")
-async def khata_receipts(limit: int = Query(default=250, ge=1, le=500), user=Depends(get_current_user)):
+async def khata_receipts(limit: int = Query(default=250, ge=1, le=500), user=Depends(require_permission("view_credit"))):
     rows = await db.customer_ledger.find({"type": "payment_received"}, {"_id": 0}).sort("created_at", -1).limit(limit).to_list(limit)
     ids = list({row.get("customer_id") for row in rows if row.get("customer_id")})
     customers = await db.customers.find({"id": {"$in": ids}}, {"_id": 0, "id": 1, "name": 1, "mobile": 1}).to_list(len(ids)) if ids else []
@@ -4801,7 +4923,7 @@ async def khata_receipts(limit: int = Query(default=250, ge=1, le=500), user=Dep
 
 
 @api.get("/credit/receipts/{transaction_id}")
-async def khata_receipt_detail(transaction_id: str, user=Depends(get_current_user)):
+async def khata_receipt_detail(transaction_id: str, user=Depends(require_permission("view_credit"))):
     entry = await db.customer_ledger.find_one({"$or": [{"id": transaction_id}, {"transaction_id": transaction_id}], "type": "payment_received"}, {"_id": 0})
     if not entry:
         raise HTTPException(status_code=404, detail="Payment receipt not found")
@@ -4819,7 +4941,7 @@ async def khata_receipt_detail(transaction_id: str, user=Depends(get_current_use
 
 
 @api.post("/credit/customers/{customer_id}/payments")
-async def khata_receive_payment(customer_id: str, body: CustomerPaymentCreate, user=Depends(get_current_user)):
+async def khata_receive_payment(customer_id: str, body: CustomerPaymentCreate, user=Depends(require_permission("credit_record_payment"))):
     amount_paise = _money_to_paise(body.amount)
     if amount_paise <= 0:
         raise HTTPException(status_code=400, detail="Payment must be greater than zero")
@@ -4848,7 +4970,7 @@ async def khata_receive_payment(customer_id: str, body: CustomerPaymentCreate, u
 
 
 @api.post("/sessions/{session_id}/end-to-credit")
-async def end_session_to_customer_credit(session_id: str, body: EndSessionToCredit, user=Depends(require_permission("manage_sessions"))):
+async def end_session_to_customer_credit(session_id: str, body: EndSessionToCredit, user=Depends(require_permission("sessions_end"))):
     """Finalize a session into a customer's Khata. Does not create a normal session bill or revenue payment."""
     existing_invoice = await db.customer_credit_invoices.find_one({"session_id": session_id}, {"_id": 0})
     if existing_invoice:
@@ -4861,6 +4983,7 @@ async def end_session_to_customer_credit(session_id: str, body: EndSessionToCred
                 "customer_id": body.customer_id,
                 "credit_reference": existing_invoice.get("credit_reference"),
                 "credit_added": _paise_to_money(existing_invoice.get("amount_paise", 0)),
+                "credit_remaining": _paise_to_money(existing_invoice.get("remaining_paise", existing_invoice.get("amount_paise", 0))),
                 "payment_received": _paise_to_money(payment.get("amount_paise", 0) if payment else 0),
                 "outstanding": _paise_to_money(account["outstanding_paise"]),
                 "advance": _paise_to_money(account["advance_paise"]),
@@ -4932,17 +5055,11 @@ async def end_session_to_customer_credit(session_id: str, body: EndSessionToCred
                 "sequence": 1, "created_at": iso(now), "created_by": user.get("id"), "created_by_name": user.get("name", ""),
             }, session=mongo_session)
 
-            # Use existing customer advance against today's bill before taking a new payment.
-            advance_entries = await db.customer_ledger.find({"customer_id": body.customer_id, "type": {"$in": ["advance_created", "advance_applied"]}}, {"_id": 0}, session=mongo_session).to_list(10000)
-            available_advance = sum(int(x.get("amount_paise", 0) or 0) * (1 if x.get("type") == "advance_created" else -1) for x in advance_entries)
-            advance_to_apply = min(max(0, available_advance), bill_paise)
-            if advance_to_apply > 0:
-                await db.customer_credit_invoices.update_one({"id": invoice_id}, {"$set": {"remaining_paise": bill_paise - advance_to_apply, "status": "settled" if bill_paise == advance_to_apply else "partial"}}, session=mongo_session)
-                await db.customer_ledger.insert_one({
-                    "id": str(uuid.uuid4()), "transaction_id": _khata_ref("ADVUSE"),
-                    "customer_id": body.customer_id, "type": "advance_applied", "amount_paise": advance_to_apply,
-                    "invoice_id": invoice_id, "sequence": 2, "created_at": iso(now), "created_by": user.get("id"), "created_by_name": user.get("name", ""),
-                }, session=mongo_session)
+            # Do not silently consume a customer's previously held advance here.
+            # For this checkout, the bill remainder must be exactly:
+            # total bill - payment received at checkout.
+            # Existing advance remains separately available in the customer's account.
+            advance_to_apply = 0
 
             if payment_paise > 0:
                 payment_result = await _khata_apply_payment(
@@ -4950,6 +5067,31 @@ async def end_session_to_customer_credit(session_id: str, body: EndSessionToCred
                     current_invoice_id=invoice_id, idempotency_key=body.idempotency_key, created_at=now,
                     session_id=session_id, sequence=3,
                 )
+
+            # The invoice's remaining amount is total bill minus the payment
+            # received at this checkout. Existing customer advance is not
+            # silently applied to this bill.
+            credit_invoice_after_payment = await db.customer_credit_invoices.find_one(
+                {"id": invoice_id}, {"_id": 0, "remaining_paise": 1}, session=mongo_session
+            )
+            credit_remaining_paise = int((credit_invoice_after_payment or {}).get("remaining_paise", bill_paise) or 0)
+            credit_remaining = _paise_to_money(credit_remaining_paise)
+
+            # Keep the bill's payment breakdown truthful: record money received
+            # separately from the unpaid balance carried on the customer's Khata.
+            session_payments = []
+            if payment_paise > 0:
+                session_payments.append({"method": body.payment_method, "amount": _paise_to_money(payment_paise)})
+            if credit_remaining_paise > 0:
+                session_payments.append({"method": "credit", "amount": credit_remaining})
+            if credit_remaining_paise > 0 and payment_paise > 0:
+                recorded_payment_method = "split"
+            elif credit_remaining_paise > 0:
+                recorded_payment_method = "credit"
+            elif payment_paise > 0:
+                recorded_payment_method = body.payment_method
+            else:
+                recorded_payment_method = "credit"
 
             session_update = {
                 "end_time": end_value,
@@ -4961,7 +5103,11 @@ async def end_session_to_customer_credit(session_id: str, body: EndSessionToCred
                 "grand_total_exact": grand_total_exact, "status": "completed",
                 "ended_at": end_value, "ended_by": user.get("id"), "ended_by_name": user.get("name", ""),
                 "invoice_no": invoice_no,
-                "payment_method": "credit", "payments": [{"method": "credit", "amount": grand_total}],
+                "payment_method": recorded_payment_method, "payments": session_payments,
+                "payment_received_amount": _paise_to_money(payment_paise),
+                "credit_remaining": credit_remaining,
+                "credit_amount": credit_remaining,
+                "advance_applied": _paise_to_money(advance_to_apply),
                 "payment_notes": body.payment_notes or "",
                 "billing_type": "credit",
                 "credit_customer_id": body.customer_id, "credit_reference": credit_reference,
@@ -4997,6 +5143,7 @@ async def end_session_to_customer_credit(session_id: str, body: EndSessionToCred
         "success": True, "id": session_id, "session_id": session_id, "invoice_no": invoice_no,
         "customer_id": body.customer_id, "customer_name": customer.get("name", ""),
         "credit_reference": credit_reference, "credit_added": _paise_to_money(bill_paise),
+        "credit_remaining": credit_remaining,
         "payment_received": _paise_to_money(payment_paise),
         "outstanding": _paise_to_money(account["outstanding_paise"]),
         "advance": _paise_to_money(account["advance_paise"]),
@@ -5004,7 +5151,7 @@ async def end_session_to_customer_credit(session_id: str, body: EndSessionToCred
     }
 
 @api.post("/sessions/{session_id}/continue-normal")
-async def continue_membership_as_normal(session_id: str, body: TimerExtend, user=Depends(require_permission("manage_sessions"))):
+async def continue_membership_as_normal(session_id: str, body: TimerExtend, user=Depends(require_permission("sessions_resume"))):
     """Convert an exhausted PS5 membership session into paid PS5 time in-place.
 
     The membership portion remains in the same session's audit history. A paid
@@ -5749,7 +5896,7 @@ async def expense_category_management(
 @api.post("/expenses/categories")
 async def create_expense_category(
     body: ExpenseCategoryCreate,
-    user=Depends(require_permission("manage_expenses"))
+    user=Depends(require_permission("expenses_manage_setup"))
 ):
     name = _clean_category_name(body.name)
 
@@ -5805,7 +5952,7 @@ async def create_expense_category(
 async def update_expense_category(
     category_id: str,
     body: ExpenseCategoryUpdate,
-    user=Depends(require_permission("manage_expenses"))
+    user=Depends(require_permission("expenses_manage_setup"))
 ):
     category = await _find_expense_category(category_id)
 
@@ -5861,7 +6008,7 @@ async def update_expense_category(
 @api.delete("/expenses/categories/{category_id}")
 async def archive_expense_category(
     category_id: str,
-    user=Depends(require_permission("manage_expenses"))
+    user=Depends(require_permission("expenses_manage_setup"))
 ):
     category = await _find_expense_category(category_id)
 
@@ -5893,7 +6040,7 @@ async def archive_expense_category(
 async def create_expense_subcategory(
     category_id: str,
     body: ExpenseSubcategoryCreate,
-    user=Depends(require_permission("manage_expenses"))
+    user=Depends(require_permission("expenses_manage_setup"))
 ):
     category = await _find_expense_category(category_id)
 
@@ -5947,7 +6094,7 @@ async def update_expense_subcategory(
     category_id: str,
     subcategory_id: str,
     body: ExpenseSubcategoryUpdate,
-    user=Depends(require_permission("manage_expenses"))
+    user=Depends(require_permission("expenses_manage_setup"))
 ):
     category = await _find_expense_category(category_id)
 
@@ -6025,7 +6172,7 @@ async def update_expense_subcategory(
 async def archive_expense_subcategory(
     category_id: str,
     subcategory_id: str,
-    user=Depends(require_permission("manage_expenses"))
+    user=Depends(require_permission("expenses_manage_setup"))
 ):
     category = await _find_expense_category(category_id)
 
@@ -6106,7 +6253,7 @@ async def list_expenses(
     return rows
 
 @api.post("/expenses")
-async def create_expense(body: ExpenseIn, user=Depends(require_permission("manage_expenses"))):
+async def create_expense(body: ExpenseIn, user=Depends(require_permission("expenses_create"))):
     doc = {
         "id": str(uuid.uuid4()),
         "date": iso(_parse_date(body.date)),
@@ -6127,7 +6274,7 @@ async def create_expense(body: ExpenseIn, user=Depends(require_permission("manag
     return {k: v for k, v in doc.items() if k != "_id"}
 
 @api.put("/expenses/{expense_id}")
-async def update_expense(expense_id: str, body: ExpenseUpdate, user=Depends(require_permission("manage_expenses"))):
+async def update_expense(expense_id: str, body: ExpenseUpdate, user=Depends(require_permission("expenses_edit"))):
     update = {k: v for k, v in body.model_dump().items() if v is not None}
     if "date" in update:
         update["date"] = iso(_parse_date(update["date"]))
@@ -6139,7 +6286,7 @@ async def update_expense(expense_id: str, body: ExpenseUpdate, user=Depends(requ
     return await db.expenses.find_one({"id": expense_id}, {"_id": 0})
 
 @api.delete("/expenses/{expense_id}")
-async def delete_expense(expense_id: str, user=Depends(require_permission("manage_expenses"))):
+async def delete_expense(expense_id: str, user=Depends(require_permission("expenses_delete"))):
     res = await db.expenses.delete_one({"id": expense_id})
     return {"deleted": res.deleted_count}
 
@@ -6149,20 +6296,20 @@ async def list_vendors(user=Depends(require_permission("view_expenses"))):
     return await db.vendors.find({}, {"_id": 0}).sort("name", 1).to_list(1000)
 
 @api.post("/vendors")
-async def create_vendor(body: VendorIn, user=Depends(require_permission("manage_expenses"))):
+async def create_vendor(body: VendorIn, user=Depends(require_permission("expenses_manage_setup"))):
     doc = {"id": str(uuid.uuid4()), **body.model_dump(), "created_at": iso(now_utc())}
     await db.vendors.insert_one(doc.copy())
     return {k: v for k, v in doc.items() if k != "_id"}
 
 @api.put("/vendors/{vendor_id}")
-async def update_vendor(vendor_id: str, body: VendorIn, user=Depends(require_permission("manage_expenses"))):
+async def update_vendor(vendor_id: str, body: VendorIn, user=Depends(require_permission("expenses_manage_setup"))):
     res = await db.vendors.update_one({"id": vendor_id}, {"$set": body.model_dump()})
     if res.matched_count == 0:
         raise HTTPException(status_code=404, detail="Vendor not found")
     return await db.vendors.find_one({"id": vendor_id}, {"_id": 0})
 
 @api.delete("/vendors/{vendor_id}")
-async def delete_vendor(vendor_id: str, user=Depends(require_permission("manage_expenses"))):
+async def delete_vendor(vendor_id: str, user=Depends(require_permission("expenses_manage_setup"))):
     res = await db.vendors.delete_one({"id": vendor_id})
     return {"deleted": res.deleted_count}
 
@@ -6189,7 +6336,7 @@ async def list_recurring(user=Depends(require_permission("view_expenses"))):
     return await db.recurring_expenses.find({}, {"_id": 0}).sort("name", 1).to_list(500)
 
 @api.post("/recurring-expenses")
-async def create_recurring(body: RecurringIn, user=Depends(require_permission("manage_expenses"))):
+async def create_recurring(body: RecurringIn, user=Depends(require_permission("expenses_manage_setup"))):
     now = now_utc()
     next_run = now.replace(day=min(body.day_of_month, 28))
     if next_run < now:
@@ -6205,19 +6352,19 @@ async def create_recurring(body: RecurringIn, user=Depends(require_permission("m
     return {k: v for k, v in doc.items() if k != "_id"}
 
 @api.put("/recurring-expenses/{rec_id}")
-async def update_recurring(rec_id: str, body: RecurringIn, user=Depends(require_permission("manage_expenses"))):
+async def update_recurring(rec_id: str, body: RecurringIn, user=Depends(require_permission("expenses_manage_setup"))):
     res = await db.recurring_expenses.update_one({"id": rec_id}, {"$set": body.model_dump()})
     if res.matched_count == 0:
         raise HTTPException(status_code=404, detail="Not found")
     return await db.recurring_expenses.find_one({"id": rec_id}, {"_id": 0})
 
 @api.delete("/recurring-expenses/{rec_id}")
-async def delete_recurring(rec_id: str, user=Depends(require_permission("manage_expenses"))):
+async def delete_recurring(rec_id: str, user=Depends(require_permission("expenses_manage_setup"))):
     res = await db.recurring_expenses.delete_one({"id": rec_id})
     return {"deleted": res.deleted_count}
 
 @api.post("/recurring-expenses/run-due")
-async def run_due_recurring(user=Depends(require_permission("manage_expenses"))):
+async def run_due_recurring(user=Depends(require_permission("expenses_manage_setup"))):
     """Generate expenses for all due recurring items."""
     now = now_utc()
     due = await db.recurring_expenses.find({"active": True, "next_run": {"$lte": iso(now)}}, {"_id": 0}).to_list(500)

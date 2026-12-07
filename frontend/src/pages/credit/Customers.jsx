@@ -202,7 +202,7 @@ export default function Customers() {
                   </div>
                 </div>
 
-                <div className="text-sm text-gray-400">
+                <div className="col-span-2 min-w-0 text-sm text-gray-400 md:col-span-1">
                   {customer.mobile || "—"}
                 </div>
 

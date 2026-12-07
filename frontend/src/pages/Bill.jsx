@@ -232,6 +232,29 @@ export default function Bill() {
   const membershipStatus =
     membershipState.status ||
     (membershipState.is_active === false ? "Expired" : "Active");
+
+  // Credit invoices can contain both a payment received at checkout and an
+  // unpaid remainder. Prefer the explicit backend balance, with fallbacks
+  // for older invoices created before the split-payment fields existed.
+  const creditPayments = (s.payments || []).filter(
+    (payment) => String(payment.method || "").toLowerCase() === "credit",
+  );
+  const creditRemainingAmount = Number(
+    s.credit_remaining ??
+      s.credit_amount ??
+      (creditPayments.length
+        ? creditPayments.reduce((total, payment) => total + Number(payment.amount || 0), 0)
+        : s.billing_type === "credit" ? s.grand_total || 0 : 0),
+  );
+  const amountPaidAtCheckout = Number(
+    s.payment_received_amount ??
+      (s.payments || [])
+        .filter((payment) => String(payment.method || "").toLowerCase() !== "credit")
+        .reduce((total, payment) => total + Number(payment.amount || 0), 0),
+  );
+  const creditPaymentStatus = creditRemainingAmount > 0
+    ? amountPaidAtCheckout > 0 ? "Partially Paid · Remaining on Credit" : "Added to Credit"
+    : "Paid";
   const formatMembershipDate = (value) =>
     value ? new Date(value).toLocaleDateString("en-IN", {
       day: "2-digit",
@@ -293,7 +316,9 @@ export default function Bill() {
         doc.setFont("helvetica", "bold");
         doc.setFontSize(7);
         doc.setTextColor(125, 132, 128);
-        doc.text(pdfText(label.toUpperCase()), x, top);
+        doc.text(pdfText(label.toUpperCase()), align === "right" ? x + width : x, top, {
+          align,
+        });
         doc.setFont("helvetica", "normal");
         doc.setFontSize(9);
         doc.setTextColor(30, 35, 32);
@@ -409,11 +434,12 @@ export default function Bill() {
           doc.setFont("helvetica", "normal");
           doc.setFontSize(8);
           doc.setTextColor(115, 122, 118);
-          doc.text(pdfText(label), x, top);
+          doc.text(pdfText(label), align === "right" ? x + statColumnWidth : x, top, { align });
           doc.setFont("helvetica", "bold");
           doc.setFontSize(9);
           doc.setTextColor(35, 40, 37);
-          doc.text(pdfText(value), align === "right" ? x + statColumnWidth : x, top, { align });
+          // Put the value on its own line so it cannot overlap the label.
+          doc.text(pdfText(value), align === "right" ? x + statColumnWidth : x, top + 5, { align });
         };
         stat("Played today", formatPdfPlayedTime(usedSecondsToday), margin, y);
         stat("Today's time left", remainingSecondsToday != null ? formatPdfPlayedTime(remainingSecondsToday) : "—", margin + statColumnWidth + 10, y, "right");
@@ -505,13 +531,15 @@ export default function Bill() {
         y += 2;
         line();
         sectionTitle("Payment Details");
-        if (s.billing_type === "credit") {
-          summaryRow("Amount Added to Credit", moneyText(s.grand_total), [160, 105, 25], true);
+        if (s.billing_type === "credit" && creditRemainingAmount > 0) {
+          summaryRow("Added to Customer Credit", moneyText(creditRemainingAmount), [160, 105, 25], true);
         }
-        (s.payments || []).forEach((payment) => {
-          summaryRow(String(payment.method || "Payment").toUpperCase(), moneyText(payment.amount));
-        });
-        summaryRow("Status", s.billing_type === "credit" ? "Added to Credit" : "Paid", s.billing_type === "credit" ? [160, 105, 25] : [20, 125, 67], true);
+        (s.payments || [])
+          .filter((payment) => s.billing_type !== "credit" || String(payment.method || "").toLowerCase() !== "credit")
+          .forEach((payment) => {
+            summaryRow(`Amount Paid (${String(payment.method || "Payment").toUpperCase()})`, moneyText(payment.amount));
+          });
+        summaryRow("Status", s.billing_type === "credit" ? creditPaymentStatus : "Paid", creditRemainingAmount > 0 ? [160, 105, 25] : [20, 125, 67], true);
       }
       if (s.payment_notes) summaryRow("Payment Note", s.payment_notes);
       if (s.ended_by_name) summaryRow("Processed By", s.ended_by_name);
@@ -913,16 +941,18 @@ export default function Bill() {
               Payment Details
             </div>
             <div className="space-y-1.5 text-sm">
-              {s.billing_type === "credit" && (
+              {s.billing_type === "credit" && creditRemainingAmount > 0 && (
                 <div className="flex items-center justify-between">
-                  <span className="text-amber-300 uppercase tracking-wider text-xs font-bold">Amount Added to Credit</span>
-                  <span className="font-mono text-amber-300">{inr(s.grand_total)}</span>
+                  <span className="text-amber-300 uppercase tracking-wider text-xs font-bold">Added to Customer Credit</span>
+                  <span className="font-mono text-amber-300">{inr(creditRemainingAmount)}</span>
                 </div>
               )}
-              {s.payments.map((p, i) => (
+              {(s.payments || [])
+                .filter((p) => s.billing_type !== "credit" || String(p.method || "").toLowerCase() !== "credit")
+                .map((p, i) => (
                 <div key={i} className="flex items-center justify-between">
                   <span className="text-gray-300 uppercase tracking-wider text-xs font-bold">
-                    {p.method}
+                    Amount Paid ({p.method})
                   </span>
                   <span className="font-mono">{inr(p.amount)}</span>
                 </div>
@@ -931,8 +961,8 @@ export default function Bill() {
                 <span className="text-green-400 uppercase tracking-wider text-xs font-bold">
                   Status
                 </span>
-                <span className={`font-bold text-xs uppercase tracking-wider ${s.billing_type === "credit" ? "text-amber-300" : "text-green-400"}`}>
-                  {s.billing_type === "credit" ? "Added to Credit" : "Paid"}
+                <span className={`font-bold text-xs uppercase tracking-wider ${s.billing_type === "credit" && creditRemainingAmount > 0 ? "text-amber-300" : "text-green-400"}`}>
+                  {s.billing_type === "credit" ? creditPaymentStatus : "Paid"}
                 </span>
               </div>
             </div>

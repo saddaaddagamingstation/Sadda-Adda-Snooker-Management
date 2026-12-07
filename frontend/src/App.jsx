@@ -55,18 +55,18 @@ export default function App() {
     <Route path="/reset-password" element={<ResetPassword />} />
     <Route element={<Protected><AppLayout /></Protected>}>
       <Route path="/" element={<Navigate to="/dashboard" replace />} />
-      <Route path="/dashboard" element={<Dashboard />} />
-      <Route path="/tables" element={<Tables />} />
+      <Route path="/dashboard" element={<Protected perm="view_dashboard"><Dashboard /></Protected>} />
+      <Route path="/tables" element={<Protected perm="view_tables"><Tables /></Protected>} />
       <Route path="/sessions" element={<Protected perm="view_sessions"><Sessions /></Protected>} />
-      <Route path="/snacks" element={<Snacks />} />
+      <Route path="/snacks" element={<Protected perm="view_snacks"><Snacks /></Protected>} />
       <Route path="/reports" element={<Protected perm="view_reports"><Reports /></Protected>} />
       <Route path="/expenses" element={<Protected perm="view_expenses"><Expenses /></Protected>} />
-      <Route path="/staff" element={<Protected perm="manage_users"><Staff /></Protected>} />
+      <Route path="/staff" element={<Protected perm="view_staff"><Staff /></Protected>} />
       <Route path="/settings" element={<Protected perm="view_settings"><Settings /></Protected>} />
       <Route path="/bill/:id" element={<Bill />} />
-      <Route path="/food-orders" element={<FoodOrders />} />
+      <Route path="/food-orders" element={<Protected perm="view_food_orders"><FoodOrders /></Protected>} />
     </Route>
-    <Route path="/credit" element={<Protected><CreditLayout /></Protected>}>
+    <Route path="/credit" element={<Protected perm="view_credit"><CreditLayout /></Protected>}>
       <Route index element={<CreditOverview />} />
       <Route path="customers" element={<Customers />} />
       <Route path="customers/:id" element={<CustomerDetails />} />

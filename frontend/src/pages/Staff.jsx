@@ -1,33 +1,81 @@
 import { useEffect, useState } from "react";
 import api, { formatApiErrorDetail } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
-import { Plus, Trash2, X, ShieldCheck, KeyRound, Check, Lock, Pencil } from "lucide-react";
+import { Plus, Trash2, X, ShieldCheck, KeyRound, Check, Lock, Pencil, ChevronDown } from "lucide-react";
 import { toast } from "sonner";
 
-const PERMISSION_LABELS = {
-  view_dashboard: { label: "View Dashboard", desc: "See club overview and dashboard analytics" },
-  view_tables: { label: "View Tables", desc: "See snooker tables and their status" },
-  manage_tables: { label: "Manage Tables", desc: "Add, edit and delete snooker tables" },
-  view_ps5: { label: "View PS5", desc: "See PS5 stations, bookings and live sessions" },
-  manage_ps5: { label: "Manage PS5", desc: "Create/cancel bookings and manage PS5 stations and sessions" },
-  view_memberships: { label: "View Memberships", desc: "See members, packages and membership game records" },
-  manage_memberships: { label: "Manage Memberships", desc: "Create and edit members, packages and membership records" },
-  view_sessions: { label: "View Sessions", desc: "See active and past game sessions" },
-  manage_sessions: { label: "Manage Sessions", desc: "Start, pause, resume, extend and end sessions; add snacks and frames" },
-  clear_session: { label: "Clear Session", desc: "Permanently clear active sessions and their details" },
-  view_snacks: { label: "View Snacks", desc: "See snacks, drinks and categories" },
-  manage_snacks: { label: "Manage Snacks", desc: "Add, edit and delete snacks, drinks and categories" },
-  view_food_orders: { label: "View Food Orders", desc: "See incoming and existing food orders" },
-  manage_food_orders: { label: "Manage Food Orders", desc: "Create, complete, cancel and attach food orders" },
-  view_expenses: { label: "View Expenses", desc: "See expenses, vendors and expense reports" },
-  manage_expenses: { label: "Manage Expenses", desc: "Create, edit and delete expenses, vendors and recurring items" },
-  view_revenue: { label: "View Revenue", desc: "See revenue and payment reports" },
-  view_profit: { label: "View Profit", desc: "See net profit and P&L reports" },
-  view_reports: { label: "View Reports", desc: "Access general operational reports" },
-  view_settings: { label: "View Settings", desc: "See club settings and game pricing" },
-  manage_users: { label: "Manage Users", desc: "Create, edit and delete team members" },
-  manage_settings: { label: "Manage Settings", desc: "Change club-wide settings and game pricing" },
-};
+const PERMISSION_CATEGORIES = [
+  { key: "view_dashboard", label: "Dashboard", desc: "View the club overview and dashboard analytics", children: [] },
+  { key: "view_tables", label: "Tables", desc: "Access table status and management", children: [
+    { key: "tables_create", label: "Create tables", desc: "Add a new table" },
+    { key: "tables_edit", label: "Edit tables", desc: "Change table details" },
+    { key: "tables_delete", label: "Delete tables", desc: "Remove a table" },
+  ] },
+  { key: "view_ps5", label: "PS5", desc: "Access PS5 bookings and stations", children: [
+    { key: "ps5_create_booking", label: "Create bookings", desc: "Create a PS5 reservation" },
+    { key: "ps5_cancel_booking", label: "Cancel bookings", desc: "Cancel an existing reservation" },
+    { key: "ps5_stations_create", label: "Add stations", desc: "Create a PS5 station" },
+    { key: "ps5_stations_edit", label: "Edit stations", desc: "Change PS5 station details" },
+    { key: "ps5_stations_delete", label: "Delete stations", desc: "Remove a PS5 station" },
+  ] },
+  { key: "view_memberships", label: "Memberships", desc: "Access members, packages and game records", children: [
+    { key: "memberships_create_member", label: "Create memberships / members", desc: "Add a member or assign a membership" },
+    { key: "memberships_edit_member", label: "Edit members and credits", desc: "Update member details and credit balances" },
+    { key: "memberships_delete_member", label: "Delete members", desc: "Remove a member record" },
+    { key: "memberships_manage_packages", label: "Manage packages", desc: "Create, edit, activate or delete packages" },
+  ] },
+  { key: "view_sessions", label: "Sessions", desc: "Access the Sessions page and session history", children: [
+    { key: "sessions_start", label: "Start sessions", desc: "Start a new table or game session" },
+    { key: "sessions_pause", label: "Pause sessions", desc: "Pause an active session" },
+    { key: "sessions_resume", label: "Resume sessions", desc: "Resume a paused session or timer" },
+    { key: "sessions_extend", label: "Extend sessions", desc: "Add time to an active session" },
+    { key: "sessions_end", label: "End sessions", desc: "End and bill an active session" },
+    { key: "sessions_clear", label: "Clear sessions", desc: "Permanently delete session records and details" },
+    { key: "sessions_add_snacks", label: "Add snacks to sessions", desc: "Add items to an active session" },
+    { key: "sessions_remove_snacks", label: "Remove snacks from sessions", desc: "Remove items from an active session" },
+  ] },
+  { key: "view_snacks", label: "Snacks", desc: "Access snacks, drinks and categories", children: [
+    { key: "snacks_create", label: "Create snacks", desc: "Add products to the menu" },
+    { key: "snacks_edit", label: "Edit snacks", desc: "Change product details and stock" },
+    { key: "snacks_delete", label: "Delete snacks", desc: "Remove products from the menu" },
+    { key: "snacks_manage_categories", label: "Manage categories", desc: "Create, edit and delete snack categories" },
+  ] },
+  { key: "view_food_orders", label: "Food Orders", desc: "Access incoming and existing food orders", children: [
+    { key: "food_orders_create", label: "Create orders", desc: "Create a food order" },
+    { key: "food_orders_complete", label: "Complete orders", desc: "Mark an order as completed" },
+    { key: "food_orders_cancel", label: "Cancel orders", desc: "Cancel or remove an order" },
+    { key: "food_orders_attach", label: "Attach orders to sessions", desc: "Attach an order to a customer session" },
+    { key: "food_orders_start_table", label: "Start a table from an order", desc: "Start a table session from a food order" },
+  ] },
+  { key: "view_expenses", label: "Expenses", desc: "Access expenses, vendors and recurring expenses", children: [
+    { key: "expenses_create", label: "Create expenses", desc: "Add an expense" },
+    { key: "expenses_edit", label: "Edit expenses", desc: "Change an expense" },
+    { key: "expenses_delete", label: "Delete expenses", desc: "Remove an expense" },
+    { key: "expenses_manage_setup", label: "Manage expense setup", desc: "Manage categories, vendors and recurring expenses" },
+  ] },
+  { key: "view_reports", label: "Reports", desc: "Access operational reports", children: [
+    { key: "view_revenue", label: "View revenue", desc: "See revenue and payment reports" },
+    { key: "view_profit", label: "View profit", desc: "See net profit and P&L reports" },
+  ] },
+  { key: "view_settings", label: "Settings", desc: "Access club settings and game pricing", children: [
+    { key: "settings_update", label: "Change settings", desc: "Update club-wide settings and pricing" },
+  ] },
+  { key: "view_credit", label: "Credit Management", desc: "Access customer balances and credit history", children: [
+    { key: "credit_create_customer", label: "Create credit customers", desc: "Add a customer to credit management" },
+    { key: "credit_edit_customer", label: "Edit credit customers", desc: "Change customer details" },
+    { key: "credit_delete_customer", label: "Delete credit customers", desc: "Remove a credit customer" },
+    { key: "credit_record_payment", label: "Record payments", desc: "Record a payment against customer credit" },
+  ] },
+  { key: "view_staff", label: "Staff", desc: "Staff account administration is restricted to admins", children: [], adminOnly: true },
+];
+
+const PERMISSION_LABELS = Object.fromEntries(
+  PERMISSION_CATEGORIES.flatMap((category) => [
+    [category.key, { label: category.label, desc: category.desc }],
+    ...category.children.map((child) => [child.key, { label: child.label, desc: child.desc }]),
+  ])
+);
+
 
 export default function Staff() {
   const { user, refresh } = useAuth();
@@ -111,8 +159,8 @@ export default function Staff() {
                   <div className="h-3 w-1/5 rounded bg-[#202020]" />
                 </div>
               </div>
-              <div className="mt-5 pt-4 border-t border-[#1c1c1c] flex flex-wrap gap-2">
-                {Array.from({ length: 7 }).map((__, i) => <div key={i} className="h-6 w-20 rounded-full bg-[#202020]" />)}
+              <div className="mt-5 pt-4 border-t border-[#1c1c1c]">
+                <div className="h-3 w-32 rounded bg-[#202020]" />
               </div>
             </div>
           ))}
@@ -128,47 +176,94 @@ export default function Staff() {
           No team members found.
         </div>
       ) : (
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-3 sm:gap-4">
         {users.map((u) => {
-          const grantedCount = u.role === "admin" ? Object.keys(PERMISSION_LABELS).length : Object.entries(u.permissions || {}).filter(([, v]) => v).length;
+          const grantedCount = u.role === "admin"
+            ? Object.keys(PERMISSION_LABELS).length
+            : Object.entries(u.permissions || {}).filter(([, value]) => value).length;
+          const totalPermissions = Object.keys(PERMISSION_LABELS).length;
+          const isAdmin = u.role === "admin";
+
           return (
-            <div key={u.id} className="bg-[#141414] border border-[#262626] rounded-2xl p-5" data-testid={`user-${u.email}`}>
-              <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                <div className="flex items-center gap-3 min-w-0 w-full sm:flex-1">
-                  <div className="w-11 h-11 rounded-xl bg-[#1c1c1c] border border-[#262626] flex items-center justify-center shrink-0"><ShieldCheck className={`w-5 h-5 ${u.role === "admin" ? "text-green-400" : "text-blue-400"}`} /></div>
-                  <div className="min-w-0">
-                    <div className="font-bold truncate">{u.name}</div>
-                    <div className="text-xs text-gray-500 truncate">{u.email}</div>
-                    <div className={`text-xs mt-0.5 font-bold uppercase tracking-wider ${u.role === "admin" ? "text-green-400" : "text-blue-400"}`}>{u.role}</div>
-                  </div>
+            <div
+              key={u.id}
+              className="rounded-2xl border border-[#262626] bg-[#141414] p-4 sm:p-5 transition-colors hover:border-[#383838]"
+              data-testid={`user-${u.email}`}
+            >
+              <div className="flex items-start gap-3 min-w-0">
+                <div className={`h-11 w-11 shrink-0 rounded-xl flex items-center justify-center text-sm font-bold border ${
+                  isAdmin
+                    ? "bg-green-500/10 border-green-500/20 text-green-400"
+                    : "bg-blue-500/10 border-blue-500/20 text-blue-400"
+                }`}>
+                  {(u.name || u.email || "?").trim().charAt(0).toUpperCase()}
                 </div>
-                <div className="flex w-full gap-2 shrink-0 flex-wrap justify-start sm:w-auto sm:justify-end">
-                  {u.role === "admin" && (
-                    <button data-testid={`edit-name-${u.email}`} onClick={() => setNameModal(u)} className="h-9 px-3 rounded-lg bg-[#1c1c1c] border border-[#262626] hover:border-green-700/40 text-gray-300 text-xs font-semibold flex items-center gap-1.5"><Pencil className="w-3.5 h-3.5" /> Edit Name</button>
-                  )}
-                  {u.role !== "admin" && (
-                    <button data-testid={`edit-perms-${u.email}`} onClick={() => setPermModal(u)} className="h-9 px-3 rounded-lg bg-[#1c1c1c] border border-[#262626] hover:border-green-700/40 text-gray-300 text-xs font-semibold flex items-center gap-1.5"><KeyRound className="w-3.5 h-3.5" /> Permissions</button>
-                  )}
-                  {u.id !== user.id && (
-                    <button data-testid={`reset-password-${u.email}`} onClick={() => setPwModal(u)} title="Reset password" className="h-9 px-3 rounded-lg bg-[#1c1c1c] border border-[#262626] hover:border-amber-500/40 hover:text-amber-300 text-gray-300 text-xs font-semibold flex items-center gap-1.5"><Lock className="w-3.5 h-3.5" /> Reset</button>
-                  )}
-                  {u.id !== user.id && (
-                    <button data-testid={`delete-user-${u.email}`} onClick={() => remove(u.id)} className="w-9 h-9 rounded-lg bg-[#1c1c1c] border border-[#262626] hover:text-red-400 text-gray-400 flex items-center justify-center"><Trash2 className="w-4 h-4" /></button>
-                  )}
+
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="font-semibold text-white truncate">{u.name}</h3>
+                    <span className={`text-[10px] font-bold uppercase tracking-wider rounded-md px-2 py-1 ${
+                      isAdmin
+                        ? "bg-green-500/10 text-green-400"
+                        : "bg-blue-500/10 text-blue-400"
+                    }`}>
+                      {u.role}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-xs sm:text-sm text-gray-500 truncate">{u.email}</p>
+                  <p className="mt-2 text-xs text-gray-400">
+                    {isAdmin ? (
+                      <span className="text-green-400 font-medium">Full access</span>
+                    ) : (
+                      <>
+                        <span className="text-white font-semibold tabular-nums">{grantedCount}</span>
+                        <span className="text-gray-500"> / {totalPermissions} permissions enabled</span>
+                      </>
+                    )}
+                  </p>
                 </div>
               </div>
-              <div className="mt-4 pt-4 border-t border-[#1c1c1c]">
-                <div className="text-xs uppercase tracking-wider text-gray-500 font-bold mb-2">
-                  {u.role === "admin" ? "Full Access" : `Permissions · ${grantedCount}/${Object.keys(PERMISSION_LABELS).length}`}
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {Object.entries(PERMISSION_LABELS).map(([k, meta]) => {
-                    const has = u.role === "admin" || (u.permissions || {})[k];
-                    return (
-                      <span key={k} className={`text-[10px] px-2 py-1 rounded-full font-semibold border ${has ? "bg-green-500/10 border-green-500/30 text-green-400" : "bg-[#0f0f0f] border-[#262626] text-gray-600"}`}>{meta.label}</span>
-                    );
-                  })}
-                </div>
+
+              <div className="mt-4 pt-3 border-t border-[#242424] flex flex-wrap items-center gap-2">
+                {isAdmin ? (
+                  <button
+                    data-testid={`edit-name-${u.email}`}
+                    onClick={() => setNameModal(u)}
+                    className="h-9 px-3 rounded-lg bg-[#202020] hover:bg-[#292929] border border-[#303030] text-gray-200 text-xs font-medium inline-flex items-center gap-1.5"
+                  >
+                    <Pencil className="w-3.5 h-3.5" /> Edit name
+                  </button>
+                ) : (
+                  <button
+                    data-testid={`edit-perms-${u.email}`}
+                    onClick={() => setPermModal(u)}
+                    className="h-9 px-3 rounded-lg bg-[#202020] hover:bg-[#292929] border border-[#303030] text-gray-200 text-xs font-medium inline-flex items-center gap-1.5"
+                  >
+                    <KeyRound className="w-3.5 h-3.5" /> Edit permissions
+                  </button>
+                )}
+
+                {u.id !== user.id && (
+                  <>
+                    <button
+                      data-testid={`reset-password-${u.email}`}
+                      onClick={() => setPwModal(u)}
+                      title="Reset password"
+                      className="h-9 px-3 rounded-lg bg-[#202020] hover:bg-[#292929] border border-[#303030] text-gray-400 hover:text-amber-300 text-xs font-medium inline-flex items-center gap-1.5"
+                    >
+                      <Lock className="w-3.5 h-3.5" /> Reset password
+                    </button>
+                    <button
+                      data-testid={`delete-user-${u.email}`}
+                      onClick={() => remove(u.id)}
+                      title="Delete user"
+                      aria-label={`Delete ${u.name}`}
+                      className="h-9 w-9 rounded-lg bg-[#202020] hover:bg-red-500/10 border border-[#303030] hover:border-red-500/30 text-gray-500 hover:text-red-400 inline-flex items-center justify-center ml-auto"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </>
+                )}
               </div>
             </div>
           );
@@ -214,52 +309,119 @@ export default function Staff() {
 function PermissionsModal({ user, onClose, onSave }) {
   const [perms, setPerms] = useState(() => {
     const init = {};
-    Object.keys(PERMISSION_LABELS).forEach((k) => { init[k] = !!(user.permissions || {})[k]; });
+    Object.keys(PERMISSION_LABELS).forEach((key) => {
+      init[key] = !!(user.permissions || {})[key];
+    });
     return init;
   });
-  const manageToView = {
-    manage_tables: "view_tables", manage_ps5: "view_ps5",
-    manage_memberships: "view_memberships", manage_sessions: "view_sessions",
-    manage_snacks: "view_snacks", manage_food_orders: "view_food_orders",
-    manage_expenses: "view_expenses", manage_settings: "view_settings",
+  const [expanded, setExpanded] = useState("view_sessions");
+
+  const toggleParent = (category) => {
+    if (category.adminOnly) return;
+    setPerms((current) => {
+      const enabled = !current[category.key];
+      const next = { ...current, [category.key]: enabled };
+      if (!enabled) category.children.forEach((child) => { next[child.key] = false; });
+      return next;
+    });
   };
-  const viewToManage = Object.fromEntries(Object.entries(manageToView).map(([manage, view]) => [view, manage]));
-  const toggle = (k) => setPerms((p) => {
-    if (viewToManage[k] && p[viewToManage[k]]) return p;
-    const next = { ...p, [k]: !p[k] };
-    if (manageToView[k] && next[k]) next[manageToView[k]] = true;
-    return next;
-  });
+
+  const toggleChild = (category, child) => {
+    setPerms((current) => ({
+      ...current,
+      [category.key]: true,
+      [child.key]: !current[child.key],
+    }));
+  };
+
+  const enabledCount = Object.values(perms).filter(Boolean).length;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-4" onClick={onClose}>
-      <div onClick={(e) => e.stopPropagation()} className="w-full max-w-lg bg-[#141414] border border-[#262626] rounded-2xl">
-        <div className="flex items-center justify-between p-5 border-b border-[#262626]">
-          <div>
-            <h3 className="text-lg font-bold flex items-center gap-2"><KeyRound className="w-4 h-4 text-green-400" /> {user.name}&apos;s Permissions</h3>
-            <p className="text-xs text-gray-500 mt-1">View access is enabled by default. Manage access is disabled by default. Enabling Manage also grants View.</p>
+    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4" onClick={onClose}>
+      <div
+        onClick={(event) => event.stopPropagation()}
+        className="w-full max-w-2xl max-h-[94dvh] sm:max-h-[90dvh] bg-[#141414] border border-[#262626] rounded-t-2xl sm:rounded-2xl flex flex-col overflow-hidden shadow-2xl"
+        role="dialog"
+        aria-modal="true"
+        aria-label={`${user.name}'s permissions`}
+      >
+        <div className="flex items-start justify-between gap-3 p-4 sm:p-5 border-b border-[#262626] shrink-0">
+          <div className="min-w-0">
+            <h3 className="text-base sm:text-lg font-bold flex items-center gap-2"><KeyRound className="w-4 h-4 text-green-400 shrink-0" /> <span className="truncate">{user.name}&apos;s Permissions</span></h3>
+            <p className="text-xs text-gray-400 mt-1.5">Enable a module to show its sidebar item. Then grant only the actions this staff member needs.</p>
+            <p className="text-[11px] text-gray-500 mt-1">{enabledCount} permissions enabled · View access is on by default · Actions are off by default</p>
           </div>
-          <button onClick={onClose} data-testid="close-perms" className="w-8 h-8 rounded-lg hover:bg-[#1c1c1c] flex items-center justify-center"><X className="w-4 h-4" /></button>
+          <button onClick={onClose} data-testid="close-perms" aria-label="Close permissions" className="w-9 h-9 rounded-lg hover:bg-[#1c1c1c] flex items-center justify-center shrink-0"><X className="w-4 h-4" /></button>
         </div>
-        <div className="p-5 space-y-2 max-h-[60vh] overflow-y-auto">
-          {Object.entries(PERMISSION_LABELS).map(([k, meta]) => (
-            <button key={k} type="button" onClick={() => toggle(k)} disabled={!!(viewToManage[k] && perms[viewToManage[k]])} data-testid={`perm-toggle-${k}`}
-              className={`w-full flex items-center justify-between p-4 rounded-xl border transition-all text-left ${perms[k] ? "bg-green-700/10 border-green-700/40" : "bg-[#0f0f0f] border-[#262626] hover:border-[#333]"}`}>
-              <div className="pr-3">
-                <div className="font-semibold text-sm">{meta.label}</div>
-                <div className="text-xs text-gray-500 mt-0.5">{meta.desc}{viewToManage[k] && perms[viewToManage[k]] ? " · Included automatically by Manage" : ""}</div>
-              </div>
-              <div className={`w-11 h-6 rounded-full flex items-center transition-colors shrink-0 ${perms[k] ? "bg-green-600 justify-end" : "bg-[#262626] justify-start"}`}>
-                <div className="w-5 h-5 rounded-full bg-white shadow flex items-center justify-center mx-0.5">
-                  {perms[k] && <Check className="w-3 h-3 text-green-700" />}
+
+        <div className="p-3 sm:p-5 space-y-2.5 overflow-y-auto min-h-0 overscroll-contain">
+          {PERMISSION_CATEGORIES.map((category) => {
+            const isOpen = expanded === category.key;
+            const activeChildren = category.children.filter((child) => perms[child.key]).length;
+            return (
+              <section key={category.key} className={`rounded-xl border overflow-hidden ${perms[category.key] ? "border-green-700/35 bg-green-950/10" : "border-[#2a2a2a] bg-[#101010]"}`}>
+                <div className="p-3 sm:p-4 flex items-center gap-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="font-semibold text-sm text-white">{category.label}</div>
+                    <div className="text-[11px] sm:text-xs text-gray-500 mt-0.5 leading-relaxed">{category.desc}</div>
+                    {!category.adminOnly && category.children.length > 0 && (
+                      <div className="text-[10px] text-gray-500 mt-1">{activeChildren} of {category.children.length} actions enabled</div>
+                    )}
+                  </div>
+                  {category.adminOnly ? (
+                    <span className="text-[10px] sm:text-xs text-amber-300 border border-amber-500/20 bg-amber-500/10 rounded-lg px-2.5 py-2 shrink-0">Admin only</span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => toggleParent(category)}
+                      aria-label={`${perms[category.key] ? "Disable" : "Enable"} ${category.label}`}
+                      aria-pressed={!!perms[category.key]}
+                      data-testid={`perm-toggle-${category.key}`}
+                      className={`w-12 h-7 rounded-full flex items-center transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-500 ${perms[category.key] ? "bg-green-600 justify-end" : "bg-[#303030] justify-start"}`}
+                    >
+                      <span className="w-5 h-5 rounded-full bg-white shadow mx-1 flex items-center justify-center">
+                        {perms[category.key] && <Check className="w-3 h-3 text-green-700" />}
+                      </span>
+                    </button>
+                  )}
+                  {category.children.length > 0 && (
+                    <button type="button" onClick={() => setExpanded(isOpen ? "" : category.key)} aria-label={`${isOpen ? "Collapse" : "Expand"} ${category.label}`} aria-expanded={isOpen} className="w-9 h-9 rounded-lg bg-[#1c1c1c] border border-[#303030] flex items-center justify-center text-gray-300 shrink-0">
+                      <ChevronDown className={`w-4 h-4 transition-transform ${isOpen ? "rotate-180" : ""}`} />
+                    </button>
+                  )}
                 </div>
-              </div>
-            </button>
-          ))}
+
+                {isOpen && category.children.length > 0 && (
+                  <div className="border-t border-[#262626] divide-y divide-[#222]">
+                    {category.children.map((child) => (
+                      <button
+                        key={child.key}
+                        type="button"
+                        onClick={() => toggleChild(category, child)}
+                        disabled={!perms[category.key]}
+                        aria-pressed={!!perms[child.key]}
+                        data-testid={`perm-toggle-${child.key}`}
+                        className={`w-full min-h-[58px] px-3 sm:px-4 py-2.5 flex items-center gap-3 text-left transition-colors ${!perms[category.key] ? "opacity-40 cursor-not-allowed" : "hover:bg-white/[0.03]"}`}
+                      >
+                        <span className="min-w-0 flex-1">
+                          <span className="block text-xs sm:text-sm font-medium text-gray-200">{child.label}</span>
+                          <span className="block text-[10px] sm:text-xs text-gray-500 mt-0.5">{child.desc}</span>
+                        </span>
+                        <span className={`w-10 h-6 rounded-full flex items-center transition-colors shrink-0 ${perms[child.key] ? "bg-green-600 justify-end" : "bg-[#303030] justify-start"}`}>
+                          <span className="w-4 h-4 rounded-full bg-white shadow mx-1" />
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </section>
+            );
+          })}
         </div>
-        <div className="p-5 border-t border-[#262626] flex gap-3">
-          <button onClick={onClose} className="flex-1 h-11 rounded-xl bg-[#1c1c1c] hover:bg-[#262626] border border-[#262626] text-gray-300 font-medium">Cancel</button>
-          <button onClick={() => onSave(perms)} data-testid="save-perms" className="flex-1 h-11 rounded-xl bg-green-700 hover:bg-green-800 text-white font-semibold">Save Permissions</button>
+
+        <div className="p-3 sm:p-5 border-t border-[#262626] flex gap-2 sm:gap-3 shrink-0 bg-[#141414] pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+          <button onClick={onClose} className="flex-1 h-11 rounded-xl bg-[#1c1c1c] hover:bg-[#262626] border border-[#262626] text-gray-300 font-medium text-sm">Cancel</button>
+          <button onClick={() => onSave(perms)} data-testid="save-perms" className="flex-1 h-11 rounded-xl bg-green-700 hover:bg-green-800 text-white font-semibold text-sm">Save Permissions</button>
         </div>
       </div>
     </div>

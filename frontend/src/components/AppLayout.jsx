@@ -32,9 +32,9 @@ const navItems = [
   { to: "/snacks", icon: UtensilsCrossed, label: "Snacks", perm: "view_snacks" },
   { to: "/food-orders", icon: ClipboardList, label: "Food Orders", perm: "view_food_orders" },
   { to: "/expenses", icon: Wallet, label: "Expenses", perm: "view_expenses" },
-  { to: "/credit", icon: CreditCard, label: "Credit Management" },
+  { to: "/credit", icon: CreditCard, label: "Credit Management", perm: "view_credit" },
   { to: "/reports", icon: BarChart3, label: "Reports", perm: "view_reports" },
-  { to: "/staff", icon: Users, label: "Staff", perm: "manage_users" },
+  { to: "/staff", icon: Users, label: "Staff", perm: "view_staff" },
   { to: "/settings", icon: Settings, label: "Settings", perm: "view_settings" },
 ];
 
@@ -99,7 +99,7 @@ export default function AppLayout() {
   // Realtime listener: timer warnings and session-ended alerts are pushed by
   // the backend to every authorized device. No periodic HTTP polling is used.
   useEffect(() => {
-    if (!user?.id || !can("manage_sessions")) return undefined;
+    if (!user?.id || !can("view_sessions")) return undefined;
 
     let alive = true;
     let socket = null;
@@ -277,7 +277,7 @@ export default function AppLayout() {
         </header>
 
         <main id="main-content" className="flex-1 p-4 sm:p-6 lg:p-10 max-w-[1600px] w-full mx-auto">
-          <Suspense fallback={<PageSkeleton/>}><Outlet/></Suspense>
+          <Suspense fallback={<PageSkeleton />}><Outlet /></Suspense>
         </main>
       </div>
     </div>

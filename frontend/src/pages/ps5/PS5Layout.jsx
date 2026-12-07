@@ -187,7 +187,7 @@ export default function PS5Layout() {
   };
 
   return (
-    <div className="min-h-screen w-full flex bg-[#0A0A0A] text-white overflow-x-hidden">
+    <div className="h-dvh w-full flex bg-[#0A0A0A] text-white overflow-hidden">
 
       {/* Mobile overlay */}
       {menuOpen && (
@@ -209,9 +209,9 @@ export default function PS5Layout() {
           flex flex-col
           transition-transform duration-300 ease-in-out
           ${menuOpen ? "translate-x-0" : "-translate-x-full"}
-          lg:sticky lg:top-0 lg:translate-x-0
+          lg:fixed lg:inset-y-0 lg:left-0 lg:translate-x-0
           lg:w-56 lg:max-w-none lg:shrink-0
-          lg:h-screen lg:min-h-screen
+          lg:h-dvh lg:min-h-0
         `}
       >
         <div className="p-3 border-b border-[#1c1c1c] flex items-center gap-2">
@@ -241,7 +241,7 @@ export default function PS5Layout() {
           </div>
         </div>
 
-        <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
+        <nav className="flex-1 min-h-0 px-3 py-4 space-y-1 overflow-y-auto overscroll-contain">
           {links.map(({ to, label, icon: Icon, end }) => (
             <NavLink
               key={to}
@@ -278,7 +278,7 @@ export default function PS5Layout() {
       </aside>
 
       {/* Main content */}
-      <div className="flex-1 min-w-0 w-0 flex flex-col">
+      <div className="flex-1 min-w-0 w-0 h-full min-h-0 flex flex-col lg:ml-56">
 
         <header className="h-16 shrink-0 border-b border-[#1c1c1c] flex items-center gap-3 px-4 sm:px-6 lg:px-8 bg-[#0A0A0A]">
           <button
@@ -297,7 +297,7 @@ export default function PS5Layout() {
           </h1>
         </header>
 
-        <main className="w-full min-w-0 flex-1 p-4 sm:p-6 lg:p-8">
+        <main className="w-full min-w-0 flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain p-4 sm:p-6 lg:p-8">
           <div className="w-full max-w-[1600px] mx-auto min-w-0">
             <Suspense fallback={<div className="space-y-5 animate-pulse py-2" role="status" aria-label="Loading page"><div className="h-7 w-48 rounded-lg bg-[#1c1c1c]"/><div className="h-4 w-72 max-w-full rounded bg-[#1c1c1c]"/><div className="grid grid-cols-2 xl:grid-cols-4 gap-3">{[0,1,2,3].map(i=><div key={i} className="h-28 rounded-xl border border-[#262626] bg-[#111]"/>)}</div><div className="h-64 rounded-xl border border-[#262626] bg-[#111]"/></div>}><Outlet /></Suspense>
           </div>
