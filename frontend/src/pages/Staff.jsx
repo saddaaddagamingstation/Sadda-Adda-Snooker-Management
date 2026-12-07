@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import api, { formatApiErrorDetail } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
-import { Plus, Trash2, X, ShieldCheck, KeyRound, Check, Lock } from "lucide-react";
+import { Plus, Trash2, X, ShieldCheck, KeyRound, Check, Lock, Pencil } from "lucide-react";
 import { toast } from "sonner";
 
 const PERMISSION_LABELS = {
@@ -37,6 +37,7 @@ export default function Staff() {
   const [modal, setModal] = useState(false);
   const [permModal, setPermModal] = useState(null);
   const [pwModal, setPwModal] = useState(null);
+  const [nameModal, setNameModal] = useState(null);
   const [f, setF] = useState({ name: "", email: "", password: "", role: "staff" });
 
   const load = async () => {
@@ -75,6 +76,16 @@ export default function Staff() {
       toast.success(data.message || "Password reset");
       setPwModal(null);
     } catch (e) { toast.error(formatApiErrorDetail(e.response?.data?.detail)); }
+  };
+
+  const updateDisplayName = async (userId, name) => {
+    try {
+      await api.put(`/users/${userId}/name`, { name });
+      toast.success("Display name updated");
+      setNameModal(null);
+      await load();
+      if (userId === user?.id) await refresh?.();
+    } catch (e) { toast.error(formatApiErrorDetail(e.response?.data?.detail) || "Unable to update name"); }
   };
 
   return (
@@ -132,6 +143,9 @@ export default function Staff() {
                   </div>
                 </div>
                 <div className="flex w-full gap-2 shrink-0 flex-wrap justify-start sm:w-auto sm:justify-end">
+                  {u.role === "admin" && (
+                    <button data-testid={`edit-name-${u.email}`} onClick={() => setNameModal(u)} className="h-9 px-3 rounded-lg bg-[#1c1c1c] border border-[#262626] hover:border-green-700/40 text-gray-300 text-xs font-semibold flex items-center gap-1.5"><Pencil className="w-3.5 h-3.5" /> Edit Name</button>
+                  )}
                   {u.role !== "admin" && (
                     <button data-testid={`edit-perms-${u.email}`} onClick={() => setPermModal(u)} className="h-9 px-3 rounded-lg bg-[#1c1c1c] border border-[#262626] hover:border-green-700/40 text-gray-300 text-xs font-semibold flex items-center gap-1.5"><KeyRound className="w-3.5 h-3.5" /> Permissions</button>
                   )}
@@ -170,7 +184,7 @@ export default function Staff() {
               <button onClick={() => setModal(false)} className="w-8 h-8 rounded-lg hover:bg-[#1c1c1c] flex items-center justify-center"><X className="w-4 h-4" /></button>
             </div>
             <form onSubmit={(e) => { e.preventDefault(); create(); }} className="p-5 space-y-3" data-testid="user-form">
-              {[["Full Name", "name", "text"], ["Email", "email", "email"], ["Password", "password", "password"]].map(([label, k, type]) => (
+              {[[f.role === "admin" ? "Admin Name" : "Full Name", "name", "text"], ["Email", "email", "email"], ["Password", "password", "password"]].map(([label, k, type]) => (
                 <div key={k}>
                   <div className="text-xs uppercase tracking-wider text-gray-400 font-semibold mb-1.5">{label}</div>
                   <input required type={type} value={f[k]} data-testid={`form-${k}`} onChange={(e) => setF({ ...f, [k]: e.target.value })} className="w-full h-11 px-3 rounded-lg bg-[#0f0f0f] border border-[#262626] text-white focus:outline-none focus:border-green-700" />
@@ -182,7 +196,7 @@ export default function Staff() {
                   <option value="staff">Staff</option>
                   <option value="admin">Admin</option>
                 </select>
-                <div className="text-xs text-gray-500 mt-1.5">Staff gets default permissions. Configure them after creation.</div>
+                <div className="text-xs text-gray-500 mt-1.5">{f.role === "admin" ? "Admin has full access. Enter the name that should appear in the top bar and staff list." : "Staff gets default permissions. Configure them after creation."}</div>
               </div>
               <button type="submit" data-testid="user-submit" className="w-full h-12 rounded-xl bg-green-700 hover:bg-green-800 text-white font-semibold">Create User</button>
             </form>
@@ -192,6 +206,7 @@ export default function Staff() {
 
       {permModal && <PermissionsModal user={permModal} onClose={() => setPermModal(null)} onSave={(p) => savePermissions(permModal.id, p)} />}
       {pwModal && <ResetPasswordModal target={pwModal} onClose={() => setPwModal(null)} onSave={(pw) => resetPassword(pwModal.id, pw)} />}
+      {nameModal && <EditNameModal target={nameModal} onClose={() => setNameModal(null)} onSave={(name) => updateDisplayName(nameModal.id, name)} />}
     </div>
   );
 }
@@ -294,6 +309,40 @@ function ResetPasswordModal({ target, onClose, onSave }) {
           <div className="flex gap-3 pt-2">
             <button type="button" onClick={onClose} className="flex-1 h-11 rounded-xl bg-[#1c1c1c] hover:bg-[#262626] border border-[#262626] text-gray-300 font-medium">Cancel</button>
             <button type="submit" data-testid="save-pw" className="flex-1 h-11 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-semibold">Reset Password</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+
+function EditNameModal({ target, onClose, onSave }) {
+  const [name, setName] = useState(target.name || "");
+  const submit = (e) => {
+    e.preventDefault();
+    const clean = name.trim().replace(/\s+/g, " ");
+    if (!clean) return toast.error("Please enter a display name");
+    onSave(clean);
+  };
+  return (
+    <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4" onClick={onClose}>
+      <div onClick={(e) => e.stopPropagation()} className="w-full max-w-md bg-[#141414] border border-[#262626] rounded-2xl">
+        <div className="flex items-center justify-between p-5 border-b border-[#262626]">
+          <div>
+            <h3 className="text-lg font-bold">Edit Admin Name</h3>
+            <p className="text-xs text-gray-500 mt-1">This name appears in the top bar and staff list.</p>
+          </div>
+          <button type="button" onClick={onClose} className="w-8 h-8 rounded-lg hover:bg-[#1c1c1c] flex items-center justify-center"><X className="w-4 h-4" /></button>
+        </div>
+        <form onSubmit={submit} className="p-5 space-y-4">
+          <div>
+            <label className="text-xs uppercase tracking-wider text-gray-400 font-semibold">Admin display name</label>
+            <input autoFocus required maxLength={60} value={name} onChange={(e) => setName(e.target.value)} placeholder="Enter admin name" className="mt-2 w-full h-11 px-3 rounded-lg bg-[#0f0f0f] border border-[#262626] text-white focus:outline-none focus:border-green-700" />
+          </div>
+          <div className="flex gap-3">
+            <button type="button" onClick={onClose} className="flex-1 h-11 rounded-xl bg-[#1c1c1c] border border-[#262626] text-gray-300 font-medium">Cancel</button>
+            <button type="submit" className="flex-1 h-11 rounded-xl bg-green-700 hover:bg-green-800 text-white font-semibold">Save Name</button>
           </div>
         </form>
       </div>

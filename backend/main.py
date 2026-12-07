@@ -1,6 +1,7 @@
 import asyncio
 import time
 import hashlib
+import re
 import requests
 import secrets
 from pymongo import ReturnDocument
@@ -1211,6 +1212,9 @@ class PermissionsUpdate(BaseModel):
 class PasswordResetAdmin(BaseModel):
     password: str
 
+class UserNameUpdate(BaseModel):
+    name: str
+
 @api.put("/users/{user_id}/password")
 async def admin_reset_password(user_id: str, body: PasswordResetAdmin, user=Depends(require_admin)):
     target = await db.users.find_one({"id": user_id})
@@ -1219,6 +1223,25 @@ async def admin_reset_password(user_id: str, body: PasswordResetAdmin, user=Depe
     validate_password_strength(body.password)
     await db.users.update_one({"id": user_id}, {"$set": {"password_hash": hash_password(body.password)}})
     return {"ok": True, "message": f"Password reset for {target['email']}"}
+
+@api.put("/users/{user_id}/name")
+async def update_user_name(user_id: str, body: UserNameUpdate, user=Depends(require_admin)):
+    name = " ".join((body.name or "").strip().split())
+    if not name:
+        raise HTTPException(status_code=400, detail="Name is required")
+    if len(name) > 60:
+        raise HTTPException(status_code=400, detail="Name must be 60 characters or fewer")
+
+    target = await db.users.find_one({"id": user_id}, {"_id": 0, "password_hash": 0})
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    await db.users.update_one({"id": user_id}, {"$set": {"name": name, "updated_at": iso(now_utc())}})
+    USER_CACHE.pop(user_id, None)
+    target["name"] = name
+    target["updated_at"] = iso(now_utc())
+    return target
+
 
 @api.post("/users")
 async def create_user(body: UserIn, user=Depends(require_admin)):
@@ -4317,6 +4340,669 @@ async def end_session(session_id: str, body: SessionEnd, user=Depends(require_pe
     await _session_with_details(s)
     return s
 
+# ---- Digital Khata / Customer Credit Management ----
+class CustomerCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    mobile: str = Field(min_length=10, max_length=10, pattern=r"^[6-9][0-9]{9}$")
+    initial_amount: float = Field(default=0, ge=0, le=100000000)
+    initial_method: Literal["cash", "upi", "card", "bank"] = "cash"
+
+class CustomerUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    mobile: Optional[str] = Field(default=None, max_length=20)
+    status: Optional[Literal["active", "inactive"]] = None
+
+class CustomerPaymentCreate(BaseModel):
+    amount: float = Field(gt=0)
+    method: Literal["cash", "upi", "card", "bank"] = "cash"
+    notes: Optional[str] = ""
+    idempotency_key: str = Field(min_length=8, max_length=100)
+
+class EndSessionToCredit(BaseModel):
+    customer_id: str
+    discount: float = Field(default=0, ge=0)
+    tax_percent: float = Field(default=0, ge=0, le=100)
+    payment_received: float = Field(default=0, ge=0)
+    payment_method: Literal["cash", "upi", "card", "bank"] = "cash"
+    payment_notes: Optional[str] = ""
+    freeze_snapshot: Optional[FreezeSnapshot] = None
+    idempotency_key: str = Field(min_length=8, max_length=100)
+
+
+def _money_to_paise(value) -> int:
+    return int(round(float(value or 0) * 100))
+
+
+def _paise_to_money(value) -> float:
+    return round(int(value or 0) / 100, 2)
+
+
+def _khata_ref(prefix="KHT"):
+    return f"{prefix}-{local_now().strftime('%Y%m%d')}-{uuid.uuid4().hex[:8].upper()}"
+
+
+async def _khata_customer_or_404(customer_id, mongo_session=None):
+    customer = await db.customers.find_one({"id": customer_id}, {"_id": 0}, session=mongo_session)
+    if not customer:
+        raise HTTPException(status_code=404, detail="Customer not found")
+    return customer
+
+
+async def _khata_refresh_account(customer_id, mongo_session=None):
+    invoices = db.customer_credit_invoices.find({"customer_id": customer_id}, {"_id": 0}, session=mongo_session)
+    outstanding_paise = 0
+    lifetime_credit_paise = 0
+    invoice_count = 0
+    async for invoice in invoices:
+        outstanding_paise += int(invoice.get("remaining_paise", invoice.get("amount_paise", 0)) or 0)
+        lifetime_credit_paise += int(invoice.get("amount_paise", 0) or 0)
+        invoice_count += 1
+
+    ledger = db.customer_ledger.find({"customer_id": customer_id}, {"_id": 0}, session=mongo_session)
+    advance_created = 0
+    advance_applied = 0
+    lifetime_payments = 0
+    last_payment_at = None
+    last_transaction_at = None
+    async for entry in ledger:
+        kind = entry.get("type")
+        if kind == "advance_created":
+            advance_created += int(entry.get("amount_paise", 0) or 0)
+        elif kind == "advance_applied":
+            advance_applied += int(entry.get("amount_paise", 0) or 0)
+        elif kind == "payment_received":
+            lifetime_payments += int(entry.get("amount_paise", 0) or 0)
+            if not last_payment_at or entry.get("created_at", "") > last_payment_at:
+                last_payment_at = entry.get("created_at")
+        if not last_transaction_at or entry.get("created_at", "") > last_transaction_at:
+            last_transaction_at = entry.get("created_at")
+
+    advance_paise = max(0, advance_created - advance_applied)
+    update = {
+        "outstanding_paise": max(0, outstanding_paise),
+        "advance_paise": advance_paise,
+        "lifetime_credit_paise": lifetime_credit_paise,
+        "lifetime_payments_paise": lifetime_payments,
+        "last_payment_at": last_payment_at,
+        "last_transaction_at": last_transaction_at,
+        "updated_at": iso(now_utc()),
+    }
+    await db.customers.update_one({"id": customer_id}, {"$set": update}, session=mongo_session)
+    return update
+
+
+async def _khata_apply_payment(customer_id, amount_paise, method, notes, user, mongo_session,
+                               current_invoice_id=None, idempotency_key=None, created_at=None, session_id=None, sequence=1):
+    """Allocate payment to today's invoice first, then oldest debt; excess is advance."""
+    amount_paise = int(amount_paise)
+    remaining = amount_paise
+    allocations = []
+    before_rows = await db.customer_credit_invoices.find(
+        {"customer_id": customer_id, "remaining_paise": {"$gt": 0}},
+        {"_id": 0, "remaining_paise": 1}, session=mongo_session,
+    ).to_list(10000)
+    outstanding_before_paise = sum(int(row.get("remaining_paise", 0) or 0) for row in before_rows)
+    query = {"customer_id": customer_id, "remaining_paise": {"$gt": 0}}
+    invoices = []
+    cursor = db.customer_credit_invoices.find(query, {"_id": 0}, session=mongo_session).sort("created_at", 1)
+    async for invoice in cursor:
+        invoices.append(invoice)
+    if current_invoice_id:
+        invoices.sort(key=lambda item: (0 if item.get("id") == current_invoice_id else 1, item.get("created_at", "")))
+
+    for invoice in invoices:
+        if remaining <= 0:
+            break
+        due = int(invoice.get("remaining_paise", 0) or 0)
+        allocated = min(due, remaining)
+        if allocated <= 0:
+            continue
+        new_due = due - allocated
+        await db.customer_credit_invoices.update_one(
+            {"id": invoice["id"], "remaining_paise": due},
+            {"$set": {"remaining_paise": new_due, "status": "settled" if new_due == 0 else "partial"}},
+            session=mongo_session,
+        )
+        allocations.append({"invoice_id": invoice["id"], "credit_reference": invoice.get("credit_reference"), "amount_paise": allocated})
+        remaining -= allocated
+
+    now_iso = iso(created_at or now_utc())
+    payment_id = str(uuid.uuid4())
+    payment_entry = {
+        "id": payment_id,
+        "transaction_id": _khata_ref("PAY"),
+        "customer_id": customer_id,
+        "type": "payment_received",
+        "amount_paise": amount_paise,
+        "outstanding_before_paise": outstanding_before_paise,
+        "method": method,
+        "notes": notes or "",
+        "allocations": allocations,
+        # Keep the full amount in payment_received. These fields only explain
+        # how that same payment was allocated; advance is not another payment.
+        "applied_paise": amount_paise - remaining,
+        "advance_created_paise": remaining,
+        "idempotency_key": idempotency_key,
+        "session_id": session_id,
+        "sequence": sequence,
+        "created_at": now_iso,
+        "created_by": user.get("id"),
+        "created_by_name": user.get("name", ""),
+    }
+    await db.customer_ledger.insert_one(payment_entry, session=mongo_session)
+    # PyMongo/Motor adds the inserted MongoDB _id to the same dict.
+    # Remove it before returning this object through FastAPI JSON serialization.
+    payment_entry.pop("_id", None)
+    customer_doc = await db.customers.find_one({"id": customer_id}, {"_id": 0, "name": 1}, session=mongo_session)
+    await db.payments.insert_one({
+        "id": payment_id,
+        "source_type": "customer_credit_payment",
+        "source_id": payment_id,
+        "customer_credit_transaction_id": payment_entry["transaction_id"],
+        "session_id": session_id,
+        "invoice_no": payment_entry["transaction_id"],
+        "amount": _paise_to_money(amount_paise),
+        "method": method,
+        "notes": notes or "",
+        "table_number": "Customer Khata",
+        "customer_name": (customer_doc or {}).get("name", ""),
+        "created_at": now_iso,
+    }, session=mongo_session)
+    if remaining > 0:
+        await db.customer_ledger.insert_one({
+            "id": str(uuid.uuid4()),
+            "transaction_id": _khata_ref("ADV"),
+            "customer_id": customer_id,
+            "type": "advance_created",
+            "amount_paise": remaining,
+            "payment_id": payment_id,
+            "method": method,
+            "created_at": now_iso,
+            "sequence": sequence + 1,
+            "created_by": user.get("id"),
+            "created_by_name": user.get("name", ""),
+        }, session=mongo_session)
+    return payment_entry
+
+
+@api.get("/credit/overview")
+async def khata_overview(user=Depends(get_current_user)):
+    customers = db.customers.find({"status": {"$ne": "deleted"}}, {"_id": 0})
+    total_outstanding = total_advance = outstanding_customers = 0
+    async for customer in customers:
+        total_outstanding += int(customer.get("outstanding_paise", 0) or 0)
+        total_advance += int(customer.get("advance_paise", 0) or 0)
+        if int(customer.get("outstanding_paise", 0) or 0) > 0:
+            outstanding_customers += 1
+
+    today_start, tomorrow_start = local_day_range()
+    today_start_iso, tomorrow_start_iso = iso(today_start), iso(tomorrow_start)
+    today_credit = await db.customer_ledger.aggregate([
+        {"$match": {"type": "credit_add", "created_at": {"$gte": today_start_iso, "$lt": tomorrow_start_iso}}},
+        {"$group": {"_id": None, "total": {"$sum": "$amount_paise"}}},
+    ]).to_list(1)
+    today_payments = await db.customer_ledger.aggregate([
+        {"$match": {"type": "payment_received", "created_at": {"$gte": today_start_iso, "$lt": tomorrow_start_iso}}},
+        {"$group": {"_id": None, "total": {"$sum": "$amount_paise"}}},
+    ]).to_list(1)
+    month_start_local = local_now().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    month_start = iso(month_start_local.astimezone(timezone.utc))
+    month_credit = await db.customer_ledger.aggregate([
+        {"$match": {"type": "credit_add", "created_at": {"$gte": month_start}}},
+        {"$group": {"_id": None, "total": {"$sum": "$amount_paise"}}},
+    ]).to_list(1)
+    month_payments = await db.customer_ledger.aggregate([
+        {"$match": {"type": "payment_received", "created_at": {"$gte": month_start}}},
+        {"$group": {"_id": None, "total": {"$sum": "$amount_paise"}}},
+    ]).to_list(1)
+    # Show a payment once in the overview. Advance created/applied entries are
+    # allocation details of that payment, not additional money received.
+    recent = await db.customer_ledger.find(
+        {"type": {"$nin": ["advance_created", "advance_applied"]}},
+        {"_id": 0},
+    ).sort("created_at", -1).limit(8).to_list(8)
+    customer_ids = list({entry.get("customer_id") for entry in recent if entry.get("customer_id")})
+    customer_docs = await db.customers.find({"id": {"$in": customer_ids}}, {"_id": 0, "id": 1, "name": 1, "mobile": 1}).to_list(len(customer_ids)) if customer_ids else []
+    customer_map = {c["id"]: c for c in customer_docs}
+    for entry in recent:
+        entry["customer"] = customer_map.get(entry.get("customer_id"), {})
+        entry["amount"] = _paise_to_money(entry.get("amount_paise", 0))
+        if entry.get("type") == "payment_received":
+            advance_added_paise = int(entry.get("advance_created_paise", 0) or 0)
+            applied_paise = int(entry.get("applied_paise", int(entry.get("amount_paise", 0) or 0) - advance_added_paise) or 0)
+            entry["applied_amount"] = _paise_to_money(applied_paise)
+            entry["advance_added"] = _paise_to_money(advance_added_paise)
+    return {
+        # The overview's Total Outstanding is the net receivable after
+        # offsetting unused customer advances. Keep gross debt separately
+        # available for reconciliation and customer-level account views.
+        "total_outstanding": _paise_to_money(total_outstanding - total_advance),
+        "gross_outstanding": _paise_to_money(total_outstanding),
+        "total_advance": _paise_to_money(total_advance),
+        "net_outstanding": _paise_to_money(total_outstanding - total_advance),
+        "outstanding_customers": outstanding_customers,
+        "customer_count": await db.customers.count_documents({"status": {"$ne": "deleted"}}),
+        "credit_added_today": _paise_to_money((today_credit[0] if today_credit else {}).get("total", 0)),
+        "payments_received_today": _paise_to_money((today_payments[0] if today_payments else {}).get("total", 0)),
+        "credit_added_month": _paise_to_money((month_credit[0] if month_credit else {}).get("total", 0)),
+        "payments_received_month": _paise_to_money((month_payments[0] if month_payments else {}).get("total", 0)),
+        "recent_transactions": recent,
+    }
+
+
+@api.get("/credit/customers")
+async def khata_list_customers(search: str = Query(default="", max_length=100), limit: int = Query(default=100, ge=1, le=250), user=Depends(get_current_user)):
+    query = {"status": {"$ne": "deleted"}}
+    if search.strip():
+        import re
+        escaped = re.escape(search.strip())
+        query["$or"] = [{"name": {"$regex": escaped, "$options": "i"}}, {"mobile": {"$regex": escaped, "$options": "i"}}, {"customer_code": {"$regex": escaped, "$options": "i"}}]
+    rows = await db.customers.find(query, {"_id": 0}).sort("name", 1).limit(limit).to_list(limit)
+    for row in rows:
+        row["outstanding"] = _paise_to_money(row.get("outstanding_paise", 0))
+        row["advance"] = _paise_to_money(row.get("advance_paise", 0))
+        row["lifetime_credit"] = _paise_to_money(row.get("lifetime_credit_paise", 0))
+        row["lifetime_payments"] = _paise_to_money(row.get("lifetime_payments_paise", 0))
+    return rows
+
+
+@api.post("/credit/customers")
+async def khata_create_customer(body: CustomerCreate, user=Depends(get_current_user)):
+    name = body.name.strip()
+    mobile = (body.mobile or "").strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="Customer name is required")
+    if not re.fullmatch(r"[6-9][0-9]{9}", mobile):
+        raise HTTPException(status_code=400, detail="Enter a valid 10-digit mobile number")
+    initial_paise = _money_to_paise(body.initial_amount)
+    if initial_paise < 0:
+        raise HTTPException(status_code=400, detail="Opening balance cannot be negative")
+
+    # Customer-facing ID is C followed by exactly five random digits.
+    customer_code = None
+    for _ in range(20):
+        candidate = f"C{secrets.randbelow(90000) + 10000}"
+        if not await db.customers.find_one({"customer_code": candidate}, {"_id": 1}):
+            customer_code = candidate
+            break
+    if not customer_code:
+        raise HTTPException(status_code=503, detail="Could not generate a unique customer ID. Please retry.")
+
+    customer = {
+        "id": str(uuid.uuid4()),
+        "customer_code": customer_code,
+        "name": name,
+        "mobile": mobile,
+        "status": "active",
+        "created_at": iso(now_utc()),
+        "created_by": user.get("id"),
+        "outstanding_paise": 0,
+        "advance_paise": 0,
+        "lifetime_credit_paise": 0,
+        "lifetime_payments_paise": 0,
+        "last_payment_at": None,
+        "last_transaction_at": None,
+    }
+    async with await client.start_session() as mongo_session:
+        async with mongo_session.start_transaction():
+            await db.customers.insert_one(customer, session=mongo_session)
+            if initial_paise > 0:
+                opening_payment = await _khata_apply_payment(
+                    customer["id"], initial_paise, body.initial_method,
+                    "Opening balance received while creating customer account",
+                    user, mongo_session,
+                    idempotency_key=f"opening-{customer['id']}",
+                )
+                summary = await _khata_refresh_account(customer["id"], mongo_session)
+                await db.customer_ledger.update_one(
+                    {"id": opening_payment["id"]},
+                    {"$set": {
+                        "outstanding_after_paise": summary["outstanding_paise"],
+                        "advance_after_paise": summary["advance_paise"],
+                        "is_opening_payment": True,
+                    }},
+                    session=mongo_session,
+                )
+                customer.update(summary)
+                customer["opening_payment_transaction_id"] = opening_payment["transaction_id"]
+    customer.pop("_id", None)
+    customer["outstanding"] = _paise_to_money(customer.get("outstanding_paise", 0))
+    customer["advance"] = _paise_to_money(customer.get("advance_paise", 0))
+    return customer
+
+
+@api.get("/credit/customers/{customer_id}")
+async def khata_customer_detail(customer_id: str, user=Depends(get_current_user)):
+    customer = await _khata_customer_or_404(customer_id)
+    summary = await _khata_refresh_account(customer_id)
+    customer.update(summary)
+    invoices = await db.customer_credit_invoices.find({"customer_id": customer_id}, {"_id": 0}).sort("created_at", -1).to_list(None)
+    ledger = await db.customer_ledger.find({"customer_id": customer_id}, {"_id": 0}).sort([("created_at", -1), ("sequence", -1)]).to_list(None)
+    for invoice in invoices:
+        invoice["amount"] = _paise_to_money(invoice.get("amount_paise", 0))
+        invoice["remaining"] = _paise_to_money(invoice.get("remaining_paise", 0))
+    for entry in ledger:
+        entry["amount"] = _paise_to_money(entry.get("amount_paise", 0))
+        if entry.get("type") == "payment_received":
+            entry["applied_amount"] = _paise_to_money(entry.get("applied_paise", sum(int(a.get("amount_paise", 0) or 0) for a in entry.get("allocations", []))))
+            entry["advance_added"] = _paise_to_money(entry.get("advance_created_paise", 0))
+    customer["outstanding"] = _paise_to_money(summary["outstanding_paise"])
+    customer["advance"] = _paise_to_money(summary["advance_paise"])
+    customer["lifetime_credit"] = _paise_to_money(summary["lifetime_credit_paise"])
+    customer["lifetime_payments"] = _paise_to_money(summary["lifetime_payments_paise"])
+    return {"customer": customer, "invoices": invoices, "ledger": ledger}
+
+
+@api.patch("/credit/customers/{customer_id}")
+async def khata_update_customer(customer_id: str, body: CustomerUpdate, user=Depends(get_current_user)):
+    await _khata_customer_or_404(customer_id)
+    update = {}
+    if body.name is not None:
+        if not body.name.strip():
+            raise HTTPException(status_code=400, detail="Customer name cannot be empty")
+        update["name"] = body.name.strip()
+    if body.mobile is not None:
+        mobile = body.mobile.strip()
+        if not re.fullmatch(r"[6-9][0-9]{9}", mobile):
+            raise HTTPException(status_code=400, detail="Enter a valid 10-digit mobile number")
+        update["mobile"] = mobile
+    if body.status is not None:
+        update["status"] = body.status
+    if update:
+        update["updated_at"] = iso(now_utc())
+        await db.customers.update_one({"id": customer_id}, {"$set": update})
+    return await _khata_customer_or_404(customer_id)
+
+
+@api.delete("/credit/customers/{customer_id}")
+async def khata_delete_customer(customer_id: str, user=Depends(get_current_user)):
+    """Soft-delete an account only when no debt or advance remains.
+
+    Ledger and receipt history are retained for audit purposes.
+    """
+    customer = await _khata_customer_or_404(customer_id)
+    summary = await _khata_refresh_account(customer_id)
+    outstanding = int(summary.get("outstanding_paise", 0) or 0)
+    advance = int(summary.get("advance_paise", 0) or 0)
+    if outstanding > 0:
+        raise HTTPException(status_code=409, detail="This account still has outstanding debt. Settle it before deleting.")
+    if advance > 0:
+        raise HTTPException(status_code=409, detail="This account still has an advance balance. Refund or reconcile it before deleting.")
+    result = await db.customers.update_one(
+        {"id": customer_id, "status": {"$ne": "deleted"}},
+        {"$set": {
+            "status": "deleted",
+            "deleted_at": iso(now_utc()),
+            "deleted_by": user.get("id"),
+            "deleted_by_name": user.get("name", ""),
+        }},
+    )
+    if result.modified_count != 1:
+        raise HTTPException(status_code=409, detail="Customer account was already deleted.")
+    return {"success": True, "customer_id": customer_id}
+
+
+@api.get("/credit/transactions")
+async def khata_transactions(customer_id: Optional[str] = None, customer_search: Optional[str] = None,
+                             transaction_type: Optional[str] = None, start: Optional[str] = None,
+                             end: Optional[str] = None, staff: Optional[str] = None,
+                             limit: int = Query(default=250, ge=1, le=500), user=Depends(get_current_user)):
+    query = {}
+    if customer_id:
+        query["customer_id"] = customer_id
+    elif customer_search and customer_search.strip():
+        import re
+        pattern = re.escape(customer_search.strip())
+        matched_customers = await db.customers.find(
+            {"$or": [{"name": {"$regex": pattern, "$options": "i"}}, {"mobile": {"$regex": pattern, "$options": "i"}}, {"customer_code": {"$regex": pattern, "$options": "i"}}]},
+            {"_id": 0, "id": 1},
+        ).to_list(1000)
+        matched_ids = [item["id"] for item in matched_customers]
+        if not matched_ids:
+            return []
+        query["customer_id"] = {"$in": matched_ids}
+    if transaction_type and transaction_type != "all":
+        query["type"] = transaction_type
+    if staff and staff.strip():
+        query["created_by_name"] = {"$regex": staff.strip(), "$options": "i"}
+    if start or end:
+        query["created_at"] = {}
+        if start:
+            query["created_at"]["$gte"] = iso(_parse_date(start))
+        if end:
+            end_day = date.fromisoformat(end[:10]) + timedelta(days=1)
+            end_local = datetime.combine(end_day, datetime.min.time(), tzinfo=CLUB_TIMEZONE)
+            query["created_at"]["$lt"] = iso(end_local.astimezone(timezone.utc))
+    rows = await db.customer_ledger.find(query, {"_id": 0}).sort("created_at", -1).limit(limit).to_list(limit)
+    ids = list({row.get("customer_id") for row in rows if row.get("customer_id")})
+    customers = await db.customers.find({"id": {"$in": ids}}, {"_id": 0, "id": 1, "name": 1, "mobile": 1}).to_list(len(ids)) if ids else []
+    customer_map = {c["id"]: c for c in customers}
+    for row in rows:
+        row["amount"] = _paise_to_money(row.get("amount_paise", 0))
+        if row.get("type") == "payment_received":
+            row["applied_amount"] = _paise_to_money(row.get("applied_paise", sum(int(a.get("amount_paise", 0) or 0) for a in row.get("allocations", []))))
+            row["advance_added"] = _paise_to_money(row.get("advance_created_paise", 0))
+        row["customer"] = customer_map.get(row.get("customer_id"), {})
+    return rows
+
+
+@api.get("/credit/receipts")
+async def khata_receipts(limit: int = Query(default=250, ge=1, le=500), user=Depends(get_current_user)):
+    rows = await db.customer_ledger.find({"type": "payment_received"}, {"_id": 0}).sort("created_at", -1).limit(limit).to_list(limit)
+    ids = list({row.get("customer_id") for row in rows if row.get("customer_id")})
+    customers = await db.customers.find({"id": {"$in": ids}}, {"_id": 0, "id": 1, "name": 1, "mobile": 1}).to_list(len(ids)) if ids else []
+    customer_map = {c["id"]: c for c in customers}
+    for row in rows:
+        row["amount"] = _paise_to_money(row.get("amount_paise", 0))
+        row["applied_amount"] = _paise_to_money(row.get("applied_paise", sum(int(a.get("amount_paise", 0) or 0) for a in row.get("allocations", []))))
+        row["advance_added"] = _paise_to_money(row.get("advance_created_paise", 0))
+        row["customer"] = customer_map.get(row.get("customer_id"), {})
+    return rows
+
+
+@api.get("/credit/receipts/{transaction_id}")
+async def khata_receipt_detail(transaction_id: str, user=Depends(get_current_user)):
+    entry = await db.customer_ledger.find_one({"$or": [{"id": transaction_id}, {"transaction_id": transaction_id}], "type": "payment_received"}, {"_id": 0})
+    if not entry:
+        raise HTTPException(status_code=404, detail="Payment receipt not found")
+    customer = await _khata_customer_or_404(entry["customer_id"])
+    entry["amount"] = _paise_to_money(entry.get("amount_paise", 0))
+    entry["applied_amount"] = _paise_to_money(entry.get("applied_paise", sum(int(a.get("amount_paise", 0) or 0) for a in entry.get("allocations", []))))
+    entry["advance_added"] = _paise_to_money(entry.get("advance_created_paise", 0))
+    entry["customer"] = customer
+    entry["allocations"] = [{**a, "amount": _paise_to_money(a.get("amount_paise", 0))} for a in entry.get("allocations", [])]
+    account = await _khata_refresh_account(customer["id"])
+    entry["previous_outstanding"] = _paise_to_money(entry.get("outstanding_before_paise", 0))
+    entry["remaining_outstanding"] = _paise_to_money(entry.get("outstanding_after_paise", account["outstanding_paise"]))
+    entry["advance_balance"] = _paise_to_money(entry.get("advance_after_paise", account["advance_paise"]))
+    return entry
+
+
+@api.post("/credit/customers/{customer_id}/payments")
+async def khata_receive_payment(customer_id: str, body: CustomerPaymentCreate, user=Depends(get_current_user)):
+    amount_paise = _money_to_paise(body.amount)
+    if amount_paise <= 0:
+        raise HTTPException(status_code=400, detail="Payment must be greater than zero")
+    existing = await db.customer_ledger.find_one({"idempotency_key": body.idempotency_key, "type": "payment_received"}, {"_id": 0})
+    if existing:
+        return {"payment": existing, "duplicate": True}
+    async with await client.start_session() as mongo_session:
+        async with mongo_session.start_transaction():
+            customer = await _khata_customer_or_404(customer_id, mongo_session)
+            existing = await db.customer_ledger.find_one({"idempotency_key": body.idempotency_key}, {"_id": 0}, session=mongo_session)
+            if existing:
+                payment = existing
+            else:
+                payment = await _khata_apply_payment(customer_id, amount_paise, body.method, body.notes, user, mongo_session,
+                                                      idempotency_key=body.idempotency_key)
+                account_snapshot = await _khata_refresh_account(customer_id, mongo_session)
+                await db.customer_ledger.update_one(
+                    {"id": payment["id"]},
+                    {"$set": {"outstanding_after_paise": account_snapshot["outstanding_paise"], "advance_after_paise": account_snapshot["advance_paise"]}},
+                    session=mongo_session,
+                )
+                payment["outstanding_after_paise"] = account_snapshot["outstanding_paise"]
+                payment["advance_after_paise"] = account_snapshot["advance_paise"]
+    payment["amount"] = _paise_to_money(payment.get("amount_paise", 0))
+    return {"payment": payment, "duplicate": False}
+
+
+@api.post("/sessions/{session_id}/end-to-credit")
+async def end_session_to_customer_credit(session_id: str, body: EndSessionToCredit, user=Depends(require_permission("manage_sessions"))):
+    """Finalize a session into a customer's Khata. Does not create a normal session bill or revenue payment."""
+    existing_invoice = await db.customer_credit_invoices.find_one({"session_id": session_id}, {"_id": 0})
+    if existing_invoice:
+        if existing_invoice.get("idempotency_key") == body.idempotency_key and existing_invoice.get("customer_id") == body.customer_id:
+            account = await _khata_refresh_account(body.customer_id)
+            payment = await db.customer_ledger.find_one({"session_id": session_id, "type": "payment_received"}, {"_id": 0})
+            return {
+                "success": True, "duplicate": True, "id": session_id, "session_id": session_id,
+                "invoice_no": (await db.sessions.find_one({"id": session_id}, {"_id": 0, "invoice_no": 1}) or {}).get("invoice_no"),
+                "customer_id": body.customer_id,
+                "credit_reference": existing_invoice.get("credit_reference"),
+                "credit_added": _paise_to_money(existing_invoice.get("amount_paise", 0)),
+                "payment_received": _paise_to_money(payment.get("amount_paise", 0) if payment else 0),
+                "outstanding": _paise_to_money(account["outstanding_paise"]),
+                "advance": _paise_to_money(account["advance_paise"]),
+                "payment_transaction_id": payment.get("transaction_id") if payment else None,
+            }
+        raise HTTPException(status_code=409, detail="This session has already been added to customer credit")
+    existing_session = await db.sessions.find_one({"id": session_id}, {"_id": 0})
+    if not existing_session or existing_session.get("status") != "active":
+        raise HTTPException(status_code=400, detail="Session is not active")
+    customer = await _khata_customer_or_404(body.customer_id)
+    preview = await finalize_preview(session_id, user)
+    s = await db.sessions.find_one({"id": session_id}, {"_id": 0})
+    if not s or s.get("status") != "active":
+        raise HTTPException(status_code=409, detail="Session is no longer active")
+    snapshot = body.freeze_snapshot.dict() if body.freeze_snapshot else preview.get("freeze_snapshot", {})
+    table_amount = float(snapshot.get("table_amount", 0) or 0)
+    snacks_amount = float(snapshot.get("snacks_amount", 0) or 0)
+    rd_amount = float(snapshot.get("rd_amount", preview.get("rd_amount", 0)) or 0)
+    rd_additional = 0.0 if s.get("game_timer_enabled") else rd_amount
+    gross = round(table_amount + rd_additional + snacks_amount, 2)
+    discount = float(body.discount or 0)
+    if discount > gross:
+        raise HTTPException(status_code=400, detail="Discount cannot exceed bill subtotal")
+    subtotal = gross - discount
+    tax_amount = round(subtotal * float(body.tax_percent or 0) / 100, 2)
+    grand_total_exact = round(subtotal + tax_amount, 2)
+    grand_total = int(round(grand_total_exact))
+    bill_paise = _money_to_paise(grand_total)
+    payment_paise = _money_to_paise(body.payment_received)
+    if payment_paise < 0 or payment_paise > 10000000000:
+        raise HTTPException(status_code=400, detail="Invalid payment amount")
+    now = now_utc()
+    end_value = snapshot.get("end_time") or iso(now)
+    credit_reference = _khata_ref("CRD")
+    invoice_id = str(uuid.uuid4())
+    invoice_no = "INV-" + local_now().strftime("%Y%m%d") + "-" + session_id[:6].upper()
+    payment_result = None
+
+    async with await client.start_session() as mongo_session:
+        async with mongo_session.start_transaction():
+            await _khata_customer_or_404(body.customer_id, mongo_session)
+            current = await db.sessions.find_one({"id": session_id}, {"_id": 0}, session=mongo_session)
+            if not current or current.get("status") != "active":
+                raise HTTPException(status_code=409, detail="Session was already finalized")
+            if await db.customer_credit_invoices.find_one({"session_id": session_id}, {"_id": 0}, session=mongo_session):
+                raise HTTPException(status_code=409, detail="This session has already been added to customer credit")
+            invoice = {
+                "id": invoice_id,
+                "credit_reference": credit_reference,
+                "customer_id": body.customer_id,
+                "session_id": session_id,
+                "session_game_type": current.get("game_type"),
+                "table_number": current.get("table_number"),
+                "customer_name_at_time": current.get("customer_name", ""),
+                "amount_paise": bill_paise,
+                "remaining_paise": bill_paise,
+                "status": "open" if bill_paise else "settled",
+                "idempotency_key": body.idempotency_key,
+                "created_at": iso(now),
+                "created_by": user.get("id"),
+                "created_by_name": user.get("name", ""),
+            }
+            await db.customer_credit_invoices.insert_one(invoice, session=mongo_session)
+            await db.customer_ledger.insert_one({
+                "id": str(uuid.uuid4()), "transaction_id": credit_reference,
+                "customer_id": body.customer_id, "type": "credit_add", "amount_paise": bill_paise,
+                "invoice_id": invoice_id, "session_id": session_id,
+                "table_number": current.get("table_number"), "game_type": current.get("game_type"),
+                "sequence": 1, "created_at": iso(now), "created_by": user.get("id"), "created_by_name": user.get("name", ""),
+            }, session=mongo_session)
+
+            # Use existing customer advance against today's bill before taking a new payment.
+            advance_entries = await db.customer_ledger.find({"customer_id": body.customer_id, "type": {"$in": ["advance_created", "advance_applied"]}}, {"_id": 0}, session=mongo_session).to_list(10000)
+            available_advance = sum(int(x.get("amount_paise", 0) or 0) * (1 if x.get("type") == "advance_created" else -1) for x in advance_entries)
+            advance_to_apply = min(max(0, available_advance), bill_paise)
+            if advance_to_apply > 0:
+                await db.customer_credit_invoices.update_one({"id": invoice_id}, {"$set": {"remaining_paise": bill_paise - advance_to_apply, "status": "settled" if bill_paise == advance_to_apply else "partial"}}, session=mongo_session)
+                await db.customer_ledger.insert_one({
+                    "id": str(uuid.uuid4()), "transaction_id": _khata_ref("ADVUSE"),
+                    "customer_id": body.customer_id, "type": "advance_applied", "amount_paise": advance_to_apply,
+                    "invoice_id": invoice_id, "sequence": 2, "created_at": iso(now), "created_by": user.get("id"), "created_by_name": user.get("name", ""),
+                }, session=mongo_session)
+
+            if payment_paise > 0:
+                payment_result = await _khata_apply_payment(
+                    body.customer_id, payment_paise, body.payment_method, body.payment_notes, user, mongo_session,
+                    current_invoice_id=invoice_id, idempotency_key=body.idempotency_key, created_at=now,
+                    session_id=session_id, sequence=3,
+                )
+
+            session_update = {
+                "end_time": end_value,
+                "duration_minutes": int(snapshot.get("duration_minutes", 0) or 0),
+                "duration_seconds": int(snapshot.get("duration_seconds", 0) or 0),
+                "table_amount": table_amount, "rd_amount": rd_amount,
+                "discount": discount, "tax_percent": float(body.tax_percent or 0),
+                "tax_amount": tax_amount, "grand_total": grand_total,
+                "grand_total_exact": grand_total_exact, "status": "completed",
+                "ended_at": end_value, "ended_by": user.get("id"), "ended_by_name": user.get("name", ""),
+                "invoice_no": invoice_no,
+                "payment_method": "credit", "payments": [{"method": "credit", "amount": grand_total}],
+                "payment_notes": body.payment_notes or "",
+                "billing_type": "credit",
+                "credit_customer_id": body.customer_id, "credit_reference": credit_reference,
+                "credit_customer_name": customer.get("name", ""),
+                "credit_invoice_id": invoice_id, "credit_payment_id": payment_result.get("id") if payment_result else None,
+            }
+            session_update_result = await db.sessions.update_one(
+                {"id": session_id, "status": "active"},
+                {"$set": session_update},
+                session=mongo_session,
+            )
+            if session_update_result.modified_count != 1:
+                raise HTTPException(status_code=409, detail="Session was finalized by another request")
+            await db.tables.update_one({"id": current["table_id"]}, {"$set": {"status": "available"}}, session=mongo_session)
+            if current.get("ps5_booking_id"):
+                await db.ps5_bookings.update_one({"id": current["ps5_booking_id"], "status": "started"}, {"$set": {"status": "completed", "completed_at": end_value}}, session=mongo_session)
+            account = await _khata_refresh_account(body.customer_id, mongo_session)
+            if payment_result:
+                await db.customer_ledger.update_one(
+                    {"id": payment_result["id"]},
+                    {"$set": {"outstanding_after_paise": account["outstanding_paise"], "advance_after_paise": account["advance_paise"]}},
+                    session=mongo_session,
+                )
+                payment_result["outstanding_after_paise"] = account["outstanding_paise"]
+                payment_result["advance_after_paise"] = account["advance_paise"]
+
+    completed = await db.sessions.find_one({"id": session_id}, {"_id": 0})
+    marker = await db.sessions.update_one({"id": session_id, "status": "completed", "session_ended_alert_sent": {"$ne": True}}, {"$set": {"session_ended_alert_sent": True}})
+    if marker.modified_count:
+        completed["session_ended_alert_sent"] = True
+        await _send_session_ended_alert(completed)
+    return {
+        "success": True, "id": session_id, "session_id": session_id, "invoice_no": invoice_no,
+        "customer_id": body.customer_id, "customer_name": customer.get("name", ""),
+        "credit_reference": credit_reference, "credit_added": _paise_to_money(bill_paise),
+        "payment_received": _paise_to_money(payment_paise),
+        "outstanding": _paise_to_money(account["outstanding_paise"]),
+        "advance": _paise_to_money(account["advance_paise"]),
+        "payment_transaction_id": payment_result.get("transaction_id") if payment_result else None,
+    }
+
 @api.post("/sessions/{session_id}/continue-normal")
 async def continue_membership_as_normal(session_id: str, body: TimerExtend, user=Depends(require_permission("manage_sessions"))):
     """Convert an exhausted PS5 membership session into paid PS5 time in-place.
@@ -4414,114 +5100,107 @@ async def timed_dashboard_query(name, operation):
 @api.get("/dashboard/stats")
 async def dashboard_stats(user=Depends(require_permission("view_dashboard"))):
     today_start, today_end = local_day_range()
-    tables, active_table_sessions, active_ps5_sessions, completed_today, food_orders_today, membership_payments_today = await asyncio.gather(
+    today_start_iso, today_end_iso = iso(today_start), iso(today_end)
+
+    tables, active_table_sessions, active_ps5_sessions, completed_today, food_orders_today, membership_payments_today, credit_ledger_today = await asyncio.gather(
         timed_dashboard_query(
             "tables",
-            db.tables.find(
-                {},
-                {"_id": 0, "status": 1, "game_type": 1, "table_size": 1}
-            ).to_list(1000),
+            db.tables.find({}, {"_id": 0, "status": 1, "game_type": 1, "table_size": 1}).to_list(1000),
         ),
-        timed_dashboard_query(
-            "active_table_sessions",
-            db.sessions.count_documents({
-                "status": "active",
-                "game_type": {"$ne": "ps5"},
-            }),
-        ),
-        timed_dashboard_query(
-            "active_ps5_sessions",
-            db.sessions.count_documents({
-                "status": "active",
-                "game_type": "ps5",
-            }),
-        ),
+        timed_dashboard_query("active_table_sessions", db.sessions.count_documents({"status": "active", "game_type": {"$ne": "ps5"}})),
+        timed_dashboard_query("active_ps5_sessions", db.sessions.count_documents({"status": "active", "game_type": "ps5"})),
         timed_dashboard_query(
             "completed_sessions_today",
             db.sessions.find(
-                {
-                    "status": "completed",
-                    "ended_at": {"$gte": iso(today_start),"$lt": iso(today_end)}
-                },
-                {
-                    "_id": 0,
-                    "grand_total": 1,
-                    "snacks_amount": 1
-                }
-            ).to_list(1000),
+                {"status": "completed", "ended_at": {"$gte": today_start_iso, "$lt": today_end_iso}},
+                {"_id": 0, "id": 1, "grand_total": 1, "snacks_amount": 1},
+            ).to_list(2000),
         ),
         timed_dashboard_query(
             "food_orders_today",
             db.food_orders.find(
-                {
-                    "status": "completed",
-                    "paid_at": {"$gte": iso(today_start),"$lt": iso(today_end)}
-                },
-                {
-                    "_id": 0,
-                    "final_total": 1,
-                    "total": 1
-                }
-            ).to_list(1000),
+                {"status": "completed", "paid_at": {"$gte": today_start_iso, "$lt": today_end_iso}},
+                {"_id": 0, "final_total": 1, "total": 1},
+            ).to_list(2000),
         ),
         timed_dashboard_query(
             "membership_payments_today",
             db.payments.find(
-                {
-                    "source_type": "membership",
-                    "created_at": {"$gte": iso(today_start), "$lt": iso(today_end)}
-                },
-                {"_id": 0, "amount": 1}
-            ).to_list(1000),
+                {"source_type": "membership", "created_at": {"$gte": today_start_iso, "$lt": today_end_iso}},
+                {"_id": 0, "amount": 1},
+            ).to_list(2000),
+        ),
+        timed_dashboard_query(
+            "credit_invoices_today",
+            db.customer_credit_invoices.find(
+                {"created_at": {"$gte": today_start_iso, "$lt": today_end_iso}},
+                # Credit Added is the original value of invoices created today,
+                # not the remaining balance after repayments/advance allocations.
+                {"_id": 0, "amount_paise": 1},
+            ).to_list(5000),
         ),
     )
 
-    table_revenue_today = round(
-    sum(
-        float(s.get("grand_total", 0))
-        for s in completed_today
-    ),2)
+    session_ids = [s.get("id") for s in completed_today if s.get("id")]
+    session_payments, credit_recovery_payments, all_credit_payments = await asyncio.gather(
+        timed_dashboard_query(
+            "session_cash_collections",
+            db.payments.find(
+                {"session_id": {"$in": session_ids}, "source_type": {"$ne": "customer_credit_payment"}, "created_at": {"$gte": today_start_iso, "$lt": today_end_iso}},
+                {"_id": 0, "amount": 1},
+            ).to_list(5000),
+        ),
+        timed_dashboard_query(
+            "credit_recovery_collections",
+            db.payments.find(
+                {"source_type": "customer_credit_payment", "session_id": {"$in": [None]}, "created_at": {"$gte": today_start_iso, "$lt": today_end_iso}},
+                {"_id": 0, "amount": 1},
+            ).to_list(5000),
+        ),
+        timed_dashboard_query(
+            "all_credit_collections",
+            db.payments.find(
+                {"source_type": "customer_credit_payment", "created_at": {"$gte": today_start_iso, "$lt": today_end_iso}},
+                {"_id": 0, "amount": 1},
+            ).to_list(5000),
+        ),
+    )
 
+    table_revenue_today = round(sum(float(s.get("grand_total", 0) or 0) for s in completed_today), 2)
     regular_tables = [t for t in tables if t.get("game_type") != "ps5"]
     ps5_stations = [t for t in tables if t.get("game_type") == "ps5"]
-
     available = sum(1 for t in regular_tables if t.get("status") == "available")
     occupied = sum(1 for t in regular_tables if t.get("status") == "running")
     available_ps5 = sum(1 for t in ps5_stations if t.get("status") == "available")
 
-    food_only_snacks_revenue = round(
-        sum(
-            float(
-                o.get(
-                    "final_total",
-                    o.get("total", 0)
-                )
-            )
-            for o in food_orders_today
-        ),
-        2
-    )
-
-    membership_revenue_today = round(
-        sum(float(p.get("amount", 0)) for p in membership_payments_today),
-        2
-    )
-
-    today_revenue = round(
-        table_revenue_today + food_only_snacks_revenue + membership_revenue_today,
-        2
-    )
-
+    food_only_revenue = round(sum(float(o.get("final_total", o.get("total", 0)) or 0) for o in food_orders_today), 2)
+    membership_revenue_today = round(sum(float(p.get("amount", 0) or 0) for p in membership_payments_today), 2)
+    today_revenue = round(table_revenue_today + food_only_revenue + membership_revenue_today, 2)
     today_snacks_revenue = round(
-        sum(
-            float(s.get("snacks_amount", 0))
-            for s in completed_today
-        ) + food_only_snacks_revenue,
-        2
+        sum(float(s.get("snacks_amount", 0) or 0) for s in completed_today) + food_only_revenue,
+        2,
     )
+
+    credit_added_today = round(sum(
+        int(x.get("amount_paise", 0) or 0) for x in credit_ledger_today
+    ) / 100, 2)
+    credit_recovered_today = round(sum(
+        float(p.get("amount", 0) or 0) for p in credit_recovery_payments
+    ), 2)
+    cash_collected_today = round(
+        sum(float(p.get("amount", 0) or 0) for p in session_payments)
+        + sum(float(p.get("amount", 0) or 0) for p in membership_payments_today)
+        + sum(float(o.get("final_total", o.get("total", 0)) or 0) for o in food_orders_today)
+        + sum(float(p.get("amount", 0) or 0) for p in all_credit_payments),
+        2,
+    )
+
     today_sessions = len(completed_today) + active_table_sessions + active_ps5_sessions
     return {
         "today_revenue": today_revenue,
+        "cash_collected": cash_collected_today,
+        "credit_added": credit_added_today,
+        "credit_recovered": credit_recovered_today,
         "membership_revenue": membership_revenue_today,
         "active_sessions": active_table_sessions + active_ps5_sessions,
         "active_table_sessions": active_table_sessions,
@@ -4730,13 +5409,57 @@ async def reports(
         2
     )
 
-    total_sessions = len(sessions)
-
-    # Table/session revenue
-    table_revenue = round(
-        sum(float(s.get("table_amount", 0)) for s in sessions),
-        2
+    # Customer credit repayments become revenue only when money is actually received.
+    customer_credit_payments = await db.payments.find(
+        {
+            "source_type": "customer_credit_payment",
+            "created_at": {"$gte": iso(d_start), "$lt": iso(d_end)}
+        },
+        {"_id": 0}
+    ).sort("created_at", -1).to_list(10000)
+    customer_credit_revenue = round(
+        sum(float(p.get("amount", 0)) for p in customer_credit_payments), 2
     )
+    credit_bills = await db.customer_credit_invoices.find(
+        {"created_at": {"$gte": iso(d_start), "$lt": iso(d_end)}},
+        {"_id": 0}
+    ).sort("created_at", -1).to_list(10000)
+    for bill in credit_bills:
+        bill["customer_name"] = bill.get("customer_name_at_time") or "Customer"
+        bill["amount"] = _paise_to_money(bill.get("amount_paise", 0))
+        bill["remaining"] = _paise_to_money(bill.get("remaining_paise", 0))
+        bill["bill_label"] = f"Added to Credit — {bill['customer_name']}"
+
+    # Tag session rows with their settlement type so the Revenue > Bills table
+    # can distinguish normal paid bills from bills transferred to customer credit.
+    credit_by_session = {
+        bill.get("session_id"): bill
+        for bill in credit_bills
+        if bill.get("session_id")
+    }
+    for session in sessions:
+        credit_bill = credit_by_session.get(session.get("id"))
+        session["billing_type"] = "credit" if credit_bill else "paid"
+        session["credit_customer_name"] = (
+            credit_bill.get("customer_name") if credit_bill else None
+        )
+        session["credit_reference"] = (
+            credit_bill.get("credit_reference") if credit_bill else None
+        )
+
+    # Session payments are the actual cash/UPI/card collections. A session settled
+    # to customer credit has no session payment here, so its invoice is not revenue yet.
+    session_payments = await db.payments.find(
+        {
+            "session_id": {"$in": [x.get("id") for x in sessions if x.get("id")]},
+            "source_type": {"$ne": "customer_credit_payment"},
+            "created_at": {"$gte": iso(d_start), "$lt": iso(d_end)}
+        },
+        {"_id": 0}
+    ).to_list(10000)
+    table_revenue = round(sum(float(p.get("amount", 0)) for p in session_payments), 2)
+
+    total_sessions = len(sessions)
 
     # Snacks attached to table sessions
     session_snack_revenue = round(
@@ -4758,9 +5481,10 @@ async def reports(
 
     # Total revenue
     total_revenue = round(
-        sum(float(s.get("grand_total", 0)) for s in sessions)
+        table_revenue
         + food_only_revenue
-        + membership_revenue,
+        + membership_revenue
+        + customer_credit_revenue,
         2
     )
 
@@ -4931,6 +5655,8 @@ async def reports(
         "food_only_orders": len(food_orders),
         "membership_revenue": membership_revenue,
         "membership_payments": membership_payments,
+        "customer_credit_revenue": customer_credit_revenue,
+        "customer_credit_payments": customer_credit_payments,
         "avg_duration_min": avg_duration,
         "best_tables": best_tables,
         "best_snacks": best_snacks,
@@ -5604,10 +6330,15 @@ async def profit_and_loss(period: str = "monthly", start: Optional[str] = None, 
         {"_id": 0}
     ).to_list(10000)
 
-    table_revenue = round(
-        sum(float(s.get("grand_total", 0)) for s in sessions),
-        2
-    )
+    session_payments = await db.payments.find(
+        {
+            "session_id": {"$in": [x.get("id") for x in sessions if x.get("id")]},
+            "source_type": {"$ne": "customer_credit_payment"},
+            "created_at": {"$gte": iso(d_start), "$lt": iso(d_end)}
+        },
+        {"_id": 0, "amount": 1}
+    ).to_list(10000)
+    table_revenue = round(sum(float(p.get("amount", 0)) for p in session_payments), 2)
 
     food_only_revenue = round(
         sum(
@@ -5637,8 +6368,17 @@ async def profit_and_loss(period: str = "monthly", start: Optional[str] = None, 
         2
     )
 
+    customer_credit_payments = await db.payments.find(
+        {
+            "source_type": "customer_credit_payment",
+            "created_at": {"$gte": iso(d_start), "$lt": iso(d_end)}
+        },
+        {"_id": 0, "amount": 1}
+    ).to_list(10000)
+    customer_credit_revenue = round(sum(float(p.get("amount", 0)) for p in customer_credit_payments), 2)
+
     gross_revenue = round(
-        table_revenue + food_only_revenue + membership_revenue,
+        table_revenue + food_only_revenue + membership_revenue + customer_credit_revenue,
         2
     )
     # Expenses in range
@@ -5722,9 +6462,25 @@ async def profit_and_loss(period: str = "monthly", start: Optional[str] = None, 
             {"_id": 0, "amount": 1}
         ).to_list(5000)
 
+        month_session_payments = await db.payments.find(
+            {
+                "session_id": {"$in": [x.get("id") for x in rev if x.get("id")]},
+                "source_type": {"$ne": "customer_credit_payment"},
+                "created_at": {"$gte": iso(month_start_utc), "$lt": iso(month_end_utc)}
+            },
+            {"_id": 0, "amount": 1}
+        ).to_list(10000)
+        month_credit_payments = await db.payments.find(
+            {
+                "source_type": "customer_credit_payment",
+                "created_at": {"$gte": iso(month_start_utc), "$lt": iso(month_end_utc)}
+            },
+            {"_id": 0, "amount": 1}
+        ).to_list(10000)
         revenue = (
-            sum(float(x.get("grand_total", 0)) for x in rev)
+            sum(float(x.get("amount", 0)) for x in month_session_payments)
             + sum(float(x.get("amount", 0)) for x in membership_month_payments)
+            + sum(float(x.get("amount", 0)) for x in month_credit_payments)
         )
         expenses = sum(float(x.get("amount", 0)) for x in exp_rows)
 
@@ -5742,6 +6498,7 @@ async def profit_and_loss(period: str = "monthly", start: Optional[str] = None, 
         "food_only_orders": len(food_orders),
         "snack_revenue": snack_revenue,
         "membership_revenue": membership_revenue,
+        "customer_credit_revenue": customer_credit_revenue,
         "other_income": 0.0,
         "gross_revenue": gross_revenue,
         "total_expenses": total_expenses,
@@ -5752,6 +6509,7 @@ async def profit_and_loss(period: str = "monthly", start: Optional[str] = None, 
             {"name": "Table", "value": table_revenue},
             {"name": "Snacks", "value": snack_revenue},
             {"name": "Memberships", "value": membership_revenue},
+            {"name": "Customer Credit Payments", "value": customer_credit_revenue},
         ],
         "monthly_trend": trend,
     }
@@ -5858,6 +6616,7 @@ async def report_payments(
 
     payments = await db.payments.find(
         {
+            "source_type": {"$ne": "customer_credit_payment"},
             "created_at": {
                 "$gte": iso(d_start),
                 "$lt": iso(d_end)
@@ -5865,6 +6624,19 @@ async def report_payments(
         },
         {"_id": 0}
     ).sort("created_at", -1).to_list(10000)
+
+    # Include actual customer-credit repayments. Credit invoices themselves are not payments.
+    credit_payments = await db.payments.find(
+        {
+            "source_type": "customer_credit_payment",
+            "created_at": {"$gte": iso(d_start), "$lt": iso(d_end)}
+        },
+        {"_id": 0}
+    ).sort("created_at", -1).to_list(10000)
+    for payment in credit_payments:
+        payment["table_number"] = "Customer Credit"
+        payment["customer_name"] = payment.get("customer_name") or "Customer"
+        payment["payment_type"] = "Customer credit repayment"
 
     # Include Food Only payments
     food_orders = await db.food_orders.find(
@@ -5906,6 +6678,8 @@ async def report_payments(
                 ),
             }
         )
+
+    payments.extend(credit_payments)
 
     # Calculate payment totals
     by_method = {
@@ -6164,6 +6938,32 @@ async def on_startup():
     await db.password_reset_tokens.create_index("token_hash", unique=True, name="idx_password_reset_token_hash")
     await db.password_reset_tokens.create_index("expires_at", expireAfterSeconds=0, name="ttl_password_reset_expiry")
     await ensure_performance_indexes()
+    await db.customers.create_index("id", unique=True, name="idx_customers_id")
+    await db.customers.create_index("customer_code", unique=True, name="idx_customers_code")
+    # Migrate older display IDs (e.g. CUS-YYYYMMDD-XXXXXXXX) to C + 5 digits.
+    # The internal UUID remains unchanged, so all ledger/session references stay valid.
+    legacy_customers = db.customers.find(
+        {"customer_code": {"$not": {"$regex": r"^C[0-9]{5}$"}}},
+        {"_id": 0, "id": 1, "customer_code": 1},
+    )
+    async for legacy_customer in legacy_customers:
+        for _ in range(30):
+            new_code = f"C{secrets.randbelow(90000) + 10000}"
+            if not await db.customers.find_one({"customer_code": new_code}, {"_id": 1}):
+                changed = await db.customers.update_one(
+                    {"id": legacy_customer["id"], "customer_code": legacy_customer.get("customer_code")},
+                    {"$set": {"customer_code": new_code}},
+                )
+                if changed.modified_count:
+                    break
+    await db.customers.create_index([("name", 1), ("mobile", 1)], name="idx_customers_name_mobile")
+    await db.customer_credit_invoices.create_index("id", unique=True, name="idx_credit_invoice_id")
+    await db.customer_credit_invoices.create_index("session_id", unique=True, sparse=True, name="idx_credit_invoice_session")
+    await db.customer_credit_invoices.create_index([("customer_id", 1), ("created_at", 1)], name="idx_credit_invoice_customer_date")
+    await db.customer_ledger.create_index("id", unique=True, name="idx_customer_ledger_id")
+    await db.customer_ledger.create_index("transaction_id", unique=True, name="idx_customer_ledger_transaction_id")
+    await db.customer_ledger.create_index("idempotency_key", unique=True, sparse=True, name="idx_customer_ledger_idempotency")
+    await db.customer_ledger.create_index([("customer_id", 1), ("created_at", -1)], name="idx_customer_ledger_customer_date")
     await db.timer_alerts.create_index("timer_block_id", unique=True)
     await db.timer_alerts.create_index("created_at")
     await db.sessions.create_index(

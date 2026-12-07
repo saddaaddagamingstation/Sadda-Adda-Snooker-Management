@@ -13,6 +13,9 @@ import {
   Trophy,
   Play,
   Gamepad2,
+  Wallet,
+  PlusCircle,
+  RotateCcw,
 } from "lucide-react";
 import {
   ResponsiveContainer,
@@ -35,48 +38,85 @@ import PageState from "@/components/states/PageState";
 
 const COLORS = ["#15803d", "#f59e0b", "#3b82f6", "#a855f7", "#ef4444"];
 
-function StatCard({ icon: Icon, label, value, hint, accent = "green" }) {
+function StatCard({ icon: Icon, label, value, hint, accent = "green", className = "" }) {
   const accentMap = {
-    green: "from-green-700/20 to-transparent text-green-400 border-green-700/30",
-    amber: "from-amber-700/20 to-transparent text-amber-400 border-amber-700/30",
-    blue: "from-blue-700/20 to-transparent text-blue-400 border-blue-700/30",
-    red: "from-red-700/20 to-transparent text-red-400 border-red-700/30",
+    green: {
+      icon: "text-green-400",
+      tile: "bg-green-500/10 border-green-500/20",
+      glow: "bg-green-500/10",
+    },
+    amber: {
+      icon: "text-amber-400",
+      tile: "bg-amber-500/10 border-amber-500/20",
+      glow: "bg-amber-500/10",
+    },
+    blue: {
+      icon: "text-blue-400",
+      tile: "bg-blue-500/10 border-blue-500/20",
+      glow: "bg-blue-500/10",
+    },
+    red: {
+      icon: "text-red-400",
+      tile: "bg-red-500/10 border-red-500/20",
+      glow: "bg-red-500/10",
+    },
   };
 
-  const iconColor = accentMap[accent]
-    .split(" ")
-    .find((c) => c.startsWith("text-"));
+  const tone = accentMap[accent] || accentMap.green;
+  const isAvailability = label === "Available Tables" || label === "Available PS5";
 
   return (
     <div
       data-testid={`stat-${label.toLowerCase().replace(/\s+/g, "-")}`}
-      className="relative min-w-0 overflow-hidden bg-[#141414] border border-[#262626] rounded-2xl p-4 sm:px-6 sm:py-6 hover:border-[#333] transition-colors fade-up flex flex-col h-full min-h-[140px] sm:min-h-[168px] justify-between"
+      className={`relative min-w-0 overflow-hidden rounded-xl border border-[#292929] bg-[#151515] p-3 sm:p-3.5 transition-all duration-200 hover:border-[#3a3a3a] hover:bg-[#181818] fade-up flex flex-col justify-between h-full min-h-[104px] ${className}`}
     >
-      <div
-        className={`absolute -top-12 -right-12 w-40 h-40 rounded-full bg-gradient-to-br ${accentMap[accent]} opacity-30 blur-2xl pointer-events-none`}
-      />
+      <div className={`absolute -top-10 -right-10 h-28 w-28 rounded-full blur-2xl pointer-events-none ${tone.glow}`} />
 
-      <div className="flex items-center gap-2 sm:gap-3 relative min-w-0">
-        <div className="w-9 h-9 sm:w-11 sm:h-11 rounded-xl bg-[#1c1c1c] border border-[#262626] flex items-center justify-center shrink-0">
-          <Icon className={`w-4 h-4 sm:w-5 sm:h-5 ${iconColor}`} />
-        </div>
-
-        <span className="text-[10px] sm:text-[11px] uppercase tracking-[0.12em] sm:tracking-[0.2em] text-gray-400 font-bold leading-tight break-words">
-          {label}
-        </span>
-      </div>
-
-      <div className="relative min-w-0 mt-5">
-        <div className="text-2xl sm:text-[38px] xl:text-[40px] font-bold tracking-tight font-mono leading-tight tabular-nums break-words">
-          {value}
-        </div>
-
-        {hint && (
-          <div className="mt-2 text-xs sm:text-sm text-gray-500 leading-tight truncate">
-            {hint}
+      {isAvailability ? (
+        <>
+          <div className="relative flex min-w-0 items-center gap-2.5">
+            <div className={`w-9 h-9 rounded-lg border flex items-center justify-center shrink-0 ${tone.tile}`}>
+              <Icon className={`w-[17px] h-[17px] ${tone.icon}`} />
+            </div>
+            <span className="text-[11px] sm:text-xs font-semibold text-gray-200 leading-tight truncate">
+              {label}
+            </span>
           </div>
-        )}
-      </div>
+
+          <div className="relative flex items-baseline gap-1.5 pl-0.5 mt-2">
+            <span className="text-[27px] sm:text-[30px] font-semibold tracking-tight font-mono leading-none text-white tabular-nums">
+              {value}
+            </span>
+            {hint && (
+              <span className="text-[10px] sm:text-[11px] text-gray-500 leading-tight">
+                {hint}
+              </span>
+            )}
+          </div>
+        </>
+      ) : (
+        <>
+          <div className="relative flex min-w-0 items-center gap-2.5">
+            <div className={`w-9 h-9 rounded-lg border flex items-center justify-center shrink-0 ${tone.tile}`}>
+              <Icon className={`w-[17px] h-[17px] ${tone.icon}`} />
+            </div>
+            <div className="min-w-0">
+              <div className="text-[10px] sm:text-[11px] uppercase tracking-[0.12em] text-gray-300 font-bold leading-tight truncate">
+                {label}
+              </div>
+              {hint && (
+                <div className="mt-0.5 text-[10px] text-gray-500 leading-tight truncate">
+                  {hint}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="relative min-w-0 mt-3 text-[23px] sm:text-[26px] xl:text-[27px] font-bold tracking-tight font-mono leading-tight text-white tabular-nums break-words">
+            {value}
+          </div>
+        </>
+      )}
     </div>
   );
 }
@@ -85,7 +125,7 @@ function RevenueHeroCard({ total }) {
   return (
     <div
       data-testid="stat-todays-revenue"
-      className="relative min-w-0 overflow-hidden bg-gradient-to-br from-[#0f1f14] via-[#141414] to-[#141414] border border-green-700/30 rounded-2xl p-5 sm:p-7 lg:p-8 hover:border-green-700/50 transition-colors fade-up flex flex-col justify-between h-full min-h-[230px] sm:min-h-[300px] lg:min-h-[360px]"
+      className="relative min-w-0 overflow-hidden bg-gradient-to-br from-[#0f1f14] via-[#141414] to-[#141414] border border-green-700/30 rounded-2xl p-5 sm:p-6 lg:p-7 hover:border-green-700/50 transition-colors fade-up flex flex-col justify-between h-full min-h-[230px] xl:min-h-0"
     >
       <div className="absolute -top-24 -right-20 w-96 h-96 rounded-full bg-gradient-to-br from-green-600/25 to-transparent opacity-40 blur-3xl pointer-events-none" />
 
@@ -107,13 +147,13 @@ function RevenueHeroCard({ total }) {
         </div>
       </div>
 
-      <div className="relative mt-8 sm:mt-10">
-        <div className="text-3xl sm:text-[52px] xl:text-[64px] font-bold tracking-tight font-mono leading-tight text-green-400 tabular-nums break-words">
+      <div className="relative mt-6 sm:mt-8">
+        <div className="text-3xl sm:text-[44px] xl:text-[52px] font-bold tracking-tight font-mono leading-tight text-green-400 tabular-nums break-words">
           {inr(total)}
         </div>
 
         <div className="mt-3 text-[10px] sm:text-xs text-gray-500 uppercase tracking-[0.14em] sm:tracking-[0.18em] font-bold">
-          Combined game + snack collection
+          Total sales value, including customer credit
         </div>
       </div>
     </div>
@@ -241,9 +281,9 @@ export default function Dashboard() {
       </div>
 
       {/* KPI Cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-[2fr_1fr_1fr] gap-3 sm:gap-5 lg:gap-6">
+      <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 xl:auto-rows-[120px] gap-3 xl:gap-3">
         {showRevenue && (
-          <div className="col-span-2 lg:col-span-1 lg:row-span-2 min-w-0">
+          <div className="col-span-2 sm:col-span-3 xl:col-span-2 xl:row-span-3 min-w-0">
             <RevenueHeroCard total={stats?.today_revenue || 0} />
           </div>
         )}
@@ -254,6 +294,7 @@ export default function Dashboard() {
           value={stats?.available_tables ?? "—"}
           accent="green"
           hint={`of ${stats?.total_tables ?? 0} tables`}
+          className="xl:col-start-3 xl:row-start-1"
         />
 
         <StatCard
@@ -262,6 +303,7 @@ export default function Dashboard() {
           value={stats?.available_ps5 ?? "—"}
           accent="blue"
           hint={`of ${stats?.total_ps5 ?? 0} PS5 stations`}
+          className="xl:col-start-4 xl:row-start-1"
         />
 
         {showRevenue && (
@@ -274,6 +316,7 @@ export default function Dashboard() {
             )}
             accent="green"
             hint="Today's Game Revenue"
+            className="xl:col-start-5 xl:row-start-1"
           />
         )}
 
@@ -284,6 +327,40 @@ export default function Dashboard() {
             value={inr(stats?.snacks_revenue)}
             accent="amber"
             hint="Today's Snack Revenue"
+            className="xl:col-start-3 xl:row-start-2"
+          />
+        )}
+
+        {showRevenue && (
+          <StatCard
+            icon={Wallet}
+            label="Cash Collected"
+            value={inr(stats?.cash_collected || 0)}
+            accent="green"
+            hint="Actual money received today"
+            className="xl:col-start-4 xl:row-start-2"
+          />
+        )}
+
+        {showRevenue && (
+          <StatCard
+            icon={PlusCircle}
+            label="Credit Added"
+            value={inr(stats?.credit_added || 0)}
+            accent="amber"
+            hint="Original value of credit bills created today"
+            className="xl:col-start-5 xl:row-start-2"
+          />
+        )}
+
+        {showRevenue && (
+          <StatCard
+            icon={RotateCcw}
+            label="Credit Recovered"
+            value={inr(stats?.credit_recovered || 0)}
+            accent="blue"
+            hint="Old customer credit collected today"
+            className="xl:col-start-3 xl:row-start-3"
           />
         )}
       </div>

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "@/lib/auth";
-import api, { inr, formatApiErrorDetail } from "@/lib/api";
+import api, { inr, inrRounded, formatApiErrorDetail } from "@/lib/api";
 import {
   Clock,
   Plus,
@@ -9,10 +9,154 @@ import {
   Trash2,
   X,
   Receipt,
+  Trophy,
+  Flag,
   RotateCw,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useNavigate } from "react-router-dom";
+
+function elapsed(startIso) {
+  const ms = Date.now() - new Date(startIso).getTime();
+  const s = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  return {
+    display: `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`,
+    hours: ms / 3600000,
+  };
+}
+
+function EndFrameModal({ current, onClose, onEnd }) {
+  const [playerA, setPlayerA] = useState("");
+  const [playerB, setPlayerB] = useState("");
+  const [winner, setWinner] = useState("");
+  const [paidBy, setPaidBy] = useState("");
+  const [notes, setNotes] = useState("");
+  const players = [playerA, playerB].filter(Boolean);
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+      onClick={onClose}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-sm bg-[#141414] border border-[#262626] rounded-2xl p-5"
+      >
+        <h3 className="text-lg font-bold mb-4 flex items-center gap-2">
+          <Trophy className="w-4 h-4 text-amber-400" /> End Frame{" "}
+        </h3>
+        <div className="space-y-3">
+          <div>
+            <div>
+              <div className="text-xs uppercase tracking-wider text-gray-400 font-semibold mb-1.5">
+                Player A
+              </div>
+
+              <input
+                value={playerA}
+                onChange={(e) => setPlayerA(e.target.value)}
+                placeholder="Player A"
+                className="w-full h-11 px-3 rounded-lg bg-[#0f0f0f] border border-[#262626] text-white focus:outline-none focus:border-amber-500"
+              />
+            </div>
+
+            <div>
+              <div className="text-xs uppercase tracking-wider text-gray-400 font-semibold mb-1.5">
+                Player B
+              </div>
+
+              <input
+                value={playerB}
+                onChange={(e) => setPlayerB(e.target.value)}
+                placeholder="Player B"
+                className="w-full h-11 px-3 rounded-lg bg-[#0f0f0f] border border-[#262626] text-white focus:outline-none focus:border-amber-500"
+              />
+            </div>
+            <div className="text-xs uppercase tracking-wider text-gray-400 font-semibold mb-1.5">
+              Winner
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              {players.map((p) => (
+                <button
+                  key={p}
+                  type="button"
+                  onClick={() => setWinner(p)}
+                  data-testid={`winner-${p}`}
+                  className={`h-11 rounded-lg font-semibold text-sm border ${winner === p ? "bg-green-700 border-green-700 text-white" : "bg-[#0f0f0f] border-[#262626] text-gray-300 hover:border-green-700/40"}`}
+                >
+                  {p || "—"}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div>
+            <div className="text-xs uppercase tracking-wider text-gray-400 font-semibold mb-1.5">
+              Who Pays?
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              {players.map((p) => (
+                <button
+                  key={p}
+                  type="button"
+                  onClick={() => setPaidBy(p)}
+                  data-testid={`paid-${p}`}
+                  className={`h-11 rounded-lg font-semibold text-sm border ${paidBy === p ? "bg-amber-600 border-amber-600 text-white" : "bg-[#0f0f0f] border-[#262626] text-gray-300 hover:border-amber-500/40"}`}
+                >
+                  {p || "—"}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div>
+            <div className="text-xs uppercase tracking-wider text-gray-400 font-semibold mb-1.5">
+              Notes
+            </div>
+            <input
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              className="w-full h-11 px-3 rounded-lg bg-[#0f0f0f] border border-[#262626] text-white focus:outline-none focus:border-amber-500"
+            />
+          </div>
+          <div className="flex gap-3 pt-2">
+            <button
+              type="button"
+              onClick={() => {
+                setWinner("");
+                setPaidBy("");
+                setPlayerA("");
+                setPlayerB("");
+                setNotes("");
+                onClose();
+              }}
+              className="w-28 h-11 rounded-xl border border-[#303030] bg-[#1a1a1a] hover:bg-[#222] text-gray-300 font-semibold"
+            >
+              Cancel
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                onEnd(
+                  playerA.trim(),
+                  playerB.trim(),
+                  winner || "",
+                  paidBy || "",
+                  notes.trim(),
+                );
+              }}
+              className="flex-1 h-11 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-semibold flex items-center justify-center gap-2"
+            >
+              <RotateCw className="w-4 h-4" />
+              End Frame
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 function countdownColor(session) {
   if (!session) return null;
@@ -22,10 +166,7 @@ function countdownColor(session) {
     total = Number(session.membership_state.daily_minutes || 0) * 60;
     const liveElapsed = !session.is_paused && session.membership_state.as_of
       ? Math.max(0, (Date.now() - new Date(session.membership_state.as_of).getTime()) / 1000) : 0;
-    // The exhausted flag is authoritative; never display stale daily allowance.
-    remaining = session.membership_exhausted
-      ? 0
-      : Math.max(0, Number(session.membership_state.remaining_seconds_today || 0) - liveElapsed);
+    remaining = Math.max(0, Number(session.membership_state.remaining_seconds_today || 0) - liveElapsed);
   } else if (session.timer_mode === "countdown") {
     const segs = session.game_billing_segments || [];
     const last = [...segs].reverse().find((x) => x.kind === "fixed");
@@ -44,36 +185,8 @@ function countdownColor(session) {
 }
 
 
-function SessionCardSkeleton() {
-  return (
-    <div className="overflow-hidden rounded-2xl border border-[#262626] bg-[#141414] animate-pulse">
-      <div className="flex items-center justify-between gap-4 border-b border-[#262626] p-6">
-        <div className="space-y-3 flex-1">
-          <div className="h-3 w-16 rounded bg-[#292929]" />
-          <div className="h-7 w-48 max-w-full rounded bg-[#292929]" />
-          <div className="h-3 w-36 max-w-full rounded bg-[#242424]" />
-        </div>
-        <div className="h-9 w-24 rounded bg-[#292929]" />
-      </div>
-      <div className="grid grid-cols-3 gap-3 p-6">
-        {[0, 1, 2].map((item) => (
-          <div key={item} className="h-16 rounded-xl bg-[#202020]" />
-        ))}
-      </div>
-      <div className="space-y-3 px-6 pb-6">
-        <div className="h-3 w-20 rounded bg-[#292929]" />
-        <div className="h-10 rounded-lg bg-[#202020]" />
-        <div className="h-10 rounded-lg bg-[#202020]" />
-      </div>
-    </div>
-  );
-}
-
-export default function Sessions({ gameType = null } = {}) {
+export default function Sessions() {
   const [sessions, setSessions] = useState([]);
-  const [isInitialLoading, setIsInitialLoading] = useState(true);
-  const [loadError, setLoadError] = useState(null);
-  const hasLoadedSuccessfullyRef = useRef(false);
   const { can } = useAuth();
   const [snacks, setSnacks] = useState([]);
   const [, setTick] = useState(0);
@@ -81,76 +194,32 @@ export default function Sessions({ gameType = null } = {}) {
   const [endModal, setEndModal] = useState(null); // session
   const [billingSessionId, setBillingSessionId] = useState(null); //currently in billing mode
   const [billingResumeSessionId, setBillingResumeSessionId] = useState(null);
+  const [pendingFrame, setPendingFrame] = useState(null);
+  const [billingMode, setBillingMode] = useState(false);
+  const [frameModalSession, setFrameModalSession] = useState(null);
+  const [frameEndPausedSessionId, setFrameEndPausedSessionId] = useState(null);
   const [clearSessionTarget, setClearSessionTarget] = useState(null);
   const [exhaustionTarget, setExhaustionTarget] = useState(null);
+  const [timerPromptTarget, setTimerPromptTarget] = useState(null);
   const dismissedExhaustionIdRef = useRef(null);
-  // Track notifications per session so simultaneous expiries are handled independently.
-  const notifiedTimerPromptIdsRef = useRef(new Set());
+  const dismissedTimerPromptIdRef = useRef(null);
   const navigate = useNavigate();
 
   const load = async () => {
-    try {
-      const [s, sn] = await Promise.all([
-        api.get("/sessions/active"),
-        api.get("/snacks"),
-      ]);
-
-      setSessions(s.data || []);
-      setSnacks(sn.data || []);
-      hasLoadedSuccessfullyRef.current = true;
-      setLoadError(null);
-
-      const scopedSessions = gameType
-      ? (s.data || []).filter((x) => String(x.game_type || "").toLowerCase() === String(gameType).toLowerCase())
-      : (s.data || []);
-    const pendingTimerPrompts = can("manage_sessions")
-      ? scopedSessions.filter((x) => x.game_timer_enabled && x.timer_mode === "awaiting_decision")
-      : [];
-    const pendingTimerPromptIds = new Set(pendingTimerPrompts.map((x) => x.id));
-
-    // Notify independently for every session that has reached zero.
-    pendingTimerPrompts.forEach((timerPrompt) => {
-      if (notifiedTimerPromptIdsRef.current.has(timerPrompt.id)) return;
-
-      notifiedTimerPromptIdsRef.current.add(timerPrompt.id);
-      toast.info(`Game time finished · Table ${timerPrompt.table_number}`, {
-        description: `${timerPrompt.table?.table_name || "Table"} · ${(timerPrompt.game_type || "snooker").replaceAll("_", " ")}`,
-        duration: 10000,
-        action: {
-          label: "Open Sessions",
-          onClick: () => navigate("/sessions"),
-        },
-      });
-    });
-
-    // Reset only after that specific session leaves the expired state.
-    notifiedTimerPromptIdsRef.current.forEach((id) => {
-      if (!pendingTimerPromptIds.has(id)) notifiedTimerPromptIdsRef.current.delete(id);
-    });
-    const exhausted = can("manage_sessions")
-      ? scopedSessions.find((x) => x.membership_exhausted && x.id !== dismissedExhaustionIdRef.current)
-      : null;
-      if (exhausted) setExhaustionTarget(exhausted);
-      else setExhaustionTarget(null);
-      return true;
-    } catch (error) {
-      // Only show a page-level error when the first load has never succeeded.
-      // A failed background refresh must not replace existing session data.
-      if (!hasLoadedSuccessfullyRef.current) {
-        setLoadError(formatApiErrorDetail(error.response?.data?.detail) || error.message || "Unable to load sessions.");
-      }
-      return false;
-    } finally {
-      setIsInitialLoading(false);
-    }
+    const [s, sn] = await Promise.all([
+      api.get("/sessions/active"),
+      api.get("/snacks"),
+    ]);
+    setSessions(s.data);
+    setSnacks(sn.data);
+    const pendingTimerPrompts = (s.data || []).filter((x) => x.game_timer_enabled && x.timer_mode === "awaiting_decision");
+    if (pendingTimerPrompts.length === 0) dismissedTimerPromptIdRef.current = null;
+    const timerPrompt = pendingTimerPrompts.find((x) => x.id !== dismissedTimerPromptIdRef.current);
+    setTimerPromptTarget(timerPrompt || null);
+    const exhausted = (s.data || []).find((x) => x.membership_exhausted && x.id !== dismissedExhaustionIdRef.current);
+    if (exhausted) setExhaustionTarget(exhausted);
+    else setExhaustionTarget(null);
   };
-  const visibleSessions = useMemo(
-    () => gameType
-      ? sessions.filter((session) => String(session.game_type || "").toLowerCase() === String(gameType).toLowerCase())
-      : sessions,
-    [sessions, gameType],
-  );
-
   useEffect(() => {
     load();
     const t1 = setInterval(load, 5000);
@@ -190,6 +259,19 @@ export default function Sessions({ gameType = null } = {}) {
 
   const handlePauseResume = async (session) => {
     try {
+      // Frame tracking applies only to traditional elapsed-time sessions.
+      // Membership, Pool, PS5, and timed sessions can pause/resume directly.
+      const doesNotRequireFrames =
+        session.billing_type === "membership" ||
+        session.game_type === "pool" ||
+        session.game_type === "ps5" ||
+        session.game_timer_enabled;
+
+      if (!session.current_frame && !doesNotRequireFrames) {
+        toast.error("Please start a frame first.");
+        return;
+      }
+
       if (session.is_paused) {
         await api.post(`/sessions/${session.id}/resume`);
         toast.success("Session resumed");
@@ -209,6 +291,8 @@ export default function Sessions({ gameType = null } = {}) {
     try {
       await api.post(`/sessions/${session.id}/timer/continue`);
       toast.success("Count-up timer started · ₹5 per minute");
+      dismissedTimerPromptIdRef.current = session.id;
+      setTimerPromptTarget(null);
       await load();
     } catch (e) {
       toast.error(formatApiErrorDetail(e.response?.data?.detail));
@@ -219,6 +303,8 @@ export default function Sessions({ gameType = null } = {}) {
     try {
       await api.post(`/sessions/${session.id}/timer/extend`, { duration_minutes: durationMinutes });
       toast.success(`${durationMinutes}-minute timer started`);
+      dismissedTimerPromptIdRef.current = session.id;
+      setTimerPromptTarget(null);
       await load();
     } catch (e) {
       toast.error(formatApiErrorDetail(e.response?.data?.detail));
@@ -226,6 +312,8 @@ export default function Sessions({ gameType = null } = {}) {
   };
 
   const endExpiredTimer = async (session) => {
+    dismissedTimerPromptIdRef.current = session.id;
+    setTimerPromptTarget(null);
     await openEndModal(session);
   };
 
@@ -245,8 +333,10 @@ export default function Sessions({ gameType = null } = {}) {
 
   const openEndModal = async (session) => {
     try {
-      // Pause only if billing opened a running session. If it was
-      // already paused manually, preserve that state when billing is cancelled.
+      // Remember whether BILLING caused the pause.
+      // If the session was already paused because the frame ended
+      // or because the user manually paused it, we must NOT resume
+      // it when billing is cancelled.
       const billingCausedPause = !session.is_paused;
 
       if (billingCausedPause) {
@@ -263,12 +353,23 @@ export default function Sessions({ gameType = null } = {}) {
         throw new Error("Session not found");
       }
 
+      // Remember whether this billing modal is responsible
+      // for pausing the session.
       setBillingResumeSessionId(billingCausedPause ? session.id : null);
 
-      // Preview the whole session at session level.
+      // Preserve the current frame's existing information.
+      // We are NOT ending the frame here.
+      const currentFrame = refreshed.current_frame || {};
+
       const { data } = await api.post(
         `/sessions/${session.id}/finalize-preview`,
-        {},
+        {
+          player_a: currentFrame.player_a || "",
+          player_b: currentFrame.player_b || "",
+          winner: currentFrame.winner || "",
+          paid_by: currentFrame.paid_by || "",
+          notes: currentFrame.notes || "",
+        },
       );
 
       setBillingSessionId(session.id);
@@ -292,10 +393,36 @@ export default function Sessions({ gameType = null } = {}) {
     paymentsList,
     paymentNotes,
     snapshot,
+    creditDetails,
   ) => {
     try {
+      let data;
+      if (creditDetails) {
+        const response = await api.post(`/sessions/${sessionId}/end-to-credit`, {
+          customer_id: creditDetails.customer.id,
+          discount: Number(discount || 0),
+          tax_percent: Number(taxPercent || 0),
+          payment_received: Number(creditDetails.paymentReceived || 0),
+          payment_method: creditDetails.paymentMethod || "cash",
+          payment_notes: paymentNotes || "",
+          freeze_snapshot: snapshot || null,
+          idempotency_key: creditDetails.idempotencyKey,
+        });
+        data = response.data;
+        toast.success(`Credit updated for ${creditDetails.customer.name}`);
+        if (Number(creditDetails.paymentReceived || 0) > 0) {
+          toast.success(`Payment received: ${inr(creditDetails.paymentReceived)}`);
+        }
+        setBillingSessionId(null);
+        setEndModal(null);
+        setBillingResumeSessionId(null);
+        await load();
+        navigate(`/bill/${sessionId}`, { state: { autoDownload: true } });
+        return;
+      }
+
       const payments = paymentsList || [{ method: "cash", amount: 0 }];
-      const { data } = await api.post(`/sessions/${sessionId}/end`, {
+      const response = await api.post(`/sessions/${sessionId}/end`, {
         discount: Number(discount || 0),
         tax_percent: Number(taxPercent || 0),
         payments,
@@ -303,16 +430,55 @@ export default function Sessions({ gameType = null } = {}) {
         payment_notes: paymentNotes || "",
         freeze_snapshot: snapshot || null,
       });
+      data = response.data;
       toast.success(`Session ended. Bill ${data.invoice_no}`);
       setBillingSessionId(null);
       setEndModal(null);
       await load();
-      navigate(`/bill/${data.id}`);
+      navigate(`/bill/${data.id}`, { state: { autoDownload: true } });
     } catch (e) {
       toast.error(formatApiErrorDetail(e.response?.data?.detail));
     }
   };
 
+  const startFrame = async (sessionId) => {
+    try {
+      await api.post(`/sessions/${sessionId}/frames/start`, {
+        player_a: "",
+        player_b: "",
+      });
+
+      toast.success("Frame started");
+      await load();
+    } catch (e) {
+      toast.error(formatApiErrorDetail(e.response?.data?.detail));
+    }
+  };
+  const endFrame = async (
+    sessionId,
+    playerA,
+    playerB,
+    winner,
+    paidBy,
+    notes,
+  ) => {
+    try {
+      await api.post(`/sessions/${sessionId}/frames/end`, {
+        player_a: playerA,
+        player_b: playerB,
+        winner,
+        paid_by: paidBy,
+        notes: notes || "",
+      });
+
+      toast.success("Frame recorded");
+
+      await load();
+    } catch (e) {
+      toast.error(formatApiErrorDetail(e.response?.data?.detail));
+      throw e;
+    }
+  };
 
   return (
     <div className="space-y-6" data-testid="sessions-page">
@@ -321,39 +487,15 @@ export default function Sessions({ gameType = null } = {}) {
           Live Floor
         </div>
         <h1 className="text-3xl sm:text-4xl font-bold tracking-tight">
-          {gameType === "ps5" ? "PS5 Live Sessions" : "Active Sessions"}
+          Active Sessions
         </h1>
         <p className="text-gray-400 mt-2 text-sm">
-          {visibleSessions.length} session{visibleSessions.length !== 1 && "s"} running right
+          {sessions.length} session{sessions.length !== 1 && "s"} running right
           now.
         </p>
       </div>
 
-      {isInitialLoading ? (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6" data-testid="sessions-loading">
-          {[0, 1].map((item) => <SessionCardSkeleton key={item} />)}
-        </div>
-      ) : loadError && !hasLoadedSuccessfullyRef.current ? (
-        <div className="rounded-2xl border border-red-500/30 bg-[#141414] p-8 text-center" data-testid="sessions-error">
-          <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-full bg-red-500/10 text-red-400">
-            <RotateCw className="h-5 w-5" />
-          </div>
-          <h2 className="mt-4 text-lg font-semibold text-white">Unable to load sessions</h2>
-          <p className="mt-2 text-sm text-gray-400">{loadError}</p>
-          <button
-            onClick={() => {
-              setIsInitialLoading(true);
-              setLoadError(null);
-              load();
-            }}
-            className="mt-5 inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-green-700 px-5 text-sm font-semibold text-white hover:bg-green-800"
-            data-testid="retry-sessions-btn"
-          >
-            <RotateCw className="h-4 w-4" />
-            Retry
-          </button>
-        </div>
-      ) : visibleSessions.length === 0 ? (
+      {sessions.length === 0 && (
         <div className="bg-[#141414] border border-dashed border-[#262626] rounded-2xl p-12 text-center">
           <Clock className="w-10 h-10 mx-auto text-gray-600" />
           <p className="text-gray-400 mt-4">
@@ -367,15 +509,14 @@ export default function Sessions({ gameType = null } = {}) {
             Go to Tables
           </button>
         </div>
-      ) : null}
+      )}
 
-      {!isInitialLoading && !loadError && (
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {visibleSessions.map((s) => {
+        {sessions.map((s) => {
           const e = computeBill(
-            s.start_time,
             s.rate_used,
-            s.paused_seconds,
+            s.frames || [],
+            s.current_frame,
             s.is_paused,
             s.pause_started_at,
           );
@@ -392,11 +533,9 @@ export default function Sessions({ gameType = null } = {}) {
             0,
           );
           const bill = tableAmount + snacksAmount;
-          const membershipRemaining = s.membership_exhausted
-            ? 0
-            : s.membership_state
-              ? Math.max(0, Math.floor(Number(s.membership_state.remaining_seconds_today || 0) - (!s.is_paused && s.membership_state.as_of ? (Date.now() - new Date(s.membership_state.as_of).getTime()) / 1000 : 0)))
-              : 0;
+          const membershipRemaining = s.membership_state
+            ? Math.max(0, Math.floor(Number(s.membership_state.remaining_seconds_today || 0) - (!s.is_paused && s.membership_state.as_of ? (Date.now() - new Date(s.membership_state.as_of).getTime()) / 1000 : 0)))
+            : 0;
           return (
             <div
               key={s.id}
@@ -433,14 +572,6 @@ export default function Sessions({ gameType = null } = {}) {
                   {s.game_type === "pool" ? `Pool fixed packages · 30 min ₹${s.pricing_snapshot?.pool?.package_30 ?? 130} / 60 min ₹${s.pricing_snapshot?.pool?.package_60 ?? 250}` : `₹${s.pricing_snapshot?.[s.game_type]?.extra_minute ?? 5}/min after each initial 30-minute block · R.D. ${s.rd_selected ? `₹${s.rd_amount ?? s.pricing_snapshot?.rd_price ?? 20} included once` : "not selected"}`}
                 </div>
               )}
-              {s.game_type === "ps5" && s.ps5_auto_end_at && (
-                <div className="px-6 pt-3 text-sm text-amber-300">
-                  <span className="font-semibold">Reservation cutoff:</span>{" "}
-                  This walk-in will automatically end at{" "}
-                  {new Date(s.ps5_auto_end_at).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" })}{" "}
-                  (15 minutes before the next confirmed reservation).
-                </div>
-              )}
               {s.billing_type === "membership" && (
                 <div className="px-6 pt-4 text-sm text-gray-300">
                   <span className="text-green-400 font-semibold">Membership play</span>
@@ -455,7 +586,52 @@ export default function Sessions({ gameType = null } = {}) {
                 <Stat label="Snacks" value={inr(snacksAmount)} />
                 <Stat label="Est. Bill" value={inr(bill)} accent="green" />
               </div>
+              {/* Timed packages, Pool, and PS5 sessions do not use frame tracking. */}
+              {!s.game_timer_enabled &&
+                s.game_type !== "pool" &&
+                s.game_type !== "ps5" && (
+                  <div className="px-6 pb-4">
+                    <FramesSection
+                      session={s}
+                      onOpenEndFrame={async (session, isBilling) => {
+                        try {
+                          setBillingMode(isBilling);
 
+                          // Keep the existing frame pause / billing flow for
+                          // traditional elapsed-time Snooker sessions.
+                          if (
+                            !isBilling &&
+                            session.current_frame &&
+                            !session.is_paused
+                          ) {
+                            await api.post(
+                              `/sessions/${session.id}/pause?reason=FRAME_END`,
+                            );
+
+                            setFrameEndPausedSessionId(session.id);
+                          }
+
+                          await load();
+
+                          const refreshed = (
+                            await api.get("/sessions/active")
+                          ).data.find((x) => x.id === session.id);
+
+                          if (!refreshed) {
+                            throw new Error("Session not found");
+                          }
+
+                          setFrameModalSession(refreshed);
+                        } catch (e) {
+                          toast.error(
+                            formatApiErrorDetail(e.response?.data?.detail),
+                          );
+                        }
+                      }}
+                      onStartFrame={(session) => startFrame(session.id)}
+                    />
+                  </div>
+                )}
               <div className="px-6 pb-4">
                 <div className="text-xs uppercase tracking-wider text-gray-500 font-bold mb-2">
                   Snacks ({s.snacks?.length || 0})
@@ -477,64 +653,45 @@ export default function Sessions({ gameType = null } = {}) {
                       </span>
                       <div className="flex items-center gap-3">
                         <span className="font-mono">{inr(it.subtotal)}</span>
-                        {can("manage_sessions") && (
-                          <button
-                            onClick={() => removeSnack(s.id, i)}
-                            className="text-gray-500 hover:text-red-400"
-                            data-testid={`remove-snack-${i}`}
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
+                        <button
+                          onClick={() => removeSnack(s.id, i)}
+                          className="text-gray-500 hover:text-red-400"
+                          data-testid={`remove-snack-${i}`}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
                       </div>
                     </div>
                   ))}
                 </div>
               </div>
-              <div className="p-4 sm:p-6 pt-2 grid grid-cols-2 sm:flex gap-2 sm:gap-3">
-                {can("manage_sessions") && <>
-                  <button
-                    onClick={() => setAddSnack(s)}
-                    data-testid={`add-snack-${s.table_number}`}
-                    className="flex-1 h-11 rounded-xl bg-[#1c1c1c] hover:bg-[#262626] border border-[#262626] text-white font-semibold flex items-center justify-center gap-2"
-                  >
-                    <Plus className="w-4 h-4" />
-                    Add Snack
-                  </button>
+              <div className="p-6 pt-2 flex gap-3">
+                <button
+                  onClick={() => setAddSnack(s)}
+                  data-testid={`add-snack-${s.table_number}`}
+                  className="flex-1 h-11 rounded-xl bg-[#1c1c1c] hover:bg-[#262626] border border-[#262626] text-white font-semibold flex items-center justify-center gap-2"
+                >
+                  <Plus className="w-4 h-4" />
+                  Add Snack
+                </button>
 
-                  <button
-                    onClick={() => handlePauseResume(s)}
-                    data-testid={`pause-session-${s.table_number}`}
-                    className="flex-1 h-11 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/40 text-amber-300 font-semibold flex items-center justify-center gap-2"
-                  >
-                    {s.is_paused ? (
-                      <>
-                        <RotateCw className="w-4 h-4" />
-                        Resume
-                      </>
-                    ) : (
-                      <>
-                        <Pause className="w-4 h-4" />
-                        Pause
-                      </>
-                    )}
-                  </button>
-
-                  <button
-                    onClick={async () => {
-                      try {
-                        await openEndModal(s);
-                      } catch (e) {
-                        toast.error(formatApiErrorDetail(e.response?.data?.detail));
-                      }
-                    }}
-                    data-testid={`end-session-${s.table_number}`}
-                    className="flex-1 h-11 rounded-xl bg-red-900/40 hover:bg-red-900/60 border border-red-800 text-red-100 font-semibold flex items-center justify-center gap-2"
-                  >
-                    <Square className="w-4 h-4" />
-                    End & Bill
-                  </button>
-                </>}
+                <button
+                  onClick={() => handlePauseResume(s)}
+                  data-testid={`pause-session-${s.table_number}`}
+                  className="flex-1 h-11 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/40 text-amber-300 font-semibold flex items-center justify-center gap-2"
+                >
+                  {s.is_paused ? (
+                    <>
+                      <RotateCw className="w-4 h-4" />
+                      Resume
+                    </>
+                  ) : (
+                    <>
+                      <Pause className="w-4 h-4" />
+                      {s.game_timer_enabled || s.current_frame || s.billing_type === "membership" || s.game_type === "pool" || s.game_type === "ps5" ? "Pause" : "Start Frame First"}
+                    </>
+                  )}
+                </button>
 
                 {can("clear_session") && (
                   <button
@@ -546,71 +703,49 @@ export default function Sessions({ gameType = null } = {}) {
                     Clear
                   </button>
                 )}
-              </div>
-              {can("manage_sessions") && !exhaustionTarget && s.game_timer_enabled && s.timer_mode === "awaiting_decision" && (
-                <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/45 backdrop-blur-md p-2">
-                  <div className="w-full max-w-[360px] rounded-xl border border-amber-500/50 bg-[#111111]/95 p-5 space-y-3 shadow-[0_12px_36px_rgba(0,0,0,0.7)]">
-                    <div className="flex items-center gap-2 text-[9px] uppercase tracking-[0.16em] text-amber-400 font-bold">
-                      <span className="h-2 w-2 rounded-full bg-amber-400 animate-pulse" />
-                      Game time completed
-                    </div>
-                    <h3 className="text-base font-bold">Continue playing?</h3>
-                    <div className="grid grid-cols-3 gap-1.5 rounded-lg border border-[#303030] bg-[#191919] p-2">
-                      <div className="min-w-0">
-                        <div className="text-[8px] uppercase tracking-wider text-gray-500">Table No.</div>
-                        <div className="text-xs font-semibold text-white">{s.table_number}</div>
-                      </div>
-                      <div className="min-w-0">
-                        <div className="text-[8px] uppercase tracking-wider text-gray-500">Table Name</div>
-                        <div className="text-xs font-semibold text-white truncate">{s.table?.table_name || `Table ${s.table_number}`}</div>
-                      </div>
-                      <div className="min-w-0">
-                        <div className="text-[8px] uppercase tracking-wider text-gray-500">Game</div>
-                        <div className="text-xs font-semibold text-white capitalize truncate">{(s.game_type || "snooker").replaceAll("_", " ")}</div>
-                      </div>
-                    </div>
-                    <p className="text-[11px] leading-snug text-gray-300">
-                      Selected time has ended. The completed block is frozen. Renew the timer or stop and generate the bill.
-                    </p>
 
-                    {s.game_type === "ps5" ? (
-                      <>
-                        <div className="grid grid-cols-2 gap-1.5">
-                          {[
-                            { minutes: 30, label: "Add 30 min" },
-                            { minutes: 60, label: "Add 1 hour" },
-                            { minutes: 90, label: "Add 1 hour 30 min" },
-                            { minutes: 120, label: "Add 2 hours" },
-                          ].map((option) => (
-                            <button
-                              key={option.minutes}
-                              onClick={() => extendTimer(s, option.minutes)}
-                              className="h-8 rounded-md bg-green-700 hover:bg-green-800 text-xs text-white font-semibold"
-                            >
-                              {option.label}
-                            </button>
-                          ))}
-                        </div>
-                        <button onClick={() => endExpiredTimer(s)} className="w-full h-8 rounded-md bg-red-900/50 hover:bg-red-900/70 border border-red-800 text-xs text-red-100 font-semibold">
-                          End & Generate Bill
-                        </button>
-                      </>
-                    ) : (
-                      <>
-                        <div className="grid grid-cols-2 gap-1.5">
-                          <button onClick={() => extendTimer(s, 30)} className="h-8 rounded-md bg-green-700 hover:bg-green-800 text-xs text-white font-semibold">Add 30 min</button>
-                          <button onClick={() => extendTimer(s, 60)} className="h-8 rounded-md bg-green-700 hover:bg-green-800 text-xs text-white font-semibold">Add 60 min</button>
-                        </div>
-                        {["snooker", "mini_snooker"].includes(s.game_type) && (
-                          <button onClick={() => continueTimer(s)} className="w-full h-8 rounded-md border border-amber-500/40 bg-amber-500/10 text-xs text-amber-200 font-semibold">
-                            Continue normally · ₹5/min
-                          </button>
-                        )}
-                        <button onClick={() => endExpiredTimer(s)} className="w-full h-8 rounded-md bg-red-900/50 hover:bg-red-900/70 border border-red-800 text-xs text-red-100 font-semibold">
-                          Stop and generate bill
-                        </button>
-                      </>
+                <button
+                  onClick={async () => {
+                    try {
+                      await openEndModal(s);
+                    } catch (e) {
+                      toast.error(
+                        formatApiErrorDetail(e.response?.data?.detail),
+                      );
+                    }
+                  }}
+                  data-testid={`end-session-${s.table_number}`}
+                  className="flex-1 h-11 rounded-xl bg-red-900/40 hover:bg-red-900/60 border border-red-800 text-red-100 font-semibold flex items-center justify-center gap-2"
+                >
+                  <Square className="w-4 h-4" />
+                  End & Bill
+                </button>
+              </div>
+
+              {timerPromptTarget?.id === s.id && (
+                <div className="absolute inset-0 z-[75] bg-black/65 backdrop-blur-sm flex items-center justify-center p-4">
+                  <div className="w-full max-w-md rounded-2xl border border-amber-500/40 bg-[#141414] p-6 space-y-4 shadow-2xl">
+                    <div className="text-xs uppercase tracking-[0.2em] text-amber-400 font-bold">Timer completed</div>
+                    <h3 className="text-xl font-bold">Table {timerPromptTarget.table_number} · Continue playing?</h3>
+                    <p className="text-sm text-gray-300">
+                      The selected time has ended. Billing for this block is frozen. Ask the customer whether they want to stop or continue.
+                    </p>
+                    <div className="grid grid-cols-2 gap-3">
+                      <button onClick={() => extendTimer(timerPromptTarget, 30)} className="h-11 rounded-xl bg-green-700 hover:bg-green-800 text-white font-semibold">
+                        Add 30 min
+                      </button>
+                      <button onClick={() => extendTimer(timerPromptTarget, 60)} className="h-11 rounded-xl bg-green-700 hover:bg-green-800 text-white font-semibold">
+                        Add 60 min
+                      </button>
+                    </div>
+                    {timerPromptTarget.game_type !== "pool" && (
+                      <button onClick={() => continueTimer(timerPromptTarget)} className="w-full h-11 rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-200 font-semibold">
+                        Continue normally · ₹5/min
+                      </button>
                     )}
+                    <button onClick={() => endExpiredTimer(timerPromptTarget)} className="w-full h-11 rounded-xl bg-red-900/50 hover:bg-red-900/70 border border-red-800 text-red-100 font-semibold">
+                      Stop and generate bill
+                    </button>
                   </div>
                 </div>
               )}
@@ -618,36 +753,31 @@ export default function Sessions({ gameType = null } = {}) {
           );
         })}
       </div>
-      )}
 
-      {can("manage_sessions") && exhaustionTarget && (
+
+      {exhaustionTarget && (
         <div className="fixed inset-0 z-[70] bg-black/80 flex items-center justify-center p-4">
           <div className="w-full max-w-md rounded-2xl border border-amber-500/40 bg-[#141414] p-6 space-y-4">
             <h3 className="text-xl font-bold text-amber-300">Daily membership time finished</h3>
             <p className="text-sm text-gray-300">
               {exhaustionTarget.membership_state?.member_name || exhaustionTarget.customer_name || "Member"} has used today's membership allowance on Table {exhaustionTarget.table_number}.
-              The membership timer is paused. Choose a paid PS5 timer block to continue on this same session, or stop and close it.
+              The membership timer is paused. Choose how to proceed.
             </p>
             <div className="flex gap-3">
-              <div className="grid grid-cols-2 gap-2">
-                {[30, 60, 90, 120].map((minutes) => (
-                  <button
-                    key={minutes}
-                    className="h-10 rounded-xl bg-green-700 hover:bg-green-800 text-white text-sm font-semibold"
-                    onClick={async () => {
-                      try {
-                        await api.post(`/sessions/${exhaustionTarget.id}/continue-normal`, { duration_minutes: minutes });
-                        dismissedExhaustionIdRef.current = exhaustionTarget.id;
-                        setExhaustionTarget(null);
-                        toast.success(`Membership converted. ${minutes}-minute paid PS5 timer started in the same session.`);
-                        await load();
-                      } catch (e) {
-                        toast.error(formatApiErrorDetail(e.response?.data?.detail));
-                      }
-                    }}
-                  >Continue · {minutes >= 60 ? `${minutes / 60} hr${minutes > 60 ? "s" : ""}` : `${minutes} min`}</button>
-                ))}
-              </div>
+              <button
+                className="flex-1 h-11 rounded-xl bg-green-700 hover:bg-green-800 text-white font-semibold"
+                onClick={async () => {
+                  try {
+                    dismissedExhaustionIdRef.current = exhaustionTarget.id;
+                    await api.post(`/sessions/${exhaustionTarget.id}/continue-normal`);
+                    toast.success("Membership finished. Normal billing started.");
+                    setExhaustionTarget(null);
+                    await load();
+                  } catch (e) {
+                    toast.error(formatApiErrorDetail(e.response?.data?.detail));
+                  }
+                }}
+              >Continue with normal billing</button>
               <button
                 className="flex-1 h-11 rounded-xl border border-[#444] bg-[#222] text-white font-semibold"
                 onClick={async () => {
@@ -663,7 +793,7 @@ export default function Sessions({ gameType = null } = {}) {
         </div>
       )}
 
-      {can("manage_sessions") && addSnack && (
+      {addSnack && (
         <Modal
           title={`Add snack · Table ${addSnack.table_number}`}
           onClose={() => setAddSnack(null)}
@@ -675,6 +805,76 @@ export default function Sessions({ gameType = null } = {}) {
             }
           />
         </Modal>
+      )}
+
+      {frameModalSession && (
+        <EndFrameModal
+          current={frameModalSession.current_frame}
+          onClose={async () => {
+            try {
+              // Resume if End Frame temporarily paused the session
+              if (
+                frameEndPausedSessionId &&
+                frameEndPausedSessionId === frameModalSession?.id
+              ) {
+                await api.post(`/sessions/${frameEndPausedSessionId}/resume`);
+              }
+
+              // Resume if billing itself caused the pause
+              if (
+                billingResumeSessionId &&
+                billingResumeSessionId === frameModalSession?.id
+              ) {
+                await api.post(`/sessions/${billingResumeSessionId}/resume`);
+              }
+            } catch (e) {
+              console.error(e);
+            }
+
+            setFrameEndPausedSessionId(null);
+            setBillingResumeSessionId(null);
+            setFrameModalSession(null);
+            setBillingMode(false);
+
+            await load();
+          }}
+          onEnd={async (playerA, playerB, winner, paidBy, notes) => {
+            // Normal End Frame
+            if (!billingMode) {
+              await endFrame(
+                frameModalSession.id,
+                playerA,
+                playerB,
+                winner,
+                paidBy,
+                notes,
+              );
+
+              setFrameEndPausedSessionId(null);
+              setFrameModalSession(null);
+              setBillingMode(false);
+
+              return;
+            }
+
+            // End & Bill flow
+            const session = frameModalSession;
+
+            const frameData = {
+              playerA,
+              playerB,
+              winner,
+              paidBy,
+              notes,
+            };
+
+            setPendingFrame(frameData);
+
+            await openEndModal(session, true, frameData);
+
+            setFrameModalSession(null);
+          }}
+        />
       )}
 
       {clearSessionTarget && (
@@ -731,6 +931,9 @@ export default function Sessions({ gameType = null } = {}) {
               console.error(e);
             }
 
+            if (endModal?.session?.game_timer_enabled && endModal.session.timer_mode === "awaiting_decision") {
+              dismissedTimerPromptIdRef.current = null;
+            }
             setBillingSessionId(null);
             setBillingResumeSessionId(null);
             setEndModal(null);
@@ -741,7 +944,7 @@ export default function Sessions({ gameType = null } = {}) {
           <EndForm
             session={endModal.session}
             snapshot={endModal.snapshot}
-            onSubmit={(d, t, payments, n) =>
+            onSubmit={(d, t, payments, n, creditDetails) =>
               endSession(
                 endModal.session.id,
                 d,
@@ -749,6 +952,7 @@ export default function Sessions({ gameType = null } = {}) {
                 payments,
                 n,
                 endModal.snapshot,
+                creditDetails || null,
               )
             }
           />
@@ -758,12 +962,138 @@ export default function Sessions({ gameType = null } = {}) {
   );
 }
 
+function FramesSection({ session, onOpenEndFrame, onStartFrame }) {
+  const [endOpen, setEndOpen] = useState(false);
+  useEffect(() => {
+    const handler = (e) => {
+      if (e.detail.sessionId === session.id) {
+        setEndOpen(true);
+      }
+    };
+
+    document.addEventListener("open-end-frame", handler);
+
+    return () => {
+      document.removeEventListener("open-end-frame", handler);
+    };
+  }, [session.id]);
+  const frames = session.frames || [];
+  const current = session.current_frame;
+
+  // Stats
+  const wins = {};
+  const losses = {};
+  const paid = {};
+  for (const f of frames) {
+    if (f.winner) wins[f.winner] = (wins[f.winner] || 0) + 1;
+    if (f.loser) losses[f.loser] = (losses[f.loser] || 0) + 1;
+    if (f.paid_by) paid[f.paid_by] = (paid[f.paid_by] || 0) + 1;
+  }
+  const players = Array.from(
+    new Set(
+      [
+        ...Object.keys(wins),
+        ...Object.keys(losses),
+        current?.player_a,
+        current?.player_b,
+      ].filter(Boolean),
+    ),
+  );
+
+  return (
+    <div className="mt-2 p-4 rounded-xl bg-[#0d0d0d] border border-[#262626]">
+      <div className="flex items-center justify-between mb-3">
+        <div className="text-xs uppercase tracking-wider text-gray-500 font-bold flex items-center gap-2">
+          <Trophy className="w-3.5 h-3.5 text-amber-400" /> Frames ·{" "}
+          {frames.length} played
+        </div>
+
+        {current ? (
+          <button
+            onClick={() => onOpenEndFrame(session, false)}
+            data-testid={`end-frame-${session.table_number}`}
+            className="text-xs h-8 px-3 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold flex items-center gap-1"
+          >
+            <Trophy className="w-3 h-3" />
+            End Frame
+          </button>
+        ) : (
+          <button
+            onClick={() => onStartFrame(session)}
+            data-testid={`start-frame-${session.table_number}`}
+            className="text-xs h-8 px-3 rounded-lg bg-green-700 hover:bg-green-800 text-white font-semibold flex items-center gap-1"
+          >
+            <Flag className="w-3 h-3" />
+            Start Frame
+          </button>
+        )}
+      </div>
+
+      {current && (
+        <div className="p-3 rounded-lg bg-amber-500/5 border border-amber-500/20 mb-3">
+          <div className="text-xs text-amber-300 font-bold uppercase tracking-wider">
+            Frame {current.frame_number} · running
+          </div>
+          <div className="text-sm mt-1 text-gray-300">
+            {current.player_a || "Player A"}{" "}
+            <span className="text-gray-500 mx-2">vs</span>{" "}
+            {current.player_b || "Player B"}
+          </div>
+        </div>
+      )}
+
+      {frames.length > 0 && (
+        <div className="space-y-1.5 max-h-40 overflow-y-auto text-xs">
+          {frames
+            .slice()
+            .reverse()
+            .map((f) => (
+              <div
+                key={f.id}
+                className="flex items-center justify-between p-2 rounded-lg bg-[#141414] border border-[#1c1c1c]"
+              >
+                <span className="font-mono text-gray-500 w-8">
+                  #{f.frame_number}
+                </span>
+                <span className="flex-1 text-gray-300 truncate">
+                  <Trophy className="w-3 h-3 inline text-amber-400 mr-1" />
+                  <b>{f.winner}</b> beat {f.loser}
+                </span>
+                <span className="text-gray-600 font-mono mr-2">
+                  {f.duration_minutes}m
+                </span>
+                <span className="font-bold text-green-400 font-mono">
+                  {inr(f.amount || 0)}
+                </span>
+              </div>
+            ))}
+        </div>
+      )}
+
+      {players.length > 0 && (
+        <div className="mt-3 flex flex-wrap gap-1.5">
+          {players.map((p) => (
+            <span
+              key={p}
+              className="text-[10px] px-2 py-1 rounded-full bg-[#141414] border border-[#262626]"
+            >
+              {p} · <span className="text-green-400">W{wins[p] || 0}</span> ·{" "}
+              <span className="text-red-400">L{losses[p] || 0}</span> ·{" "}
+              <span className="text-amber-400">Paid {paid[p] || 0}</span>
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function Stat({ label, value, accent }) {
   return (
     <div
-      className={`p-2 sm:p-3 rounded-xl bg-[#0f0f0f] border ${accent === "green" ? "border-green-700/30" : "border-[#262626]"}`}
+      className={`p-3 rounded-xl bg-[#0f0f0f] border ${accent === "green" ? "border-green-700/30" : "border-[#262626]"}`}
     >
-      <div className="text-[9px] sm:text-[10px] uppercase tracking-wider text-gray-500 font-bold whitespace-nowrap">
+      <div className="text-[10px] uppercase tracking-wider text-gray-500 font-bold">
         {label}
       </div>
       <div
@@ -913,284 +1243,292 @@ function formatGameTimer(session) {
 }
 
 function computeBill(
-  startIso,
   rate,
-  pausedSeconds = 0,
+  frames = [],
+  currentFrame = null,
   isPaused = false,
   pauseStartedAt = null,
 ) {
   const now = Date.now();
-  const start = startIso ? new Date(startIso).getTime() : now;
-  let seconds = Math.max(0, (now - start) / 1000 - Number(pausedSeconds || 0));
 
-  if (isPaused && pauseStartedAt) {
-    seconds -= Math.max(0, (now - new Date(pauseStartedAt).getTime()) / 1000);
+  // Calculate exact time from completed frames
+  let seconds = frames.reduce((total, frame) => {
+    if (!frame.start_time || !frame.end_time) {
+      return total;
+    }
+
+    const start = new Date(frame.start_time).getTime();
+    const end = new Date(frame.end_time).getTime();
+
+    const frameSeconds = Math.max(
+      0,
+      (end - start) / 1000 - Number(frame.paused_seconds || 0),
+    );
+
+    return total + frameSeconds;
+  }, 0);
+
+  // Add only the currently running frame
+  if (currentFrame?.start_time) {
+    const frameStart = new Date(currentFrame.start_time).getTime();
+
+    let currentFrameSeconds = Math.max(0, (now - frameStart) / 1000);
+
+    // Subtract pauses during this frame
+    currentFrameSeconds -= Number(currentFrame.paused_seconds || 0);
+
+    // If currently paused, stop at pause time
+    if (isPaused && pauseStartedAt) {
+      currentFrameSeconds -= Math.max(
+        0,
+        (now - new Date(pauseStartedAt).getTime()) / 1000,
+      );
+    }
+
+    seconds += Math.max(0, currentFrameSeconds);
   }
 
-  seconds = Math.max(0, Math.floor(seconds));
+  seconds = Math.floor(seconds);
+
   const h = Math.floor(seconds / 3600);
   const m = Math.floor((seconds % 3600) / 60);
-  const sec = seconds % 60;
+  const s = seconds % 60;
+
   const display =
     `${String(h).padStart(2, "0")}:` +
     `${String(m).padStart(2, "0")}:` +
-    `${String(sec).padStart(2, "0")}`;
-  const hoursPrecise = seconds / 3600;
-  const tableAmount = Math.round(hoursPrecise * Number(rate || 0) * 100) / 100;
+    `${String(s).padStart(2, "0")}`;
 
-  return { seconds, minutes: Math.floor(seconds / 60), hoursPrecise, display, tableAmount };
+  const hoursPrecise = seconds / 3600;
+
+  const tableAmount = Math.round(hoursPrecise * rate * 100) / 100;
+
+  return {
+    seconds,
+    minutes: Math.floor(seconds / 60),
+    hoursPrecise,
+    display,
+    tableAmount,
+  };
 }
 
 function EndForm({ session, snapshot, onSubmit }) {
   const [discount, setDiscount] = useState(0);
+  const [billingType, setBillingType] = useState("normal");
+  const [customerSearch, setCustomerSearch] = useState("");
+  const [customerResults, setCustomerResults] = useState([]);
+  const [selectedCustomer, setSelectedCustomer] = useState(null);
+  const [customerLoading, setCustomerLoading] = useState(false);
+  const [paymentNow, setPaymentNow] = useState(false);
+  const [paymentReceived, setPaymentReceived] = useState("");
+  const [paymentMethod, setPaymentMethod] = useState("cash");
+  const [creditSubmitting, setCreditSubmitting] = useState(false);
+  const [creditIdempotencyKey] = useState(() => globalThis.crypto?.randomUUID?.() || `session-credit-${Date.now()}-${Math.random().toString(36).slice(2)}`);
   const [tax, setTax] = useState(0);
   const [notes, setNotes] = useState("");
   const [split, setSplit] = useState(false);
   const [singleMethod, setSingleMethod] = useState("cash");
-  const [amounts, setAmounts] = useState({
-    cash: "",
-    upi: "",
-    card: "",
-    bank: "",
-    credit: "",
-  });
+  const [amounts, setAmounts] = useState({ cash: "", upi: "", card: "", bank: "" });
 
-  // Ephemeral freeze snapshot — held only in this modal's state. Discarded on close.
+  useEffect(() => {
+    const query = customerSearch.trim();
+    if (billingType !== "credit" || query.length < 2 || selectedCustomer) {
+      setCustomerResults([]);
+      return undefined;
+    }
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        setCustomerLoading(true);
+        const response = await api.get("/credit/customers", { params: { search: query, limit: 12 } });
+        if (!cancelled) setCustomerResults(Array.isArray(response.data) ? response.data : []);
+      } catch (error) {
+        if (!cancelled) toast.error(formatApiErrorDetail(error.response?.data?.detail) || "Customer search failed");
+      } finally {
+        if (!cancelled) setCustomerLoading(false);
+      }
+    }, 250);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [billingType, customerSearch, selectedCustomer]);
+
   const freezeSecs = snapshot?.duration_seconds ?? 0;
   const h = Math.floor(freezeSecs / 3600);
   const m = Math.floor((freezeSecs % 3600) / 60);
   const sec = freezeSecs % 60;
   const frozenDisplay = `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
   const tableAmount = Number(snapshot?.table_amount ?? 0);
-  const snacksAmount = Number(
-    snapshot?.snacks_amount ?? session.snacks_amount ?? 0,
-  );
+  const snacksAmount = Number(snapshot?.snacks_amount ?? session.snacks_amount ?? 0);
   const subtotal = tableAmount + snacksAmount - Number(discount || 0);
   const taxAmount = (subtotal * Number(tax || 0)) / 100;
-  const totalExact = subtotal + taxAmount;
-  const total = totalExact;
+  const total = Math.round((subtotal + taxAmount) * 100) / 100;
   const METHODS = [
     { k: "cash", label: "Cash" },
     { k: "upi", label: "UPI" },
     { k: "card", label: "Card" },
     { k: "bank", label: "Bank" },
-    { k: "credit", label: "Credit" },
   ];
-
-  const enteredTotal = Object.values(amounts).reduce(
-    (s, v) => s + Number(v || 0),
-    0,
-  );
-
+  const enteredTotal = Object.values(amounts).reduce((sum, value) => sum + Number(value || 0), 0);
   const remaining = total - enteredTotal;
-
   const balanced = Math.abs(remaining) < 0.01;
+  const previousDue = Number(selectedCustomer?.outstanding ?? selectedCustomer?.current_balance ?? selectedCustomer?.balance ?? 0);
+  const previousAdvance = Number(selectedCustomer?.advance ?? selectedCustomer?.advance_balance ?? 0);
+  const received = paymentNow ? Math.max(0, Number(paymentReceived || 0)) : 0;
+  const totalDueBeforePayment = Math.max(0, previousDue + total - Math.min(previousAdvance, total));
+  const dueAfterPayment = Math.max(0, totalDueBeforePayment - received);
+  const advanceAfterPayment = Math.max(0, previousAdvance - Math.min(previousAdvance, total)) + Math.max(0, received - totalDueBeforePayment);
+  const changeDue = Math.max(0, received - totalDueBeforePayment);
 
-  const submit = () => {
+  const submit = async () => {
+    if (billingType === "credit") {
+      if (!selectedCustomer) return toast.error("Search and select a credit customer first.");
+      if (paymentNow && (!Number.isFinite(Number(paymentReceived)) || Number(paymentReceived) <= 0)) {
+        return toast.error("Enter the amount received, or select No payment.");
+      }
+      setCreditSubmitting(true);
+      try {
+        await onSubmit(discount, tax, [], notes, {
+          customer: selectedCustomer,
+          paymentReceived: received,
+          paymentMethod,
+          idempotencyKey: creditIdempotencyKey,
+        });
+      } finally {
+        setCreditSubmitting(false);
+      }
+      return;
+    }
+
     let payments;
     if (split) {
-      if (!balanced)
-        return toast.error(`Payments don't match. Remaining ₹${remaining}`);
+      if (!balanced) return toast.error(`Payments don't match. Remaining ₹${remaining.toFixed(2)}`);
       payments = Object.entries(amounts)
-        .filter(([, v]) => Number(v) > 0)
-        .map(([m, v]) => ({ method: m, amount: Number(v) }));
-      if (payments.length === 0)
-        return toast.error("Enter at least one payment amount");
+        .filter(([, value]) => Number(value) > 0)
+        .map(([method, value]) => ({ method, amount: Number(value) }));
+      if (!payments.length) return toast.error("Enter at least one payment amount");
     } else {
       payments = [{ method: singleMethod, amount: total }];
     }
-    onSubmit(discount, tax, payments, notes);
+    await onSubmit(discount, tax, payments, notes, null);
   };
 
   return (
     <div className="flex flex-col min-h-0 flex-1" data-testid="end-form-frozen">
-      {/* Scrollable body */}
       <div className="px-5 py-5 pr-7 space-y-4 overflow-y-auto flex-1">
-
+        {!session.game_timer_enabled && (session.frames || []).length > 0 && (
+          <div className="p-3 rounded-xl bg-[#0f0f0f] border border-[#262626]">
+            <div className="text-[10px] uppercase tracking-wider text-gray-500 font-bold mb-2">Frame Breakdown</div>
+            <div className="space-y-1 max-h-32 overflow-y-auto text-xs">
+              {(session.frames || []).map((frame) => (
+                <div key={frame.id} className="flex items-center justify-between">
+                  <span className="text-gray-400">Frame {frame.frame_number} · {frame.duration_minutes}m</span>
+                  <span className="font-bold font-mono text-white">{inr(frame.amount || 0)}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
         <div className="grid grid-cols-2 gap-3">
-          <Stat label="Total played" value={frozenDisplay} />
+          <Stat label="Duration" value={frozenDisplay} />
           <Stat label="Table" value={inr(tableAmount)} />
           <Stat label="Snacks" value={inr(snacksAmount)} />
           <Stat label="Subtotal" value={inr(tableAmount + snacksAmount)} />
         </div>
 
-        {Array.isArray(snapshot?.billing_segments) && snapshot.billing_segments.length > 0 && (
-          <div className="rounded-xl border border-[#262626] bg-[#0f0f0f] p-3 space-y-2" data-testid="timer-billing-breakdown">
-            <div className="flex items-center justify-between">
-              <div className="text-xs uppercase tracking-wider text-gray-400 font-semibold">
-                Timer billing breakdown
-              </div>
-              <div className="text-xs text-gray-500">
-                {snapshot.billing_segments.length} block{snapshot.billing_segments.length === 1 ? "" : "s"}
-              </div>
-            </div>
-            {snapshot.billing_segments.map((segment, index) => {
-              const seconds = Number(segment.duration_seconds || 0);
-              const minutes = Math.floor(seconds / 60);
-              const remainder = seconds % 60;
-              const durationLabel = `${minutes}m${remainder ? ` ${remainder}s` : ""}`;
-              return (
-                <div key={segment.id || index} className="flex items-center justify-between gap-3 text-sm">
-                  <div className="min-w-0">
-                    <div className="text-gray-200">{segment.label || `Timer block ${index + 1}`}</div>
-                    <div className="text-xs text-gray-500">{durationLabel}</div>
-                  </div>
-                  <div className="font-mono font-semibold text-gray-100">{inr(Number(segment.amount || 0))}</div>
-                </div>
-              );
-            })}
-            <div className="border-t border-[#262626] pt-2 flex items-center justify-between text-sm font-semibold">
-              <span className="text-gray-300">All timer blocks total</span>
-              <span className="font-mono text-green-400">{inr(tableAmount)}</span>
-            </div>
-          </div>
-        )}
         <div className="grid grid-cols-2 gap-3">
           <div>
-            <div className="text-xs uppercase tracking-wider text-gray-400 font-semibold mb-2">
-              Discount (₹)
-            </div>
-            <input
-              data-testid="end-discount"
-              type="number"
-              min="0"
-              value={discount}
-              onChange={(ev) => setDiscount(ev.target.value)}
-              className="w-full h-11 px-3 rounded-lg bg-[#0f0f0f] border border-[#262626] text-white focus:outline-none focus:border-green-700"
-            />
+            <div className="text-xs uppercase tracking-wider text-gray-400 font-semibold mb-2">Discount (₹)</div>
+            <input data-testid="end-discount" type="number" min="0" value={discount} onChange={(e) => setDiscount(e.target.value)} className="w-full h-11 px-3 rounded-lg bg-[#0f0f0f] border border-[#262626] text-white focus:outline-none focus:border-green-700" />
           </div>
           <div>
-            <div className="text-xs uppercase tracking-wider text-gray-400 font-semibold mb-2">
-              Tax (%)
-            </div>
-            <input
-              data-testid="end-tax"
-              type="number"
-              min="0"
-              value={tax}
-              onChange={(ev) => setTax(ev.target.value)}
-              className="w-full h-11 px-3 rounded-lg bg-[#0f0f0f] border border-[#262626] text-white focus:outline-none focus:border-green-700"
-            />
+            <div className="text-xs uppercase tracking-wider text-gray-400 font-semibold mb-2">Tax (%)</div>
+            <input data-testid="end-tax" type="number" min="0" value={tax} onChange={(e) => setTax(e.target.value)} className="w-full h-11 px-3 rounded-lg bg-[#0f0f0f] border border-[#262626] text-white focus:outline-none focus:border-green-700" />
           </div>
         </div>
 
-        <div className="flex items-center justify-between p-3 rounded-xl bg-[#0f0f0f] border border-[#262626]">
-          <div>
-            <div className="text-xs uppercase tracking-wider text-gray-400 font-semibold">
-              Split payment
-            </div>
-            <div className="text-[11px] text-gray-500">
-              Combine multiple methods for one bill
-            </div>
+        <div className="space-y-2">
+          <div className="text-xs uppercase tracking-wider text-gray-400 font-semibold">Billing Type</div>
+          <div className="grid grid-cols-2 gap-2">
+            <button type="button" data-testid="billing-normal" aria-pressed={billingType === "normal"} onClick={() => setBillingType("normal")} className={`rounded-xl border p-3 text-left transition-colors ${billingType === "normal" ? "border-green-600 bg-green-700/15 text-green-300" : "border-[#303030] bg-[#0f0f0f] text-gray-300"}`}>
+              <div className="font-semibold text-sm">Normal Billing</div><div className="text-[11px] mt-1 opacity-70">Receive full payment now</div>
+            </button>
+            <button type="button" data-testid="billing-credit" aria-pressed={billingType === "credit"} onClick={() => setBillingType("credit")} className={`rounded-xl border p-3 text-left transition-colors ${billingType === "credit" ? "border-amber-500 bg-amber-500/10 text-amber-300" : "border-[#303030] bg-[#0f0f0f] text-gray-300"}`}>
+              <div className="font-semibold text-sm">Add to Credit</div><div className="text-[11px] mt-1 opacity-70">Add unpaid amount to customer account</div>
+            </button>
           </div>
-          <button
-            type="button"
-            data-testid="toggle-split"
-            onClick={() => setSplit((v) => !v)}
-            className={`w-11 h-6 rounded-full flex items-center transition-colors ${split ? "bg-green-600 justify-end" : "bg-[#262626] justify-start"}`}
-          >
-            <div className="w-5 h-5 rounded-full bg-white mx-0.5" />
-          </button>
         </div>
 
-        {!split && (
-          <div>
-            <div className="text-xs uppercase tracking-wider text-gray-400 font-semibold mb-2">
-              Payment Method
-            </div>
-            <div className="grid grid-cols-5 gap-1.5">
-              {METHODS.map((m) => (
-                <button
-                  key={m.k}
-                  type="button"
-                  onClick={() => setSingleMethod(m.k)}
-                  data-testid={`method-${m.k}`}
-                  className={`h-11 rounded-lg text-xs font-bold uppercase tracking-wider border transition-all ${singleMethod === m.k ? "bg-green-700 border-green-700 text-white" : "bg-[#0f0f0f] border-[#262626] text-gray-400 hover:border-green-700/40"}`}
-                >
-                  {m.label}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {split && (
-          <div className="space-y-2 fade-up">
-            <div className="text-xs uppercase tracking-wider text-gray-400 font-semibold">
-              Split Amounts
-            </div>
-            {METHODS.map((m) => (
-              <div key={m.k} className="flex items-center gap-3">
-                <label className="w-20 text-xs font-bold uppercase tracking-wider text-gray-400">
-                  {m.label}
-                </label>
-                <input
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  value={amounts[m.k]}
-                  onChange={(ev) =>
-                    setAmounts({ ...amounts, [m.k]: ev.target.value })
-                  }
-                  data-testid={`split-${m.k}`}
-                  className="flex-1 h-10 px-3 rounded-lg bg-[#0f0f0f] border border-[#262626] text-white focus:outline-none focus:border-green-700 font-mono"
-                />
+        {billingType === "credit" ? (
+          <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-3 space-y-3" data-testid="add-to-credit-panel">
+            <div className="text-xs font-semibold uppercase tracking-wider text-amber-300">Find credit customer</div>
+            {selectedCustomer ? (
+              <div className="rounded-lg border border-[#303030] bg-[#101010] p-3 space-y-2">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0"><div className="font-semibold text-white truncate">{selectedCustomer.name}</div><div className="text-xs text-gray-400">{selectedCustomer.mobile || "No phone number"}</div></div>
+                  <button type="button" onClick={() => { setSelectedCustomer(null); setCustomerSearch(""); setPaymentNow(false); setPaymentReceived(""); }} className="text-xs text-amber-300">Change</button>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <Stat label="Current outstanding" value={inr(previousDue)} />
+                  <Stat label="Current advance" value={inr(previousAdvance)} accent="green" />
+                </div>
+                <div className="rounded-lg bg-[#0b0b0b] border border-[#303030] p-3 text-xs space-y-1.5">
+                  <div className="flex justify-between text-gray-400"><span>Today's bill</span><span>{inr(total)}</span></div>
+                  <div className="flex justify-between text-gray-400"><span>Balance before payment</span><span>{inr(totalDueBeforePayment)}</span></div>
+                </div>
+                <div>
+                  <div className="text-xs font-semibold text-gray-200 mb-2">Is the customer making a payment now?</div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button type="button" data-testid="credit-payment-no" aria-pressed={!paymentNow} onClick={() => { setPaymentNow(false); setPaymentReceived(""); }} className={`h-10 rounded-lg border text-sm font-semibold ${!paymentNow ? "border-amber-500 bg-amber-500/10 text-amber-200" : "border-[#303030] text-gray-400"}`}>No</button>
+                    <button type="button" data-testid="credit-payment-yes" aria-pressed={paymentNow} onClick={() => { setPaymentNow(true); setPaymentReceived((value) => value || String(total)); }} className={`h-10 rounded-lg border text-sm font-semibold ${paymentNow ? "border-green-600 bg-green-700/10 text-green-200" : "border-[#303030] text-gray-400"}`}>Yes</button>
+                  </div>
+                </div>
+                {paymentNow && (
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="text-xs text-gray-400">Amount received (₹)<input data-testid="credit-payment-amount" type="number" min="0.01" step="0.01" value={paymentReceived} onChange={(e) => setPaymentReceived(e.target.value)} className="mt-1 w-full h-10 px-3 rounded-lg bg-[#0d0d0d] border border-[#303030] text-white" /></label>
+                    <label className="text-xs text-gray-400">Payment method<select data-testid="credit-payment-method" value={paymentMethod} onChange={(e) => setPaymentMethod(e.target.value)} className="mt-1 w-full h-10 px-3 rounded-lg bg-[#0d0d0d] border border-[#303030] text-white"><option value="cash">Cash</option><option value="upi">UPI</option><option value="card">Card</option><option value="bank">Bank</option></select></label>
+                  </div>
+                )}
+                <div className="rounded-lg bg-[#101010] border border-[#303030] p-3 text-xs space-y-2" data-testid="credit-live-summary">
+                  <div className="flex justify-between text-gray-400"><span>Payment received</span><span>{inr(received)}</span></div>
+                  <div className="flex justify-between font-semibold"><span className="text-gray-300">Remaining outstanding</span><span className="text-amber-300">{inr(dueAfterPayment)}</span></div>
+                  <div className="flex justify-between font-semibold"><span className="text-gray-300">Advance balance after payment</span><span className="text-green-300">{inr(advanceAfterPayment)}</span></div>
+                  {changeDue > 0 && <div className="flex justify-between font-semibold text-blue-300"><span>Extra payment added to advance</span><span>{inr(changeDue)}</span></div>}
+                  <div className="text-[10px] text-gray-500">Payment first settles today's bill and previous outstanding. Any excess becomes customer advance.</div>
+                </div>
               </div>
-            ))}
-            <div
-              className={`p-3 rounded-lg text-sm flex items-center justify-between border ${balanced ? "border-green-700/40 bg-green-700/10 text-green-300" : enteredTotal > total ? "border-red-700/40 bg-red-700/10 text-red-300" : "border-amber-500/40 bg-amber-500/10 text-amber-300"}`}
-              data-testid="split-remaining"
-            >
-              <span className="font-semibold">
-                {balanced
-                  ? "Balanced ✓"
-                  : enteredTotal > total
-                    ? "Overpaid"
-                    : "Remaining"}
-              </span>
-              <span className="font-mono font-bold">
-                {inr(Math.abs(remaining))}
-              </span>
-            </div>
+            ) : (
+              <>
+                <input data-testid="credit-customer-search" value={customerSearch} onChange={(e) => setCustomerSearch(e.target.value)} placeholder="Search by customer name or phone number…" className="w-full h-11 px-3 rounded-lg bg-[#0f0f0f] border border-[#303030] text-white placeholder-gray-600 outline-none focus:border-amber-500" />
+                {customerLoading && <div className="text-xs text-gray-500">Searching customers…</div>}
+                {customerResults.length > 0 && <div className="max-h-48 overflow-y-auto rounded-lg border border-[#303030] divide-y divide-[#262626]">{customerResults.map((customer) => <button key={customer.id} type="button" onClick={() => { setSelectedCustomer(customer); setCustomerResults([]); setPaymentNow(false); setPaymentReceived(""); }} className="w-full p-3 text-left hover:bg-[#202020]"><div className="text-sm font-semibold text-white">{customer.name}</div><div className="text-xs text-gray-500">{customer.mobile || "No phone"} · Outstanding {inr(customer.outstanding ?? customer.current_balance ?? customer.balance ?? 0)} · Advance {inr(customer.advance ?? customer.advance_balance ?? 0)}</div></button>)}</div>}
+                {customerSearch.trim().length >= 2 && !customerLoading && customerResults.length === 0 && <div className="text-xs text-gray-500">No customer found for that name or phone number.</div>}
+                {customerSearch.trim().length < 2 && <div className="text-[11px] text-gray-500">Type at least 2 characters or digits to search.</div>}
+              </>
+            )}
           </div>
+        ) : (
+          <>
+            <div className="flex items-center justify-between p-3 rounded-xl bg-[#0f0f0f] border border-[#262626]">
+              <div><div className="text-xs uppercase tracking-wider text-gray-400 font-semibold">Split payment</div><div className="text-[11px] text-gray-500">Combine multiple methods for one bill</div></div>
+              <button type="button" data-testid="toggle-split" onClick={() => setSplit((value) => !value)} className={`w-11 h-6 rounded-full flex items-center transition-colors ${split ? "bg-green-600 justify-end" : "bg-[#262626] justify-start"}`}><div className="w-5 h-5 rounded-full bg-white mx-0.5" /></button>
+            </div>
+            {!split ? (
+              <div><div className="text-xs uppercase tracking-wider text-gray-400 font-semibold mb-2">Payment Method</div><div className="grid grid-cols-4 gap-1.5">{METHODS.map((method) => <button key={method.k} type="button" onClick={() => setSingleMethod(method.k)} data-testid={`method-${method.k}`} className={`h-11 rounded-lg text-xs font-bold uppercase tracking-wider border transition-all ${singleMethod === method.k ? "bg-green-700 border-green-700 text-white" : "bg-[#0f0f0f] border-[#262626] text-gray-400 hover:border-green-700/40"}`}>{method.label}</button>)}</div></div>
+            ) : (
+              <div className="space-y-2"><div className="text-xs uppercase tracking-wider text-gray-400 font-semibold">Split Amounts</div>{METHODS.map((method) => <div key={method.k} className="flex items-center gap-3"><label className="w-20 text-xs font-bold uppercase tracking-wider text-gray-400">{method.label}</label><input type="number" min="0" step="0.01" value={amounts[method.k]} onChange={(e) => setAmounts({ ...amounts, [method.k]: e.target.value })} data-testid={`split-${method.k}`} className="flex-1 h-10 px-3 rounded-lg bg-[#0f0f0f] border border-[#262626] text-white focus:outline-none focus:border-green-700 font-mono" /></div>)}<div className={`p-3 rounded-lg text-sm flex items-center justify-between border ${balanced ? "border-green-700/40 bg-green-700/10 text-green-300" : "border-amber-500/40 bg-amber-500/10 text-amber-300"}`}><span>{balanced ? "Balanced ✓" : "Remaining"}</span><span className="font-mono font-bold">{inr(Math.abs(remaining))}</span></div></div>
+            )}
+          </>
         )}
 
-        <div>
-          <div className="text-xs uppercase tracking-wider text-gray-400 font-semibold mb-2">
-            Notes (optional)
-          </div>
-          <input
-            data-testid="end-notes"
-            value={notes}
-            onChange={(ev) => setNotes(ev.target.value)}
-            placeholder="Ref no., customer note…"
-            className="w-full h-11 px-3 rounded-lg bg-[#0f0f0f] border border-[#262626] text-white focus:outline-none focus:border-green-700"
-          />
-        </div>
+        <div><div className="text-xs uppercase tracking-wider text-gray-400 font-semibold mb-2">Notes (optional)</div><input data-testid="end-notes" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Ref no., customer note…" className="w-full h-11 px-3 rounded-lg bg-[#0f0f0f] border border-[#262626] text-white focus:outline-none focus:border-green-700" /></div>
       </div>
 
-      {/* Sticky footer: total + submit — always visible */}
       <div className="p-5 pt-4 border-t border-[#262626] bg-[#141414] shrink-0 space-y-3">
         <div className="p-3 rounded-xl bg-green-700/10 border border-green-700/30 flex items-center justify-between">
-          <div>
-            <div className="text-[10px] uppercase tracking-wider text-green-300/80 font-bold">
-              Grand Total
-            </div>
-            <div
-              className="text-2xl font-bold font-mono text-green-400"
-              data-testid="frozen-total"
-            >
-              {inr(total)}
-            </div>
-          </div>
+          <div><div className="text-[10px] uppercase tracking-wider text-green-300/80 font-bold">Grand Total</div><div className="text-2xl font-bold font-mono text-green-400" data-testid="frozen-total">{inr(total)}</div></div>
           <Receipt className="w-7 h-7 text-green-400" />
         </div>
-        <button
-          onClick={submit}
-          data-testid="confirm-end-session"
-          className="w-full h-12 rounded-xl bg-green-700 hover:bg-green-800 text-white font-semibold"
-        >
-          End Session & Generate Bill
+        <button onClick={submit} disabled={creditSubmitting || (billingType === "credit" && !selectedCustomer)} data-testid="confirm-end-session" className="w-full h-12 rounded-xl bg-green-700 hover:bg-green-800 disabled:opacity-50 text-white font-semibold">
+          {creditSubmitting ? "Saving…" : billingType === "credit" ? "Confirm Credit & End Session" : "End Session & Generate Bill"}
         </button>
       </div>
     </div>

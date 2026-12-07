@@ -578,13 +578,18 @@ function RevenueTab({ params }) {
   const { data: d, loading, error, retry } = useReport("/reports", params);
 
   const [sortOrder, setSortOrder] = useState("newest");
-  const sortedSessions = [...(d?.sessions || [])].sort((a, b) => {
-    if (sortOrder === "newest") {
-      return new Date(b.ended_at) - new Date(a.ended_at);
-    }
-
-    return new Date(a.ended_at) - new Date(b.ended_at);
-  });
+  const [billingFilter, setBillingFilter] = useState("all");
+  const sortedSessions = [...(d?.sessions || [])]
+    .filter((session) =>
+      billingFilter === "all" ||
+      (billingFilter === "paid" && session.billing_type !== "credit") ||
+      (billingFilter === "credit" && session.billing_type === "credit")
+    )
+    .sort((a, b) =>
+      sortOrder === "newest"
+        ? new Date(b.ended_at) - new Date(a.ended_at)
+        : new Date(a.ended_at) - new Date(b.ended_at)
+    );
   if (loading || error || !d) {
     return <ReportContentState loading={loading || (!error && !d)} error={error} retry={retry} />;
   }
@@ -596,6 +601,8 @@ function RevenueTab({ params }) {
       "End",
       "Duration",
       "Table",
+      "Billing Type",
+      "Credit Customer",
       "Game Revenue",
       "Snack Revenue",
       "Total",
@@ -613,6 +620,8 @@ function RevenueTab({ params }) {
       }),
       `${Math.floor(s.duration_minutes / 60)}h ${s.duration_minutes % 60}m`,
       s.table_number,
+      s.billing_type === "credit" ? "Credit" : "Paid",
+      s.credit_customer_name || "",
       s.table_amount,
       s.snacks_amount,
       s.grand_total,
@@ -642,9 +651,10 @@ function RevenueTab({ params }) {
           accent="fuchsia"
         />
         <KpiCard
-          label="Total Customers"
-          value={d.total_customers}
-          accent="fuchsia"
+          label="Customer Credit Payments"
+          value={inr(d.customer_credit_revenue || 0)}
+          accent="green"
+          sub="Money actually received"
         />
       </div>
       <div className="flex items-center justify-between">
@@ -659,18 +669,30 @@ function RevenueTab({ params }) {
           </button>
         </div>
 
-        <div className="w-52">
-          <Select value={sortOrder} onValueChange={setSortOrder}>
-            <SelectTrigger className="bg-[#141414] border-[#262626]">
-              <SelectValue placeholder="Sort" />
-            </SelectTrigger>
-
-            <SelectContent>
-              <SelectItem value="newest">Newest First</SelectItem>
-
-              <SelectItem value="oldest">Oldest First</SelectItem>
-            </SelectContent>
-          </Select>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="w-44">
+            <Select value={sortOrder} onValueChange={setSortOrder}>
+              <SelectTrigger className="bg-[#141414] border-[#262626]">
+                <SelectValue placeholder="Sort by date" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="newest">Newest First</SelectItem>
+                <SelectItem value="oldest">Oldest First</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="w-44">
+            <Select value={billingFilter} onValueChange={setBillingFilter}>
+              <SelectTrigger className="bg-[#141414] border-[#262626]">
+                <SelectValue placeholder="Billing type" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All billing types</SelectItem>
+                <SelectItem value="paid">Paid</SelectItem>
+                <SelectItem value="credit">Credit</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
         </div>
       </div>
       <Panel title="Bills">
@@ -684,6 +706,7 @@ function RevenueTab({ params }) {
                 <th className="py-3 px-2">End</th>
                 <th className="py-3 px-2">Duration</th>
                 <th className="py-3 px-2">Table</th>
+                <th className="py-3 px-2">Billing Type</th>
                 <th className="py-3 px-2 text-right">Game Revenue</th>
                 <th className="py-3 px-2 text-right">Snack Revenue</th>
                 <th className="py-3 px-2 text-right">Total</th>
@@ -721,6 +744,16 @@ function RevenueTab({ params }) {
 
                   <td className="py-2.5 px-2">{s.table_number}</td>
 
+                  <td className="py-2.5 px-2">
+                    {s.billing_type === "credit" ? (
+                      <span className="inline-flex items-center rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-xs font-semibold text-amber-300" title={s.credit_customer_name ? `Added to credit for ${s.credit_customer_name}` : "Added to customer credit"}>
+                        Credit{s.credit_customer_name ? ` · ${s.credit_customer_name}` : ""}
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center rounded-full border border-green-500/30 bg-green-500/10 px-2.5 py-1 text-xs font-semibold text-green-300">Paid</span>
+                    )}
+                  </td>
+
                   <td className="py-2.5 px-2 text-right font-mono text-blue-400">
                     {inr(s.table_amount)}
                   </td>
@@ -739,6 +772,50 @@ function RevenueTab({ params }) {
         </div>
       </Panel>
 
+      <Panel title="Credit Bills — Added to Customer Credit">
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead><tr className="text-left text-xs uppercase tracking-wider text-gray-500 font-bold border-b border-[#262626]">
+              <th className="py-3 px-2">Credit Reference</th><th className="py-3 px-2">Date</th><th className="py-3 px-2">Customer</th><th className="py-3 px-2">Description</th><th className="py-3 px-2">Status</th><th className="py-3 px-2 text-right">Bill Amount</th><th className="py-3 px-2 text-right">Remaining</th>
+            </tr></thead>
+            <tbody>
+              {(d.credit_bills || []).map((bill) => (
+                <tr key={bill.id} className="border-b border-[#1c1c1c]">
+                  <td className="py-2.5 px-2 font-mono text-xs">{bill.credit_reference}</td>
+                  <td className="py-2.5 px-2 text-gray-400">{new Date(bill.created_at).toLocaleString()}</td>
+                  <td className="py-2.5 px-2 font-semibold">{bill.customer_name}</td>
+                  <td className="py-2.5 px-2 text-amber-400">Added to Credit — {bill.customer_name}</td>
+                  <td className="py-2.5 px-2 capitalize">{bill.status || "open"}</td>
+                  <td className="py-2.5 px-2 text-right font-mono">{inr(bill.amount)}</td>
+                  <td className="py-2.5 px-2 text-right font-mono text-amber-400">{inr(bill.remaining)}</td>
+                </tr>
+              ))}
+              {(d.credit_bills || []).length === 0 && <tr><td colSpan={7} className="text-center py-8 text-gray-500">No customer credit bills in this period.</td></tr>}
+            </tbody>
+          </table>
+        </div>
+      </Panel>
+      <Panel title="Customer Credit Payments Received">
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead><tr className="text-left text-xs uppercase tracking-wider text-gray-500 font-bold border-b border-[#262626]">
+              <th className="py-3 px-2">Date</th><th className="py-3 px-2">Customer</th><th className="py-3 px-2">Receipt</th><th className="py-3 px-2">Method</th><th className="py-3 px-2 text-right">Received</th>
+            </tr></thead>
+            <tbody>
+              {(d.customer_credit_payments || []).map((payment) => (
+                <tr key={payment.id} className="border-b border-[#1c1c1c]">
+                  <td className="py-2.5 px-2 text-gray-400">{new Date(payment.created_at).toLocaleString()}</td>
+                  <td className="py-2.5 px-2 font-semibold">{payment.customer_name || "Customer"}</td>
+                  <td className="py-2.5 px-2 font-mono text-xs">{payment.invoice_no}</td>
+                  <td className="py-2.5 px-2 uppercase">{payment.method}</td>
+                  <td className="py-2.5 px-2 text-right font-bold text-green-400">{inr(payment.amount)}</td>
+                </tr>
+              ))}
+              {(d.customer_credit_payments || []).length === 0 && <tr><td colSpan={5} className="text-center py-8 text-gray-500">No customer credit repayments in this period.</td></tr>}
+            </tbody>
+          </table>
+        </div>
+      </Panel>
       <Panel title="Membership Payments">
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
@@ -979,6 +1056,7 @@ function PnlTab({ params }) {
           <Row label="Table Revenue" value={inr(d.table_revenue)} />
           <Row label="Snack Revenue" value={inr(d.snack_revenue)} />
           <Row label="Membership Revenue" value={inr(d.membership_revenue || 0)} />
+          <Row label="Customer Credit Payments" value={inr(d.customer_credit_revenue || 0)} />
           <Row label="Other Income" value={inr(d.other_income)} />
           <Row label="Gross Revenue" value={inr(d.gross_revenue)} bold />
         </div>

@@ -13,6 +13,7 @@ import {
   Menu,
   X,
   Wallet,
+  CreditCard,
   Settings,
 } from "lucide-react";
 
@@ -31,6 +32,7 @@ const navItems = [
   { to: "/snacks", icon: UtensilsCrossed, label: "Snacks", perm: "view_snacks" },
   { to: "/food-orders", icon: ClipboardList, label: "Food Orders", perm: "view_food_orders" },
   { to: "/expenses", icon: Wallet, label: "Expenses", perm: "view_expenses" },
+  { to: "/credit", icon: CreditCard, label: "Credit Management" },
   { to: "/reports", icon: BarChart3, label: "Reports", perm: "view_reports" },
   { to: "/staff", icon: Users, label: "Staff", perm: "manage_users" },
   { to: "/settings", icon: Settings, label: "Settings", perm: "view_settings" },
@@ -244,11 +246,6 @@ export default function AppLayout() {
         </nav>
 
         <div className="p-3 border-t border-[#1c1c1c]">
-          <div className="px-3 py-2.5 mb-2 rounded-lg bg-[#141414] border border-[#262626]" aria-label={`Signed in as ${user?.name || "user"}`}>
-            <div className="text-[10px] text-gray-500 uppercase tracking-wider font-bold">Signed in</div>
-            <div className="text-sm font-semibold text-white truncate">{user?.name}</div>
-            <div className="text-xs text-green-500 capitalize font-medium">{user?.role}</div>
-          </div>
           <button type="button" data-testid="logout-btn" aria-label="Sign out" onClick={handleLogout} className="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg bg-[#1c1c1c] hover:bg-red-900/30 hover:text-red-300 text-gray-300 text-sm font-medium transition-all border border-[#262626] hover:border-red-900/50">
             <LogOut aria-hidden="true" className="w-4 h-4" /><span>Sign out</span>
           </button>
@@ -264,12 +261,23 @@ export default function AppLayout() {
               {open ? <X aria-hidden="true" className="w-5 h-5" /> : <Menu aria-hidden="true" className="w-5 h-5" />}
             </button>
           </div>
-          <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2"><div className="text-2xl font-bold tracking-tight whitespace-nowrap" aria-label={`Club: ${club}`}>{club}</div></div>
-          <div />
+          <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 max-w-[42%] sm:max-w-[50%] pointer-events-none">
+            <div className="text-lg sm:text-xl font-bold tracking-tight whitespace-nowrap truncate text-center" aria-label={`Club: ${club}`}>{club}</div>
+          </div>
+          <div className="ml-auto min-w-0 flex items-center justify-end">
+            <div className="flex items-center gap-2 sm:gap-3 rounded-xl border border-[#262626] bg-[#141414] px-2.5 sm:px-3 py-2 max-w-[46vw]" aria-label={`Signed in as ${user?.name || "user"}, ${user?.role || "user"}`}>
+              <div className="w-8 h-8 rounded-full bg-green-700/15 border border-green-700/30 flex items-center justify-center shrink-0 text-green-400 text-xs font-bold">
+                {(user?.name || "U").trim().charAt(0).toUpperCase()}
+              </div>
+              <div className="min-w-0 text-right leading-tight">
+                <div className="text-[10px] sm:text-xs text-gray-300 whitespace-nowrap">Hi, <span className="text-white font-semibold">{user?.name || "there"}</span> <span className="text-green-400 font-semibold capitalize">({user?.role || "user"})</span></div>
+              </div>
+            </div>
+          </div>
         </header>
 
         <main id="main-content" className="flex-1 p-4 sm:p-6 lg:p-10 max-w-[1600px] w-full mx-auto">
-          <Suspense fallback={<PageSkeleton />}><Outlet /></Suspense>
+          <Suspense fallback={<PageSkeleton/>}><Outlet/></Suspense>
         </main>
       </div>
     </div>
