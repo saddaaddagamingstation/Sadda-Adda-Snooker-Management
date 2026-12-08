@@ -6,10 +6,11 @@ import {Select, SelectContent, SelectItem, SelectTrigger, SelectValue,} from "@/
 import { toast } from "sonner";
 
 export default function Snacks() {
-  const { can, user } = useAuth();
-  const isAdmin = can("manage_snacks");
-  console.log("manage_snacks =", can("manage_snacks"));
-  console.log("user =", user);
+  const { can } = useAuth();
+  const canCreate = can("snacks_create");
+  const canEdit = can("snacks_edit");
+  const canDelete = can("snacks_delete");
+  const canManageCategories = can("snacks_manage_categories");
   const [snacks, setSnacks] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -68,6 +69,7 @@ export default function Snacks() {
 });
 
   const save = async (form) => {
+    if (modal?.edit ? !canEdit : !canCreate) return;
     try {
       const body = { ...form, price: Number(form.price), stock_quantity: Number(form.stock_quantity) };
       if (modal.edit) await api.put(`/snacks/${modal.edit.id}`, body);
@@ -78,6 +80,7 @@ export default function Snacks() {
   };
 
   const remove = async (id) => {
+    if (!canDelete) return;
     if (!window.confirm("Delete this snack?")) return;
     try {
       await api.delete(`/snacks/${id}`);
@@ -89,6 +92,7 @@ export default function Snacks() {
   };
 
 const saveCategory = async () => {
+  if (!canManageCategories) return;
   const name = categoryName.trim();
   if (!name) {
     toast.error("Enter a category name");
@@ -114,11 +118,13 @@ const saveCategory = async () => {
 };
 
 const editCategory = (category) => {
+  if (!canManageCategories) return;
   setCategoryEditId(category.id);
   setCategoryName(category.name);
 };
 
 const removeCategory = async (category) => {
+  if (!canManageCategories) return;
   if (!window.confirm(`Delete category "${category.name}"? Categories assigned to menu items cannot be deleted.`)) return;
 
   try {
@@ -138,9 +144,9 @@ const removeCategory = async (category) => {
           <h1 className="text-3xl sm:text-4xl font-bold tracking-tight">Snacks & Drinks</h1>
           <p className="text-gray-400 mt-2 text-sm">{snacks.length} items on the menu</p>
         </div>
-        {isAdmin && (
+        {(canCreate || canManageCategories) && (
   <div className="flex items-center gap-2">
-    <button
+    {canCreate && <button
       data-testid="add-snack-btn"
       onClick={() =>
         setModal({
@@ -158,9 +164,9 @@ const removeCategory = async (category) => {
     >
       <Plus className="w-4 h-4" />
       Add Snack
-    </button>
+    </button>}
 
-    <button
+    {canManageCategories && <button
       data-testid="add-category-btn"
       onClick={() => {
         setCategoryEditId(null);
@@ -171,7 +177,7 @@ const removeCategory = async (category) => {
     >
       <Plus className="w-4 h-4" />
       Category
-    </button>
+    </button>}
   </div>
 )}
       </div>
@@ -267,10 +273,10 @@ const removeCategory = async (category) => {
                 </div>
               <div className="mt-2 flex items-center justify-between">
                 <span className="text-xl font-bold font-mono text-green-400">{inr(s.price)}</span>
-                {isAdmin && (
+                {(canEdit || canDelete) && (
                   <div className="flex gap-1">
-                    <button data-testid={`edit-snack-${s.name}`} onClick={() => setModal({ edit: s, form: s })} className="w-8 h-8 rounded-lg bg-[#1c1c1c] border border-[#262626] hover:text-white text-gray-400 flex items-center justify-center"><Pencil className="w-3.5 h-3.5" /></button>
-                    <button data-testid={`delete-snack-${s.name}`} onClick={() => remove(s.id)} className="w-8 h-8 rounded-lg bg-[#1c1c1c] border border-[#262626] hover:text-red-400 text-gray-400 flex items-center justify-center"><Trash2 className="w-3.5 h-3.5" /></button>
+                    {canEdit && <button data-testid={`edit-snack-${s.name}`} onClick={() => setModal({ edit: s, form: s })} className="w-8 h-8 rounded-lg bg-[#1c1c1c] border border-[#262626] hover:text-white text-gray-400 flex items-center justify-center"><Pencil className="w-3.5 h-3.5" /></button>}
+                    {canDelete && <button data-testid={`delete-snack-${s.name}`} onClick={() => remove(s.id)} className="w-8 h-8 rounded-lg bg-[#1c1c1c] border border-[#262626] hover:text-red-400 text-gray-400 flex items-center justify-center"><Trash2 className="w-3.5 h-3.5" /></button>}
                   </div>
                 )}
               </div>
@@ -291,7 +297,7 @@ const removeCategory = async (category) => {
       )}
       </div>
       )}
-      {categoryModal && (
+      {categoryModal && canManageCategories && (
   <div
     className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
     onClick={() => {
@@ -339,6 +345,7 @@ const removeCategory = async (category) => {
           <div key={category.id} className="flex items-center justify-between gap-3 rounded-lg border border-[#262626] bg-[#0f0f0f] px-3 py-2">
             <span className="min-w-0 truncate text-sm text-gray-200">{category.name}</span>
             <div className="flex shrink-0 gap-1">
+              {canManageCategories && <>
               <button
                 type="button"
                 aria-label={`Edit ${category.name}`}
@@ -355,6 +362,7 @@ const removeCategory = async (category) => {
               >
                 <Trash2 className="w-4 h-4" />
               </button>
+              </>}
             </div>
           </div>
         )) : (
@@ -365,7 +373,7 @@ const removeCategory = async (category) => {
   </div>
 )}
 
-      {modal && (
+      {modal && (modal.edit ? canEdit : canCreate) && (
         <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-4" onClick={() => setModal(null)}>
           <div onClick={(e) => e.stopPropagation()} className="w-full max-w-md bg-[#141414] border border-[#262626] rounded-2xl">
             <div className="flex items-center justify-between p-5 border-b border-[#262626]">

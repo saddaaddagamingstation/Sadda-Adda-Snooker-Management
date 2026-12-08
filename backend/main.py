@@ -1012,16 +1012,7 @@ def require_permission(perm: str):
 
 # ---- Game pricing settings (admin only) ----
 @api.get("/settings/game-pricing")
-async def get_game_pricing(user=Depends(get_current_user)):
-    if not (
-        has_permission(user, "view_settings")
-        or has_permission(user, "view_ps5")
-    ):
-        raise HTTPException(
-            status_code=403,
-            detail="Permission denied: view_settings or view_ps5"
-        )
-
+async def get_game_pricing(user=Depends(require_permission("view_settings"))):
     return await _get_game_pricing()
 
 @api.put("/settings/game-pricing")

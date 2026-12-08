@@ -50,7 +50,7 @@ export default function PS5Layout() {
   }, []);
 
   useEffect(() => {
-    if (!user?.id || !can("manage_sessions")) return undefined;
+    if (!user?.id || !can("view_sessions")) return undefined;
 
     let alive = true;
     let running = false;

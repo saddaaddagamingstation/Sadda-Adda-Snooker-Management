@@ -225,7 +225,7 @@ export default function Reports() {
     { key: "expenses", label: "Expenses", perm: "view_expenses" },
     { key: "pnl", label: "Profit & Loss", perm: "view_profit" },
     { key: "payments", label: "Payments", perm: "view_revenue" },
-    { key: "snacks", label: "Snacks", perm: "view_reports" },
+    { key: "snacks", label: "Snacks", perm: "view_revenue" },
   ].filter((t) => can(t.perm));
 
   const [tab, setTab] = useState(tabs[0]?.key || "overview");

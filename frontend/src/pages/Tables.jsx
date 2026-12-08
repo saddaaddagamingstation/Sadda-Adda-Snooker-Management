@@ -109,9 +109,12 @@ function countdownColor(session) {
 export default function Tables() {
   const { can } = useAuth();
   const navigate = useNavigate();
-  const isAdmin = can("manage_tables");
-  const canManagePS5 = can("manage_ps5");
-  const canSession = can("manage_sessions");
+  const canCreateTable = can("tables_create");
+  const canEditTable = can("tables_edit");
+  const canDeleteTable = can("tables_delete");
+  const canCreatePS5Station = can("ps5_stations_create");
+  const canEditPS5Station = can("ps5_stations_edit");
+  const canDeletePS5Station = can("ps5_stations_delete");
   const [tables, setTables] = useState([]);
   const [sessions, setSessions] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -123,6 +126,9 @@ export default function Tables() {
   const [gameFilter, setGameFilter] = useState("all");
   const [searchParams, setSearchParams] = useSearchParams();
   const foodOrderId = searchParams.get("food_order");
+  const canStartSession = foodOrderId
+    ? can("food_orders_start_table")
+    : can("sessions_start");
   const [modal, setModal] = useState(null); // regular table create/edit
   const [ps5Modal, setPs5Modal] = useState(null);
   const [startModal, setStartModal] = useState(null); // table object
@@ -196,6 +202,7 @@ export default function Tables() {
   const otherTables = filtered.filter((t) => !["running", "available"].includes(t.status));
 
   const save = async (form) => {
+    if (modal?.edit ? !canEditTable : !canCreateTable) return;
     try {
       if (modal?.edit) {
         await api.put(`/tables/${modal.edit.id}`, {
@@ -221,6 +228,7 @@ export default function Tables() {
   };
 
   const savePS5Station = async (form) => {
+    if (form.id ? !canEditPS5Station : !canCreatePS5Station) return;
     try {
       const payload = {
         table_number: form.table_number.trim(),
@@ -247,6 +255,7 @@ export default function Tables() {
   };
 
   const remove = async (id) => {
+    if (!canDeleteTable) return;
     if (!window.confirm("Delete this table?")) return;
     try {
       await api.delete(`/tables/${id}`);
@@ -257,7 +266,20 @@ export default function Tables() {
     }
   };
 
+  const removePS5Station = async (id) => {
+    if (!canDeletePS5Station) return;
+    if (!window.confirm("Delete this PS5 station?")) return;
+    try {
+      await api.delete(`/tables/${id}`);
+      toast.success("PS5 station deleted");
+      await load();
+    } catch (e) {
+      toast.error(formatApiErrorDetail(e.response?.data?.detail));
+    }
+  };
+
   const startSession = async (form) => {
+    if (!canStartSession) return;
     try {
       let data;
 
@@ -360,7 +382,7 @@ export default function Tables() {
                   </div>
                 ) : null}
                 <div className={`${active ? "mt-auto pt-3" : "mt-3"} flex gap-2`}>
-                  {t.status === "available" && canSession && (
+                  {t.status === "available" && canStartSession && (
                     <button
                       data-testid={`start-session-${t.table_number}`}
                       onClick={() => setStartModal(t)}
@@ -369,7 +391,7 @@ export default function Tables() {
                       <Play className="w-4 h-4" /> Start
                     </button>
                   )}
-                  {t.status === "running" && canSession && (
+                  {t.status === "running" && can("view_sessions") && (
                     <button
                       onClick={() => navigate("/sessions")}
                       className="flex-1 h-8 rounded-lg bg-amber-600/20 border border-amber-500/40 text-amber-300 text-sm font-semibold"
@@ -377,37 +399,43 @@ export default function Tables() {
                       View Session
                     </button>
                   )}
-                  {(isAdmin || (t.game_type === "ps5" && canManagePS5)) && (
+                  {t.game_type === "ps5" ? (
                     <>
-                      {t.game_type === "ps5" ? (
-                        canManagePS5 && (
-                          <button
-                            data-testid={`edit-ps5-${t.table_number}`}
-                            aria-label={`Edit PS5 station ${t.table_number}`}
-                            onClick={() => setPs5Modal({
-                              edit: t,
-                              form: {
-                                ...t,
-                                active_session: Boolean(active),
-                              },
-                            })}
-                            className="h-8 w-8 rounded-lg bg-[#1c1c1c] border border-[#262626] text-gray-300 hover:text-white flex items-center justify-center"
-                          >
-                            <Pencil className="w-4 h-4" />
-                          </button>
-                        )
-                      ) : (
-                        isAdmin && (
-                          <button
-                            data-testid={`edit-table-${t.table_number}`}
-                            onClick={() => setModal({ edit: t, form: t })}
-                            className="h-8 w-8 rounded-lg bg-[#1c1c1c] border border-[#262626] text-gray-300 hover:text-white flex items-center justify-center"
-                          >
-                            <Pencil className="w-4 h-4" />
-                          </button>
-                        )
+                      {canEditPS5Station && (
+                        <button
+                          data-testid={`edit-ps5-${t.table_number}`}
+                          aria-label={`Edit PS5 station ${t.table_number}`}
+                          onClick={() => setPs5Modal({
+                            edit: t,
+                            form: { ...t, active_session: Boolean(active) },
+                          })}
+                          className="h-8 w-8 rounded-lg bg-[#1c1c1c] border border-[#262626] text-gray-300 hover:text-white flex items-center justify-center"
+                        >
+                          <Pencil className="w-4 h-4" />
+                        </button>
                       )}
-                      {isAdmin && (
+                      {canDeletePS5Station && (
+                        <button
+                          data-testid={`delete-ps5-${t.table_number}`}
+                          onClick={() => removePS5Station(t.id)}
+                          className="h-8 w-8 rounded-lg bg-[#1c1c1c] border border-[#262626] text-gray-300 hover:text-red-400 flex items-center justify-center"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      {canEditTable && (
+                        <button
+                          data-testid={`edit-table-${t.table_number}`}
+                          onClick={() => setModal({ edit: t, form: t })}
+                          className="h-8 w-8 rounded-lg bg-[#1c1c1c] border border-[#262626] text-gray-300 hover:text-white flex items-center justify-center"
+                        >
+                          <Pencil className="w-4 h-4" />
+                        </button>
+                      )}
+                      {canDeleteTable && (
                         <button
                           data-testid={`delete-table-${t.table_number}`}
                           onClick={() => remove(t.id)}
@@ -463,9 +491,9 @@ export default function Tables() {
             {tables.filter((t) => t.status === "available").length} available
           </p>
         </div>
-        {isAdmin && (
+        {(canCreateTable || canCreatePS5Station) && (
           <div className="flex flex-wrap gap-2">
-            <button
+            {canCreateTable && <button
               data-testid="add-table-btn"
               onClick={() =>
                 setModal({
@@ -481,14 +509,14 @@ export default function Tables() {
               className="h-12 px-5 rounded-xl bg-green-700 hover:bg-green-800 text-white font-semibold flex items-center gap-2"
             >
               <Plus className="w-4 h-4" /> Add Table
-            </button>
-            <button
+            </button>}
+            {canCreatePS5Station && <button
               data-testid="add-ps5-btn"
               onClick={() => setPs5Modal(true)}
               className="h-12 px-5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-semibold flex items-center gap-2"
             >
               <Gamepad2 className="w-4 h-4" /> Add PS5
-            </button>
+            </button>}
           </div>
         )}
       </div>
@@ -566,7 +594,7 @@ export default function Tables() {
         </div>
       )}
 
-      {modal && (
+      {modal && (modal.edit ? canEditTable : canCreateTable) && (
         <Modal
           title={modal.edit ? "Edit Table" : "Add Table"}
           onClose={() => setModal(null)}
@@ -574,7 +602,7 @@ export default function Tables() {
           <TableForm initial={modal.form} onSubmit={save} />
         </Modal>
       )}
-      {ps5Modal && (
+      {ps5Modal && (ps5Modal.edit ? canEditPS5Station : canCreatePS5Station) && (
         <Modal
           title={ps5Modal.edit ? "Edit PS5 Station" : "Add PS5 Station"}
           onClose={() => setPs5Modal(null)}
@@ -585,7 +613,7 @@ export default function Tables() {
           />
         </Modal>
       )}
-      {startModal && (
+      {startModal && canStartSession && (
         <Modal
           title={`Start session on ${startModal.table_number}`}
           onClose={() => setStartModal(null)}

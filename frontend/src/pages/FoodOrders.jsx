@@ -2,10 +2,15 @@ import { useEffect, useState } from "react";
 import { Play, RefreshCw, Trash2, UtensilsCrossed } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import api, { inr, formatApiErrorDetail } from "@/lib/api";
+import { useAuth } from "@/lib/auth";
 import { toast } from "sonner";
 
 export default function FoodOrders() {
   const navigate = useNavigate();
+  const { can } = useAuth();
+  const canComplete = can("food_orders_complete");
+  const canCancel = can("food_orders_cancel");
+  const canStartTable = can("food_orders_start_table");
 
   const [orders, setOrders] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -43,6 +48,7 @@ export default function FoodOrders() {
   }, []);
 
   const cancelOrder = async (order) => {
+    if (!canCancel) return;
     if (!order?.id) {
       toast.error("This order has no valid ID. Refresh and try again.");
       return;
@@ -71,7 +77,7 @@ export default function FoodOrders() {
   };
 
   const completeFoodOnly = async () => {
-  if (!checkoutOrder) return;
+  if (!canComplete || !checkoutOrder) return;
 
   try {
     setSaving(true);
@@ -287,7 +293,7 @@ export default function FoodOrders() {
                   {/* Actions */}
 <div className="flex gap-2 lg:w-auto shrink-0">
 
-  <button
+  {canComplete && <button
     onClick={() => {
       setCheckoutOrder(order);
       setDiscount(0);
@@ -297,9 +303,9 @@ export default function FoodOrders() {
   >
     <UtensilsCrossed className="w-4 h-4" />
     Food Only
-  </button>
+  </button>}
 
-  <button
+  {canStartTable && <button
     onClick={() =>
       navigate(
         `/tables?food_order=${order.id}`
@@ -309,15 +315,15 @@ export default function FoodOrders() {
   >
     <Play className="w-4 h-4" />
     Start Table
-  </button>
+  </button>}
 
-  <button
+  {canCancel && <button
     onClick={() => cancelOrder(order)}
     className="w-10 h-10 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 hover:bg-red-500/20 flex items-center justify-center"
     title="Cancel order"
   >
     <Trash2 className="w-4 h-4" />
-  </button>
+  </button>}
 
 </div>
 
@@ -331,7 +337,7 @@ export default function FoodOrders() {
             </div>
 
       {/* Food Only Checkout */}
-      {checkoutOrder && (
+      {checkoutOrder && canComplete && (
         <div
           className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
           onClick={() => !saving && setCheckoutOrder(null)}

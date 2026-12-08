@@ -11,6 +11,7 @@ import {
   Phone,
 } from "lucide-react";
 import api, { inr } from "@/lib/api";
+import { useAuth } from "@/lib/auth";
 import { toast } from "sonner";
 
 const EMPTY_FORM = {
@@ -23,6 +24,8 @@ const EMPTY_FORM = {
 const isValidIndianMobile = (mobile) => /^[6-9]\d{9}$/.test(mobile);
 
 export default function Customers() {
+  const { can } = useAuth();
+  const canCreateCustomer = can("credit_create_customer");
   const [rows, setRows] = useState([]);
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(true);
@@ -74,6 +77,7 @@ export default function Customers() {
 
   const create = async (event) => {
     event.preventDefault();
+    if (!canCreateCustomer) return;
 
     const name = form.name.trim();
     const mobile = form.mobile.trim();
@@ -136,14 +140,14 @@ export default function Customers() {
           </p>
         </div>
 
-        <button
+        {canCreateCustomer && <button
           type="button"
           onClick={() => setShowCreate(true)}
           className="inline-flex h-10 items-center gap-2 rounded-xl bg-green-700 px-4 text-sm font-semibold hover:bg-green-600"
         >
           <Plus className="h-4 w-4" />
           Add Customer
-        </button>
+        </button>}
       </div>
 
       <div className="relative">
@@ -245,7 +249,7 @@ export default function Customers() {
         )}
       </div>
 
-      {showCreate && (
+      {showCreate && canCreateCustomer && (
         <div
           className="fixed inset-0 z-[80] flex items-center justify-center overflow-y-auto bg-black/70 p-4 backdrop-blur-sm"
           onClick={closeCreate}

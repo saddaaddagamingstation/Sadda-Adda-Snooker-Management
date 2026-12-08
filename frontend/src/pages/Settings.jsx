@@ -109,7 +109,7 @@ export default function Settings() {
     () => readPreference(ALERT_DESKTOP_KEY, false)
   );
 
-  const canManageSettings = can("manage_settings");
+  const canManageSettings = can("settings_update");
 
   useEffect(() => {
     let active = true;
@@ -357,16 +357,18 @@ export default function Settings() {
 
       <div className="flex items-center rounded-lg border border-[#303030] bg-[#0d0d0d] px-3">
         <span className="text-gray-500">₹</span>
-
-        <input
-          type="number"
-          min="0"
-          step="1"
-          value={value ?? ""}
-          onChange={(e) => setValue(path, e.target.value)}
-          disabled={!canManageSettings}
-          className="w-full h-11 bg-transparent px-2 text-white outline-none disabled:opacity-60"
-        />
+        {canManageSettings ? (
+          <input
+            type="number"
+            min="0"
+            step="1"
+            value={value ?? ""}
+            onChange={(e) => setValue(path, e.target.value)}
+            className="w-full h-11 bg-transparent px-2 text-white outline-none"
+          />
+        ) : (
+          <span className="w-full h-11 px-2 flex items-center text-gray-300">{value ?? "—"}</span>
+        )}
       </div>
     </label>
   );

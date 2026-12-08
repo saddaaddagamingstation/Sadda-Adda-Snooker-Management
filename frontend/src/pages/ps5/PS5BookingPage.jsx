@@ -5,6 +5,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import api, { formatApiErrorDetail, inr } from "@/lib/api";
+import { useAuth } from "@/lib/auth";
 import PageState from "@/components/states/PageState";
 import PageSkeleton from "@/components/states/PageSkeleton";
 
@@ -89,6 +90,9 @@ function getBookingConflict(station, start, end, bookings, activeSessions) {
 
 export default function PS5Bookings() {
   const navigate = useNavigate();
+  const { can } = useAuth();
+  const canCreateBooking = can("ps5_create_booking");
+  const canStartSession = can("sessions_start");
   const [tables, setTables] = useState([]);
   const [bookings, setBookings] = useState([]);
   const [activeSessions, setActiveSessions] = useState([]);
@@ -203,6 +207,7 @@ export default function PS5Bookings() {
   });
   const submit = async (e) => {
     e.preventDefault();
+    if (!canCreateBooking) return;
     if (!form.customer_name.trim()) return toast.error("Enter the customer name");
     if (form.phone && !/^\d{10}$/.test(form.phone)) return toast.error("Phone number must be exactly 10 digits");
     if (Number.isNaN(startAt.getTime())) return toast.error("Choose a valid date and time");
@@ -233,6 +238,7 @@ export default function PS5Bookings() {
   };
 
   const startBooking = async (booking) => {
+    if (!canStartSession) return;
     if (!window.confirm(`Start ${booking.table_number} now for ${booking.customer_name}? Early start is allowed.`)) return;
     try {
       await api.post("/sessions/start", {
@@ -266,7 +272,7 @@ export default function PS5Bookings() {
       </div>
 
       <div className="w-full min-w-0 flex justify-center">
-        <form onSubmit={submit} style={{ width: "100%", maxWidth: "1040px", marginInline: "auto" }} className="min-w-0 rounded-2xl border border-[#292929] bg-[#121212] p-5 space-y-4" id="new-booking-form">
+        {canCreateBooking && <form onSubmit={submit} style={{ width: "100%", maxWidth: "1040px", marginInline: "auto" }} className="min-w-0 rounded-2xl border border-[#292929] bg-[#121212] p-5 space-y-4" id="new-booking-form">
           <div className="flex items-center gap-2 font-semibold"><Plus className="w-4 h-4 text-green-400"/>New reservation</div>
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-x-4 gap-y-4">
             <Field label="Billing type">
@@ -311,7 +317,7 @@ export default function PS5Bookings() {
             <div className="text-xl font-bold text-green-400">{form.billing_type === "membership" ? "₹0 advance" : money(estimated)}</div>
           </div>
           <button disabled={saving || !tables.length || isPastSelection || (form.billing_type === "membership" && (membershipRemainingMinutes <= 0 || form.duration_minutes > membershipRemainingMinutes)) || (form.table_id && !!stationAvailability.find(x=>x.station.id===form.table_id)?.conflict) || (!form.table_id && !stationAvailability.some(x => !x.conflict))} className="w-full rounded-xl bg-green-700 hover:bg-green-600 disabled:opacity-50 py-2 font-semibold">{saving ? "Confirming…" : "Confirm booking"}</button>
-        </form>
+        </form>}
 
       </div>
     </main>

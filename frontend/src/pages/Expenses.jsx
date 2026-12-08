@@ -6,13 +6,16 @@ import { toast } from "sonner";
 
 const TABS = [
   { key: "list", label: "Expense List" },
-  { key: "add", label: "Add Expense" },
-  { key: "categories", label: "Categories" },
+  { key: "add", label: "Add Expense", permission: "create" },
+  { key: "categories", label: "Categories", permission: "setup" },
 ];
 
 export default function Expenses() {
   const { can } = useAuth();
-  const canManage = can("manage_expenses");
+  const canCreate = can("expenses_create");
+  const canEdit = can("expenses_edit");
+  const canDelete = can("expenses_delete");
+  const canManageSetup = can("expenses_manage_setup");
   const [tab, setTab] = useState("list");
 
   return (
@@ -26,21 +29,21 @@ export default function Expenses() {
       </div>
 
       <div className="flex gap-2 flex-wrap border-b border-[#262626]">
-        {TABS.map((t) => (
+        {TABS.filter((t) => t.key === "list" || (t.permission === "create" && canCreate) || (t.permission === "setup" && canManageSetup)).map((t) => (
           <button key={t.key} onClick={() => setTab(t.key)} data-testid={`exp-tab-${t.key}`}
             className={`px-4 py-2.5 text-sm font-semibold rounded-t-lg -mb-px border-b-2 transition-all ${tab === t.key ? "border-green-600 text-white" : "border-transparent text-gray-500 hover:text-gray-300"}`}>{t.label}</button>
         ))}
       </div>
 
-      {tab === "list" && <ExpenseList canManage={canManage} />}
-      {tab === "add" && <AddExpense canManage={canManage} onSaved={() => setTab("list")} />}
-      {tab === "categories" && <Categories canManage={canManage} />}
+      {tab === "list" && <ExpenseList canEdit={canEdit} canDelete={canDelete} />}
+      {tab === "add" && canCreate && <AddExpense canCreate={canCreate} onSaved={() => setTab("list")} />}
+      {tab === "categories" && canManageSetup && <Categories canManageSetup={canManageSetup} />}
     </div>
   );
 }
 
 /* ---------- Expense List ---------- */
-function ExpenseList({ canManage }) {
+function ExpenseList({ canEdit, canDelete }) {
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -75,6 +78,7 @@ function ExpenseList({ canManage }) {
   const total = filtered.reduce((s, e) => s + Number(e.amount || 0), 0);
 
   const remove = async (id) => {
+    if (!canDelete) return;
     if (!window.confirm("Delete this expense?")) return;
     try {
       await api.delete(`/expenses/${id}`);
@@ -141,10 +145,10 @@ function ExpenseList({ canManage }) {
                   <td className="py-2.5 px-4"><span className="text-xs uppercase px-2 py-0.5 rounded-full bg-[#1c1c1c] border border-[#262626] tracking-wider font-bold">{e.payment_method}</span></td>
                   <td className="py-2.5 px-4 text-right font-bold font-mono text-red-400">−{inr(e.amount)}</td>
                   <td className="py-2.5 px-4 text-right">
-                    {canManage && (
+                    {(canEdit || canDelete) && (
                       <div className="flex gap-1 justify-end">
-                        <button onClick={() => setEdit(e)} data-testid={`edit-exp-${e.id}`} className="w-8 h-8 rounded-lg bg-[#1c1c1c] border border-[#262626] hover:text-white text-gray-400 flex items-center justify-center"><Pencil className="w-3.5 h-3.5" /></button>
-                        <button onClick={() => remove(e.id)} data-testid={`del-exp-${e.id}`} className="w-8 h-8 rounded-lg bg-[#1c1c1c] border border-[#262626] hover:text-red-400 text-gray-400 flex items-center justify-center"><Trash2 className="w-3.5 h-3.5" /></button>
+                        {canEdit && <button onClick={() => setEdit(e)} data-testid={`edit-exp-${e.id}`} className="w-8 h-8 rounded-lg bg-[#1c1c1c] border border-[#262626] hover:text-white text-gray-400 flex items-center justify-center"><Pencil className="w-3.5 h-3.5" /></button>}
+                        {canDelete && <button onClick={() => remove(e.id)} data-testid={`del-exp-${e.id}`} className="w-8 h-8 rounded-lg bg-[#1c1c1c] border border-[#262626] hover:text-red-400 text-gray-400 flex items-center justify-center"><Trash2 className="w-3.5 h-3.5" /></button>}
                       </div>
                     )}
                   </td>
@@ -156,7 +160,7 @@ function ExpenseList({ canManage }) {
         </div>
       </div>
 
-      {edit && <EditExpenseModal expense={edit} categories={cats} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); load(); }} />}
+      {edit && canEdit && <EditExpenseModal expense={edit} categories={cats} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); load(); }} />}
       </>
       )}
     </div>
@@ -164,7 +168,7 @@ function ExpenseList({ canManage }) {
 }
 
 /* ---------- Add Expense ---------- */
-function AddExpense({ canManage, onSaved }) {
+function AddExpense({ canCreate, onSaved }) {
   const [cats, setCats] = useState({});
   const [categoriesLoading, setCategoriesLoading] = useState(true);
   const [categoriesError, setCategoriesError] = useState("");
@@ -200,7 +204,7 @@ function AddExpense({ canManage, onSaved }) {
 
   const submit = async (e) => {
     e.preventDefault();
-    if (!canManage) return toast.error("You don't have permission");
+    if (!canCreate) return;
     if (!f.category || !f.amount) return toast.error("Category and amount are required");
     try {
       await api.post("/expenses", { ...f, amount: parseFloat(f.amount) });
@@ -252,7 +256,7 @@ function AddExpense({ canManage, onSaved }) {
         )}
       </div>
       <div className="md:col-span-2">
-        <button type="submit" data-testid="save-expense" disabled={!canManage} className="h-12 px-6 rounded-xl bg-green-700 hover:bg-green-800 disabled:opacity-40 text-white font-semibold">Save Expense</button>
+        <button type="submit" data-testid="save-expense" className="h-12 px-6 rounded-xl bg-green-700 hover:bg-green-800 disabled:opacity-40 text-white font-semibold">Save Expense</button>
       </div>
       <style>{`.form-input{display:block;box-sizing:border-box;width:100%;min-width:0;max-width:100%;height:44px;padding:0 14px;border-radius:10px;background:#0f0f0f;border:1px solid #262626;color:#fff;outline:none}.form-input:focus{border-color:#15803d}`}</style>
     </form>
@@ -260,7 +264,7 @@ function AddExpense({ canManage, onSaved }) {
 }
 
 /* ---------- Categories ---------- */
-function Categories({ canManage }) {
+function Categories({ canManageSetup }) {
   const [categories, setCategories] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -295,6 +299,7 @@ function Categories({ canManage }) {
   }, []);
 
   async function addCategory() {
+    if (!canManageSetup) return;
     const name = categoryName.trim();
 
     if (!name) {
@@ -319,6 +324,7 @@ function Categories({ canManage }) {
   }
 
   async function updateCategory() {
+    if (!canManageSetup) return;
     const name = categoryName.trim();
 
     if (!name) {
@@ -346,6 +352,7 @@ function Categories({ canManage }) {
   }
 
   async function archiveCategory(category) {
+    if (!canManageSetup) return;
     const confirmed = window.confirm(
       `Archive "${category.name}"?\n\nExisting expenses will remain safe, but this category will no longer appear for new expenses.`
     );
@@ -368,6 +375,7 @@ function Categories({ canManage }) {
   }
 
   async function addSubcategory() {
+    if (!canManageSetup) return;
     const name = subcategoryName.trim();
 
     if (!name) {
@@ -395,6 +403,7 @@ function Categories({ canManage }) {
   }
 
   async function updateSubcategory() {
+    if (!canManageSetup) return;
     const name = subcategoryName.trim();
 
     if (!name) {
@@ -424,6 +433,7 @@ function Categories({ canManage }) {
   }
 
   async function archiveSubcategory(category, subcategory) {
+    if (!canManageSetup) return;
     const confirmed = window.confirm(
       `Archive "${subcategory.name}"?`
     );
@@ -448,12 +458,14 @@ function Categories({ canManage }) {
   }
 
   function openEditCategory(category) {
+    if (!canManageSetup) return;
     setEditingCategory(category);
     setCategoryName(category.name);
     setMenuOpen(null);
   }
 
   function openEditSubcategory(category, subcategory) {
+    if (!canManageSetup) return;
     setEditingSubcategory({
       ...subcategory,
       categoryId: category.id,
@@ -517,7 +529,7 @@ function Categories({ canManage }) {
           </p>
         </div>
 
-        <button
+        {canManageSetup && <button
           type="button"
           onClick={() => {
             setCategoryName("");
@@ -527,7 +539,7 @@ function Categories({ canManage }) {
         >
           <Plus size={16} />
           Add Category
-        </button>
+        </button>}
       </div>
 
       {/* Search */}
@@ -581,7 +593,7 @@ function Categories({ canManage }) {
                   </div>
 
                   <div className="relative">
-                    <button
+                    {canManageSetup && <button
                       type="button"
                       onClick={() =>
                         setMenuOpen(
@@ -593,9 +605,9 @@ function Categories({ canManage }) {
                       className="rounded-lg p-2 text-slate-500 hover:bg-slate-800 hover:text-white"
                     >
                       <MoreVertical size={17} />
-                    </button>
+                    </button>}
 
-                    {menuOpen === category.id && (
+                    {canManageSetup && menuOpen === category.id && (
                       <div className="absolute right-0 z-20 mt-1 w-44 overflow-hidden rounded-xl border border-slate-800 bg-slate-950 shadow-xl">
                         <button
                           type="button"
@@ -652,7 +664,7 @@ function Categories({ canManage }) {
                           {subcategory.name}
                         </span>
 
-                        <div className="flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100">
+                        {canManageSetup && <div className="flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100">
                           <button
                             type="button"
                             onClick={() =>
@@ -680,14 +692,14 @@ function Categories({ canManage }) {
                           >
                             <Trash2 size={14} />
                           </button>
-                        </div>
+                        </div>}
                       </div>
                     ))
                   )}
                 </div>
 
                 {/* Add subcategory */}
-                <button
+                {canManageSetup && <button
                   type="button"
                   onClick={() => {
                     setShowAddSubcategory(category);
@@ -697,7 +709,7 @@ function Categories({ canManage }) {
                 >
                   <Plus size={15} />
                   Add sub-category
-                </button>
+                </button>}
               </div>
             );
           })}
@@ -705,7 +717,7 @@ function Categories({ canManage }) {
       )}
 
       {/* Add Category Modal */}
-      {showAddCategory && (
+      {showAddCategory && canManageSetup && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
           <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-950 p-5 shadow-2xl">
             <h3 className="text-lg font-semibold text-white">
@@ -755,7 +767,7 @@ function Categories({ canManage }) {
       )}
 
       {/* Edit Category Modal */}
-      {editingCategory && (
+      {editingCategory && canManageSetup && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
           <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-950 p-5 shadow-2xl">
             <h3 className="text-lg font-semibold text-white">
@@ -806,7 +818,7 @@ function Categories({ canManage }) {
       )}
 
       {/* Add Subcategory Modal */}
-      {showAddSubcategory && (
+      {showAddSubcategory && canManageSetup && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
           <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-950 p-5 shadow-2xl">
             <h3 className="text-lg font-semibold text-white">
@@ -860,7 +872,7 @@ function Categories({ canManage }) {
       )}
 
       {/* Edit Subcategory Modal */}
-      {editingSubcategory && (
+      {editingSubcategory && canManageSetup && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
           <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-950 p-5 shadow-2xl">
             <h3 className="text-lg font-semibold text-white">

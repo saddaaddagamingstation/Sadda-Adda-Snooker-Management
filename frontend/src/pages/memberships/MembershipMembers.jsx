@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import PhoneInput from "react-phone-input-2";
 import "react-phone-input-2/lib/style.css";
 import api, { formatApiErrorDetail } from "@/lib/api";
+import { useAuth } from "@/lib/auth";
 import PageState from "@/components/states/PageState";
 import PageSkeleton from "@/components/states/PageSkeleton";
 
@@ -66,6 +67,10 @@ const getMembershipStatus = (m) => {
 };
 
 export default function MembershipMembers() {
+  const { can } = useAuth();
+  const canCreate = can("memberships_create_member");
+  const canEdit = can("memberships_edit_member");
+  const canDelete = can("memberships_delete_member");
   const [params, setParams] = useSearchParams();
 
   const [members, setMembers] = useState([]);
@@ -73,10 +78,11 @@ export default function MembershipMembers() {
   const [loadError, setLoadError] = useState(null);
   const [packages, setPackages] = useState([]);
   const [form, setForm] = useState(empty);
-  const [show, setShow] = useState(params.get("add") === "1");
+  const [show, setShow] = useState(params.get("add") === "1" && canCreate);
   const [search, setSearch] = useState("");
   const [saving, setSaving] = useState(false);
   const [statusFilter, setStatusFilter] = useState("all");
+  const [sortOrder, setSortOrder] = useState("newest");
   const [editing, setEditing] = useState(null);
   const [editForm, setEditForm] = useState({
     member_name: "",
@@ -115,15 +121,21 @@ export default function MembershipMembers() {
 
   useEffect(() => {
     load();
+    if (params.get("add") === "1" && !canCreate) {
+      setShow(false);
+      setParams({});
+    }
   }, []);
 
   const open = () => {
+    if (!canCreate) return;
     setShow(true);
     setParams({ add: "1" });
   };
 
   const save = async (e) => {
     e.preventDefault();
+    if (!canCreate) return;
     setSaving(true);
 
     try {
@@ -146,6 +158,7 @@ export default function MembershipMembers() {
   };
 
   const startEdit = (m) => {
+    if (!canEdit) return;
     setEditing(m);
 
     setEditForm({
@@ -157,6 +170,7 @@ export default function MembershipMembers() {
 
   const saveEdit = async (e) => {
     e.preventDefault();
+    if (!canEdit) return;
 
     try {
       await api.put(`/membership-admin/members/${editing.id}`, editForm);
@@ -170,6 +184,7 @@ export default function MembershipMembers() {
   };
 
   const deleteMember = async (m) => {
+    if (!canDelete) return;
     if (
       !window.confirm(
         `Remove ${m.member_name} from the member directory? Historical game records will be preserved.`,
@@ -215,14 +230,10 @@ export default function MembershipMembers() {
       return matchesSearch && matchesStatus;
     })
     .sort((a, b) => {
-      const dateA = new Date(a.expires_at || 0).getTime();
-      const dateB = new Date(b.expires_at || 0).getTime();
+      const dateA = new Date(a.activated_at || a.created_at || a.expires_at || 0).getTime();
+      const dateB = new Date(b.activated_at || b.created_at || b.expires_at || 0).getTime();
 
-      if (statusFilter === "expired") {
-        return dateB - dateA;
-      }
-
-      return dateA - dateB;
+      return sortOrder === "newest" ? dateB - dateA : dateA - dateB;
     });
 
   if (loading && !members.length) return <PageSkeleton />;
@@ -241,16 +252,16 @@ export default function MembershipMembers() {
           </p>
         </div>
 
-        <button
+        {canCreate && <button
           onClick={open}
           className="bg-green-700 hover:bg-green-800 rounded-lg px-4 py-3 font-semibold flex gap-2"
         >
           <Plus className="w-4 h-4" />
           Add Member
-        </button>
+        </button>}
       </div>
 
-      {show && (
+      {show && canCreate && (
         <form
           onSubmit={save}
           className="rounded-2xl border border-[#303030] bg-[#141414] p-5 grid sm:grid-cols-2 gap-4"
@@ -346,7 +357,7 @@ export default function MembershipMembers() {
           </div>
         </form>
       )}
-      {editing && (
+      {editing && canEdit && (
         <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
           <form
             onSubmit={saveEdit}
@@ -452,25 +463,37 @@ export default function MembershipMembers() {
       </div>
 
       {/* Membership Filters */}
-      <div className="flex flex-wrap gap-2">
-        {filters.map((f) => {
-          const selected = statusFilter === f.id;
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap gap-2">
+          {filters.map((f) => {
+            const selected = statusFilter === f.id;
 
-          return (
-            <button
-              key={f.id}
-              onClick={() => setStatusFilter(f.id)}
-              className={`rounded-lg px-4 py-2 text-sm font-semibold border transition-colors ${
-                selected
-                  ? "bg-green-700 border-green-700 text-white"
-                  : "bg-[#141414] border-[#303030] text-gray-400 hover:border-gray-500 hover:text-white"
-              }`}
-            >
-              {f.label}
-              <span className="ml-2 opacity-80">{counts[f.id]}</span>
-            </button>
-          );
-        })}
+            return (
+              <button
+                key={f.id}
+                onClick={() => setStatusFilter(f.id)}
+                className={`rounded-lg px-4 py-2 text-sm font-semibold border transition-colors ${
+                  selected
+                    ? "bg-green-700 border-green-700 text-white"
+                    : "bg-[#141414] border-[#303030] text-gray-400 hover:border-gray-500 hover:text-white"
+                }`}
+              >
+                {f.label}
+                <span className="ml-2 opacity-80">{counts[f.id]}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <select
+          value={sortOrder}
+          onChange={(e) => setSortOrder(e.target.value)}
+          aria-label="Sort members"
+          className="rounded-lg px-3 py-2 text-sm font-semibold bg-[#141414] border border-[#303030] text-gray-200 hover:border-gray-500 focus:border-green-700 outline-none cursor-pointer"
+        >
+          <option value="newest">Newest first</option>
+          <option value="oldest">Oldest first</option>
+        </select>
       </div>
 
       {/* Members Table */}
@@ -548,21 +571,21 @@ export default function MembershipMembers() {
                   </td>
                   <td className="p-3">
                     <div className="flex items-center gap-2">
-                      <button
+                      {canEdit && <button
                         onClick={() => startEdit(m)}
                         title="Edit member"
                         className="p-2 rounded-lg bg-[#262626] hover:bg-blue-900/40 text-blue-400"
                       >
                         <Pencil className="w-4 h-4" />
-                      </button>
+                      </button>}
 
-                      <button
+                      {canDelete && <button
                         onClick={() => deleteMember(m)}
                         title="Remove member"
                         className="p-2 rounded-lg bg-[#262626] hover:bg-red-900/40 text-red-400"
                       >
                         <Trash2 className="w-4 h-4" />
-                      </button>
+                      </button>}
                     </div>
                   </td>
                 </tr>

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Plus, Pencil, Trash2, X, Package, Power } from "lucide-react";
 import api, { inr, formatApiErrorDetail } from "@/lib/api";
+import { useAuth } from "@/lib/auth";
 import PageState from "@/components/states/PageState";
 import PageSkeleton from "@/components/states/PageSkeleton";
 
@@ -16,6 +17,8 @@ const EMPTY_FORM = {
 };
 
 export default function MembershipPackages() {
+  const { can } = useAuth();
+  const canManagePackages = can("memberships_manage_packages");
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
@@ -43,12 +46,14 @@ export default function MembershipPackages() {
   useEffect(() => { load(); }, [load]);
 
   const openCreate = () => {
+    if (!canManagePackages) return;
     setEditing(null);
     setForm(EMPTY_FORM);
     setModalOpen(true);
   };
 
   const openEdit = (pkg) => {
+    if (!canManagePackages) return;
     setEditing(pkg);
     setForm({
       name: pkg.name || "",
@@ -66,6 +71,7 @@ export default function MembershipPackages() {
 
   const savePackage = async (event) => {
     event.preventDefault();
+    if (!canManagePackages) return;
     const payload = {
       name: form.name.trim(),
       price: Number(form.price),
@@ -101,6 +107,7 @@ export default function MembershipPackages() {
   };
 
   const deletePackage = async (pkg) => {
+    if (!canManagePackages) return;
     const confirmed = window.confirm(
       `Delete “${pkg.name}”? This cannot be undone. Packages already assigned to members cannot be deleted; deactivate those instead.`
     );
@@ -119,6 +126,7 @@ export default function MembershipPackages() {
   };
 
   const toggleActive = async (pkg) => {
+    if (!canManagePackages) return;
     const action = pkg.is_active === false ? "activate" : "deactivate";
     try {
       await api.post(`/membership-admin/packages/${pkg.id}/${action}`);
@@ -137,9 +145,9 @@ export default function MembershipPackages() {
           <h2 className="text-3xl font-bold">Membership Packages</h2>
           <p className="text-gray-400 mt-2">Configure fixed PS5 membership plans, package price and daily play limits.</p>
         </div>
-        <button onClick={openCreate} className="inline-flex items-center justify-center gap-2 rounded-xl bg-green-500 px-4 py-3 text-sm font-semibold text-black hover:bg-green-400">
+        {canManagePackages && <button onClick={openCreate} className="inline-flex items-center justify-center gap-2 rounded-xl bg-green-500 px-4 py-3 text-sm font-semibold text-black hover:bg-green-400">
           <Plus size={17} /> Add Package
-        </button>
+        </button>}
       </div>
 
       {loading && !items.length ? (
@@ -151,7 +159,7 @@ export default function MembershipPackages() {
           <Package className="mx-auto mb-3 text-gray-500" size={30} />
           <p className="font-semibold">No membership packages yet</p>
           <p className="mt-1 text-sm text-gray-500">Create your first package to make it available when adding members.</p>
-          <button onClick={openCreate} className="mt-5 rounded-lg bg-green-500 px-4 py-2 text-sm font-semibold text-black">Create package</button>
+          {canManagePackages && <button onClick={openCreate} className="mt-5 rounded-lg bg-green-500 px-4 py-2 text-sm font-semibold text-black">Create package</button>}
         </div>
       ) : (
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -172,21 +180,21 @@ export default function MembershipPackages() {
                 {p.description ? <div className="pt-2 text-gray-500">{p.description}</div> : null}
               </div>
               <div className="mt-5 flex flex-wrap gap-2 border-t border-white/10 pt-4">
-                <button onClick={() => openEdit(p)} className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 px-3 py-2 text-xs text-gray-200 hover:bg-white/5">
+                {canManagePackages && <button onClick={() => openEdit(p)} className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 px-3 py-2 text-xs text-gray-200 hover:bg-white/5">
                   <Pencil size={13} /> Edit
-                </button>
-                <button onClick={() => toggleActive(p)} className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 px-3 py-2 text-xs text-gray-200 hover:bg-white/5">
+                </button>}
+                {canManagePackages && <button onClick={() => toggleActive(p)} className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 px-3 py-2 text-xs text-gray-200 hover:bg-white/5">
                   <Power size={13} /> {p.is_active === false ? "Activate" : "Deactivate"}
-                </button>
-                <button onClick={() => deletePackage(p)} disabled={deletingId === p.id} className="inline-flex items-center gap-1.5 rounded-lg border border-red-500/20 px-3 py-2 text-xs text-red-400 hover:bg-red-500/10 disabled:opacity-50">
+                </button>}
+                {canManagePackages && <button onClick={() => deletePackage(p)} disabled={deletingId === p.id} className="inline-flex items-center gap-1.5 rounded-lg border border-red-500/20 px-3 py-2 text-xs text-red-400 hover:bg-red-500/10 disabled:opacity-50">
                   <Trash2 size={13} /> {deletingId === p.id ? "Deleting…" : "Delete"}
-                </button>
+                </button>}
               </div>
             </div>
           ))}
         </div>
       )}
-      {modalOpen && (
+      {modalOpen && canManagePackages && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center overflow-hidden bg-black/75 p-3 sm:p-4"
           onMouseDown={(e) => {

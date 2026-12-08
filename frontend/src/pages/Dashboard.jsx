@@ -171,6 +171,10 @@ export default function Dashboard() {
   const [loadError, setLoadError] = useState(false);
 
   const showRevenue = can("view_revenue");
+  const canCreateFoodOrder = can("food_orders_create");
+  const canStartSession = can("sessions_start");
+  const canViewTables = can("view_tables");
+  const canViewSessions = can("view_sessions");
 
   const load = async () => {
     try {
@@ -242,41 +246,41 @@ export default function Dashboard() {
 
         {/* Responsive Quick Actions */}
         <div className="grid grid-cols-2 xl:grid-cols-4 gap-2 sm:gap-3 w-full">
-          <button
+          {canCreateFoodOrder && <button
             onClick={() => setShowAddFood(true)}
             className="w-full min-w-0 h-auto min-h-12 px-2 sm:px-5 py-3 rounded-xl border border-[#333] bg-[#141414] hover:bg-[#1c1c1c] text-white font-semibold flex items-center justify-center gap-2 transition-all text-xs sm:text-base text-center"
             data-testid="add-food-btn"
           >
             <UtensilsCrossed className="w-4 h-4 shrink-0" />
             <span>Add Food</span>
-          </button>
+          </button>}
 
-          <Link
+          {canViewTables && canStartSession && <Link
             to="/tables?type=tables"
             className="w-full min-w-0 min-h-12 px-2 sm:px-5 py-3 rounded-xl bg-green-700 hover:bg-green-800 text-white font-semibold flex items-center justify-center gap-2 transition-all text-xs sm:text-base text-center"
             data-testid="quick-start-table-btn"
           >
             <Play className="w-4 h-4 shrink-0" />
             <span>Start Table</span>
-          </Link>
+          </Link>}
 
-          <Link
+          {canViewTables && canStartSession && <Link
             to="/tables?type=ps5"
             className="w-full min-w-0 min-h-12 px-2 sm:px-5 py-3 rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-semibold flex items-center justify-center gap-2 transition-all text-xs sm:text-base text-center"
             data-testid="quick-start-ps5-btn"
           >
             <Gamepad2 className="w-4 h-4 shrink-0" />
             <span>Start PS5</span>
-          </Link>
+          </Link>}
 
-          <Link
+          {canViewSessions && <Link
             to="/sessions"
             className="w-full min-w-0 min-h-12 px-2 sm:px-5 py-3 rounded-xl border border-[#333] bg-[#141414] hover:bg-[#1c1c1c] text-white font-semibold flex items-center justify-center gap-2 transition-all text-xs sm:text-base text-center"
             data-testid="view-sessions-btn"
           >
             <Activity className="w-4 h-4 shrink-0" />
             <span>View Sessions</span>
-          </Link>
+          </Link>}
         </div>
       </div>
 
@@ -635,10 +639,10 @@ export default function Dashboard() {
       </div>
 
       {/* Add Food Modal */}
-      <AddFoodModal
+      {canCreateFoodOrder && <AddFoodModal
         open={showAddFood}
         onClose={() => setShowAddFood(false)}
-      />
+      />}
     </div>
   );
 }

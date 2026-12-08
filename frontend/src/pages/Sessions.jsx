@@ -188,6 +188,12 @@ function countdownColor(session) {
 export default function Sessions() {
   const [sessions, setSessions] = useState([]);
   const { can } = useAuth();
+  const canPause = can("sessions_pause");
+  const canResume = can("sessions_resume");
+  const canExtend = can("sessions_extend");
+  const canEnd = can("sessions_end");
+  const canAddSnacks = can("sessions_add_snacks");
+  const canRemoveSnacks = can("sessions_remove_snacks");
   const [snacks, setSnacks] = useState([]);
   const [, setTick] = useState(0);
   const [addSnack, setAddSnack] = useState(null); // session
@@ -200,6 +206,7 @@ export default function Sessions() {
   const [frameEndPausedSessionId, setFrameEndPausedSessionId] = useState(null);
   const [clearSessionTarget, setClearSessionTarget] = useState(null);
   const [exhaustionTarget, setExhaustionTarget] = useState(null);
+  const [exhaustionDuration, setExhaustionDuration] = useState(30);
   const [timerPromptTarget, setTimerPromptTarget] = useState(null);
   const dismissedExhaustionIdRef = useRef(null);
   const dismissedTimerPromptIdRef = useRef(null);
@@ -216,9 +223,24 @@ export default function Sessions() {
     if (pendingTimerPrompts.length === 0) dismissedTimerPromptIdRef.current = null;
     const timerPrompt = pendingTimerPrompts.find((x) => x.id !== dismissedTimerPromptIdRef.current);
     setTimerPromptTarget(timerPrompt || null);
-    const exhausted = (s.data || []).find((x) => x.membership_exhausted && x.id !== dismissedExhaustionIdRef.current);
+    const exhausted = (s.data || []).find((x) =>
+      x.billing_type === "membership" &&
+      x.game_type === "ps5" &&
+      x.membership_exhausted &&
+      (
+        x.membership_state?.is_expired ||
+        Number(x.membership_state?.remaining_seconds_today || 0) <= 0 ||
+        Number(x.membership_state?.remaining_total_seconds || 0) <= 0
+      ) &&
+      x.id !== dismissedExhaustionIdRef.current
+    );
     if (exhausted) setExhaustionTarget(exhausted);
-    else setExhaustionTarget(null);
+    else {
+      setExhaustionTarget(null);
+      if (!(s.data || []).some((x) => x.membership_exhausted)) {
+        dismissedExhaustionIdRef.current = null;
+      }
+    }
   };
   useEffect(() => {
     load();
@@ -231,6 +253,7 @@ export default function Sessions() {
   }, []);
 
   const addSnackToSession = async (sessionId, snackId, qty) => {
+    if (!canAddSnacks) return;
     try {
       await api.post(`/sessions/${sessionId}/snacks`, {
         snack_id: snackId,
@@ -249,6 +272,7 @@ export default function Sessions() {
   };
 
   const removeSnack = async (sessionId, idx) => {
+    if (!canRemoveSnacks) return;
     try {
       await api.delete(`/sessions/${sessionId}/snacks/${idx}`);
       load();
@@ -258,6 +282,7 @@ export default function Sessions() {
   };
 
   const handlePauseResume = async (session) => {
+    if (session.is_paused ? !canResume : !canPause) return;
     try {
       // Frame tracking applies only to traditional elapsed-time sessions.
       // Membership, Pool, PS5, and timed sessions can pause/resume directly.
@@ -288,6 +313,7 @@ export default function Sessions() {
   };
 
   const continueTimer = async (session) => {
+    if (!canResume) return;
     try {
       await api.post(`/sessions/${session.id}/timer/continue`);
       toast.success("Count-up timer started · ₹5 per minute");
@@ -300,6 +326,7 @@ export default function Sessions() {
   };
 
   const extendTimer = async (session, durationMinutes) => {
+    if (!canExtend) return;
     try {
       await api.post(`/sessions/${session.id}/timer/extend`, { duration_minutes: durationMinutes });
       toast.success(`${durationMinutes}-minute timer started`);
@@ -312,12 +339,14 @@ export default function Sessions() {
   };
 
   const endExpiredTimer = async (session) => {
+    if (!canEnd) return;
     dismissedTimerPromptIdRef.current = session.id;
     setTimerPromptTarget(null);
     await openEndModal(session);
   };
 
   const clearSession = async (sessionId) => {
+    if (!can("sessions_clear")) return;
     try {
       await api.delete(`/sessions/${sessionId}`);
 
@@ -332,6 +361,7 @@ export default function Sessions() {
   };
 
   const openEndModal = async (session) => {
+    if (!canEnd) return;
     try {
       // Remember whether BILLING caused the pause.
       // If the session was already paused because the frame ended
@@ -395,6 +425,7 @@ export default function Sessions() {
     snapshot,
     creditDetails,
   ) => {
+    if (!canEnd) return;
     try {
       let data;
       if (creditDetails) {
@@ -653,29 +684,29 @@ export default function Sessions() {
                       </span>
                       <div className="flex items-center gap-3">
                         <span className="font-mono">{inr(it.subtotal)}</span>
-                        <button
+                        {canRemoveSnacks && <button
                           onClick={() => removeSnack(s.id, i)}
                           className="text-gray-500 hover:text-red-400"
                           data-testid={`remove-snack-${i}`}
                         >
                           <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        </button>}
                       </div>
                     </div>
                   ))}
                 </div>
               </div>
               <div className="p-6 pt-2 flex gap-3">
-                <button
+                {canAddSnacks && <button
                   onClick={() => setAddSnack(s)}
                   data-testid={`add-snack-${s.table_number}`}
                   className="flex-1 h-11 rounded-xl bg-[#1c1c1c] hover:bg-[#262626] border border-[#262626] text-white font-semibold flex items-center justify-center gap-2"
                 >
                   <Plus className="w-4 h-4" />
                   Add Snack
-                </button>
+                </button>}
 
-                <button
+                {((s.is_paused && canResume) || (!s.is_paused && canPause)) && <button
                   onClick={() => handlePauseResume(s)}
                   data-testid={`pause-session-${s.table_number}`}
                   className="flex-1 h-11 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/40 text-amber-300 font-semibold flex items-center justify-center gap-2"
@@ -691,9 +722,9 @@ export default function Sessions() {
                       {s.game_timer_enabled || s.current_frame || s.billing_type === "membership" || s.game_type === "pool" || s.game_type === "ps5" ? "Pause" : "Start Frame First"}
                     </>
                   )}
-                </button>
+                </button>}
 
-                {can("clear_session") && (
+                {can("sessions_clear") && (
                   <button
                     onClick={() => setClearSessionTarget(s)}
                     data-testid={`clear-session-${s.table_number}`}
@@ -704,7 +735,7 @@ export default function Sessions() {
                   </button>
                 )}
 
-                <button
+                {canEnd && <button
                   onClick={async () => {
                     try {
                       await openEndModal(s);
@@ -719,10 +750,10 @@ export default function Sessions() {
                 >
                   <Square className="w-4 h-4" />
                   End & Bill
-                </button>
+                </button>}
               </div>
 
-              {timerPromptTarget?.id === s.id && (
+              {timerPromptTarget?.id === s.id && (canExtend || canResume || canEnd) && (
                 <div className="absolute inset-0 z-[75] bg-black/65 backdrop-blur-sm flex items-center justify-center p-4">
                   <div className="w-full max-w-md rounded-2xl border border-amber-500/40 bg-[#141414] p-6 space-y-4 shadow-2xl">
                     <div className="text-xs uppercase tracking-[0.2em] text-amber-400 font-bold">Timer completed</div>
@@ -731,21 +762,21 @@ export default function Sessions() {
                       The selected time has ended. Billing for this block is frozen. Ask the customer whether they want to stop or continue.
                     </p>
                     <div className="grid grid-cols-2 gap-3">
-                      <button onClick={() => extendTimer(timerPromptTarget, 30)} className="h-11 rounded-xl bg-green-700 hover:bg-green-800 text-white font-semibold">
+                      {canExtend && <button onClick={() => extendTimer(timerPromptTarget, 30)} className="h-11 rounded-xl bg-green-700 hover:bg-green-800 text-white font-semibold">
                         Add 30 min
-                      </button>
-                      <button onClick={() => extendTimer(timerPromptTarget, 60)} className="h-11 rounded-xl bg-green-700 hover:bg-green-800 text-white font-semibold">
+                      </button>}
+                      {canExtend && <button onClick={() => extendTimer(timerPromptTarget, 60)} className="h-11 rounded-xl bg-green-700 hover:bg-green-800 text-white font-semibold">
                         Add 60 min
-                      </button>
+                      </button>}
                     </div>
-                    {timerPromptTarget.game_type !== "pool" && (
+                    {canResume && timerPromptTarget.game_type !== "pool" && (
                       <button onClick={() => continueTimer(timerPromptTarget)} className="w-full h-11 rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-200 font-semibold">
                         Continue normally · ₹5/min
                       </button>
                     )}
-                    <button onClick={() => endExpiredTimer(timerPromptTarget)} className="w-full h-11 rounded-xl bg-red-900/50 hover:bg-red-900/70 border border-red-800 text-red-100 font-semibold">
+                    {canEnd && <button onClick={() => endExpiredTimer(timerPromptTarget)} className="w-full h-11 rounded-xl bg-red-900/50 hover:bg-red-900/70 border border-red-800 text-red-100 font-semibold">
                       Stop and generate bill
-                    </button>
+                    </button>}
                   </div>
                 </div>
               )}
@@ -755,30 +786,47 @@ export default function Sessions() {
       </div>
 
 
-      {exhaustionTarget && (
+      {exhaustionTarget && (canResume || canEnd) && (
         <div className="fixed inset-0 z-[70] bg-black/80 flex items-center justify-center p-4">
           <div className="w-full max-w-md rounded-2xl border border-amber-500/40 bg-[#141414] p-6 space-y-4">
-            <h3 className="text-xl font-bold text-amber-300">Daily membership time finished</h3>
+            <h3 className="text-xl font-bold text-amber-300">
+              {exhaustionTarget.membership_state?.is_expired
+                ? "Membership expired"
+                : Number(exhaustionTarget.membership_state?.remaining_total_seconds || 0) <= 0
+                  ? "Membership credits finished"
+                  : "Daily membership time finished"}
+            </h3>
             <p className="text-sm text-gray-300">
-              {exhaustionTarget.membership_state?.member_name || exhaustionTarget.customer_name || "Member"} has used today's membership allowance on Table {exhaustionTarget.table_number}.
-              The membership timer is paused. Choose how to proceed.
+              {exhaustionTarget.membership_state?.member_name || exhaustionTarget.customer_name || "Member"}'s PS5 membership allowance is exhausted on Table {exhaustionTarget.table_number}. The session is paused. Choose a paid PS5 time block or stop and close.
             </p>
             <div className="flex gap-3">
-              <button
-                className="flex-1 h-11 rounded-xl bg-green-700 hover:bg-green-800 text-white font-semibold"
-                onClick={async () => {
-                  try {
-                    dismissedExhaustionIdRef.current = exhaustionTarget.id;
-                    await api.post(`/sessions/${exhaustionTarget.id}/continue-normal`);
-                    toast.success("Membership finished. Normal billing started.");
-                    setExhaustionTarget(null);
-                    await load();
-                  } catch (e) {
-                    toast.error(formatApiErrorDetail(e.response?.data?.detail));
-                  }
-                }}
-              >Continue with normal billing</button>
-              <button
+              {canResume && exhaustionTarget.game_type === "ps5" && !exhaustionTarget.membership_state?.is_expired && Number(exhaustionTarget.membership_state?.remaining_total_seconds || 0) > 0 && <>
+                <select
+                  value={exhaustionDuration}
+                  onChange={(e) => setExhaustionDuration(Number(e.target.value))}
+                  className="h-11 rounded-xl bg-[#222] border border-[#444] px-3 text-white"
+                  aria-label="Paid PS5 time"
+                >
+                  {[30, 60, 90, 120].map((minutes) => <option key={minutes} value={minutes}>{minutes} min</option>)}
+                </select>
+                <button
+                  className="flex-1 h-11 rounded-xl bg-green-700 hover:bg-green-800 text-white font-semibold"
+                  onClick={async () => {
+                    try {
+                      dismissedExhaustionIdRef.current = exhaustionTarget.id;
+                      await api.post(`/sessions/${exhaustionTarget.id}/continue-normal`, {
+                        duration_minutes: exhaustionDuration
+                      });
+                      toast.success(`${exhaustionDuration} minutes of paid PS5 time started.`);
+                      setExhaustionTarget(null);
+                      await load();
+                    } catch (e) {
+                      toast.error(formatApiErrorDetail(e.response?.data?.detail));
+                    }
+                  }}
+                >Continue with paid PS5 time</button>
+              </>}
+              {canEnd && <button
                 className="flex-1 h-11 rounded-xl border border-[#444] bg-[#222] text-white font-semibold"
                 onClick={async () => {
                   const target = exhaustionTarget;
@@ -787,13 +835,13 @@ export default function Sessions() {
                   try { await openEndModal(target); }
                   catch (e) { toast.error(formatApiErrorDetail(e.response?.data?.detail)); }
                 }}
-              >Stop and close</button>
+              >Stop and close</button>}
             </div>
           </div>
         </div>
       )}
 
-      {addSnack && (
+      {addSnack && canAddSnacks && (
         <Modal
           title={`Add snack · Table ${addSnack.table_number}`}
           onClose={() => setAddSnack(null)}
@@ -877,7 +925,7 @@ export default function Sessions() {
         />
       )}
 
-      {clearSessionTarget && (
+      {clearSessionTarget && can("sessions_clear") && (
         <Modal
           title="Clear Session?"
           onClose={() => setClearSessionTarget(null)}
@@ -916,7 +964,7 @@ export default function Sessions() {
           </div>
         </Modal>
       )}
-      {endModal && (
+      {endModal && canEnd && (
         <Modal
           title="End session & generate bill"
           onClose={async () => {
