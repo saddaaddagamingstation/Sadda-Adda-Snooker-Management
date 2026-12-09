@@ -15,6 +15,35 @@
     const [checkoutOpen, setCheckoutOpen] = useState(false);
     const [discount, setDiscount] = useState(0);
     const [paymentMethod, setPaymentMethod] = useState("UPI");
+    const [billingType, setBillingType] = useState("normal");
+    const [customerSearch, setCustomerSearch] = useState("");
+    const [customerResults, setCustomerResults] = useState([]);
+    const [selectedCustomer, setSelectedCustomer] = useState(null);
+    const [customerLoading, setCustomerLoading] = useState(false);
+    const [paymentNow, setPaymentNow] = useState(false);
+    const [paymentReceived, setPaymentReceived] = useState("");
+    const [creditIdempotencyKey, setCreditIdempotencyKey] = useState(() => globalThis.crypto?.randomUUID?.() || `food-credit-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+
+    useEffect(() => {
+      const query = customerSearch.trim();
+      if (!checkoutOpen || billingType !== "credit" || query.length < 2 || selectedCustomer) {
+        setCustomerResults([]);
+        return undefined;
+      }
+      let cancelled = false;
+      const timer = setTimeout(async () => {
+        try {
+          setCustomerLoading(true);
+          const response = await api.get("/credit/customers", { params: { search: query, limit: 12 } });
+          if (!cancelled) setCustomerResults(Array.isArray(response.data) ? response.data : []);
+        } catch (error) {
+          if (!cancelled) toast.error(formatApiErrorDetail(error.response?.data?.detail) || "Customer search failed");
+        } finally {
+          if (!cancelled) setCustomerLoading(false);
+        }
+      }, 250);
+      return () => { cancelled = true; clearTimeout(timer); };
+    }, [checkoutOpen, billingType, customerSearch, selectedCustomer]);
 
     useEffect(() => {
       if (!open) return;
@@ -108,10 +137,27 @@
       });
     };
 
+    const previousDue = Number(selectedCustomer?.outstanding ?? selectedCustomer?.current_balance ?? selectedCustomer?.balance ?? 0);
+    const previousAdvance = Number(selectedCustomer?.advance ?? selectedCustomer?.advance_balance ?? 0);
+    const finalTotal = Math.max(total - Number(discount || 0), 0);
+    const received = paymentNow ? Math.max(0, Number(paymentReceived || 0)) : 0;
+    const totalDueBeforePayment = previousDue + finalTotal;
+    const dueAfterPayment = Math.max(0, totalDueBeforePayment - received);
+    const advanceAfterPayment = previousAdvance + Math.max(0, received - totalDueBeforePayment);
+    const changeDue = Math.max(0, received - totalDueBeforePayment);
+
     // Food Only is a completed sale, not a pending table order.
     const completeFoodOnly = async () => {
       if (cartItems.length === 0) {
         toast.error("Add at least one item");
+        return;
+      }
+      if (billingType === "credit" && !selectedCustomer) {
+        toast.error("Search and select a credit customer first.");
+        return;
+      }
+      if (billingType === "credit" && paymentNow && (!Number.isFinite(Number(paymentReceived)) || Number(paymentReceived) <= 0)) {
+        toast.error("Enter the amount received, or select No payment.");
         return;
       }
 
@@ -126,16 +172,27 @@
           })),
           status: "completed",
           discount: Number(discount) || 0,
-          payment_method: paymentMethod,
+          payment_method: billingType === "credit" ? (received > 0 && dueAfterPayment > 0 ? "split" : received > 0 ? paymentMethod.toLowerCase() : "credit") : (paymentMethod.toLowerCase() === "upi" ? "UPI" : paymentMethod.toLowerCase() === "card" ? "Card" : "Cash"),
+          billing_type: billingType,
+          credit_customer_id: billingType === "credit" ? selectedCustomer?.id : null,
+          payment_received: billingType === "credit" ? received : 0,
+          credit_payment_method: paymentMethod.toLowerCase(),
+          idempotency_key: billingType === "credit" ? creditIdempotencyKey : null,
         });
 
-        toast.success(`Sale completed · ${inr(data.final_total)}`);
+        toast.success(billingType === "credit" ? `Added to credit · ${selectedCustomer.name}` : `Sale completed · ${inr(data.final_total)}`);
         setCart({});
         setCustomerName("");
         setSearch("");
         setCheckoutOpen(false);
         setDiscount(0);
         setPaymentMethod("UPI");
+        setBillingType("normal");
+        setCustomerSearch("");
+        setSelectedCustomer(null);
+        setPaymentNow(false);
+        setPaymentReceived("");
+        setCreditIdempotencyKey(globalThis.crypto?.randomUUID?.() || `food-credit-${Date.now()}-${Math.random().toString(36).slice(2)}`);
         onClose();
       } catch (e) {
         toast.error(formatApiErrorDetail(e.response?.data?.detail));
@@ -461,6 +518,12 @@
 
                   setDiscount(0);
                   setPaymentMethod("UPI");
+                  setBillingType("normal");
+                  setCustomerSearch("");
+                  setSelectedCustomer(null);
+                  setPaymentNow(false);
+                  setPaymentReceived("");
+                  setCreditIdempotencyKey(globalThis.crypto?.randomUUID?.() || `food-credit-${Date.now()}-${Math.random().toString(36).slice(2)}`);
                   setCheckoutOpen(true);
                 }}
                 disabled={saving || cartItems.length === 0}
@@ -481,15 +544,15 @@
               {/* Food Only Checkout */}
           {checkoutOpen && (
             <div
-              className="fixed inset-0 z-[60] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+              className="fixed inset-0 z-[60] bg-black/70 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4"
               onClick={() => !saving && setCheckoutOpen(false)}
             >
               <div
-                className="w-full max-w-md bg-[#141414] border border-[#292929] rounded-2xl shadow-2xl overflow-hidden"
+                className="w-full max-w-md max-h-[calc(100dvh-1rem)] sm:max-h-[calc(100dvh-2rem)] bg-[#141414] border border-[#292929] rounded-2xl shadow-2xl overflow-hidden flex flex-col"
                 onClick={(e) => e.stopPropagation()}
               >
                 {/* Header */}
-                <div className="px-5 py-4 border-b border-[#262626]">
+                <div className="px-5 py-4 border-b border-[#262626] shrink-0">
                   <div className="text-xs uppercase tracking-[0.2em] text-green-500 font-bold">
                     Food Only
                   </div>
@@ -504,7 +567,7 @@
                 </div>
 
                 {/* Summary */}
-                <div className="p-5 space-y-5">
+                <div className="p-4 sm:p-5 space-y-5 overflow-y-auto overscroll-contain min-h-0 flex-1">
                   <div className="bg-[#0f0f0f] border border-[#262626] rounded-xl p-4 space-y-3">
                     <div className="flex justify-between text-sm">
                       <span className="text-gray-400">Subtotal</span>
@@ -554,35 +617,58 @@
                     </div>
                   </div>
 
-                  {/* Payment Method */}
+                  {/* Billing Type */}
                   <div>
-                    <div className="text-xs uppercase tracking-wider text-gray-500 font-bold mb-3">
-                      Payment Method
-                    </div>
-
-                    <div className="grid grid-cols-3 gap-2">
-                      {["Cash", "UPI", "Card"].map((method) => (
-                        <button
-                          key={method}
-                          type="button"
-                          onClick={() =>
-                            setPaymentMethod(method)
-                          }
-                          className={`h-11 rounded-xl border text-sm font-semibold transition-all ${
-                            paymentMethod === method
-                              ? "bg-green-700/15 border-green-700 text-green-400"
-                              : "bg-[#0f0f0f] border-[#262626] text-gray-400 hover:text-white hover:border-[#444]"
-                          }`}
-                        >
-                          {method}
-                        </button>
-                      ))}
+                    <div className="text-xs uppercase tracking-wider text-gray-500 font-bold mb-3">Billing Type</div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button type="button" onClick={() => setBillingType("normal")} className={`h-11 rounded-xl border text-sm font-semibold ${billingType === "normal" ? "bg-green-700/15 border-green-700 text-green-400" : "bg-[#0f0f0f] border-[#262626] text-gray-400"}`}>Normal Payment</button>
+                      <button type="button" onClick={() => setBillingType("credit")} className={`h-11 rounded-xl border text-sm font-semibold ${billingType === "credit" ? "bg-amber-500/10 border-amber-500 text-amber-300" : "bg-[#0f0f0f] border-[#262626] text-gray-400"}`}>Add to Credit</button>
                     </div>
                   </div>
+
+                  {billingType === "credit" ? (
+                    <div className="space-y-3">
+                      {selectedCustomer ? (
+                        <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-3 space-y-3">
+                          <div className="flex items-center justify-between">
+                            <div className="min-w-0"><div className="text-sm font-semibold text-white truncate">{selectedCustomer.name}</div><div className="text-xs text-gray-400">{selectedCustomer.mobile || "No phone number"}</div></div>
+                            <button type="button" onClick={() => { setSelectedCustomer(null); setCustomerSearch(""); setPaymentNow(false); setPaymentReceived(""); }} className="text-xs text-amber-300">Change</button>
+                          </div>
+                          <div className="grid grid-cols-2 gap-2 text-xs"><div className="rounded-lg bg-[#0b0b0b] p-2"><div className="text-gray-500">Outstanding</div><div className="font-semibold text-white">{inr(previousDue)}</div></div><div className="rounded-lg bg-[#0b0b0b] p-2"><div className="text-gray-500">Advance</div><div className="font-semibold text-green-300">{inr(previousAdvance)}</div></div></div>
+                          <div className="text-xs flex justify-between text-gray-400"><span>Today's food bill</span><span>{inr(finalTotal)}</span></div>
+                          <div className="text-xs flex justify-between text-gray-300"><span>Balance before payment</span><span>{inr(totalDueBeforePayment)}</span></div>
+                          <div className="text-xs font-semibold text-gray-200">Is the customer making a payment now?</div>
+                          <div className="grid grid-cols-2 gap-2">
+                            <button type="button" onClick={() => { setPaymentNow(false); setPaymentReceived(""); }} className={`h-9 rounded-lg border text-sm ${!paymentNow ? "border-amber-500 bg-amber-500/10 text-amber-200" : "border-[#303030] text-gray-400"}`}>No</button>
+                            <button type="button" onClick={() => { setPaymentNow(true); setPaymentReceived(value => value || String(finalTotal)); }} className={`h-9 rounded-lg border text-sm ${paymentNow ? "border-green-600 bg-green-700/10 text-green-200" : "border-[#303030] text-gray-400"}`}>Yes</button>
+                          </div>
+                          {paymentNow && <div className="grid grid-cols-2 gap-2"><label className="text-xs text-gray-400">Amount received (₹)<input type="number" min="0.01" step="0.01" value={paymentReceived} onChange={e => setPaymentReceived(e.target.value)} className="mt-1 w-full h-10 px-3 rounded-lg bg-[#0d0d0d] border border-[#303030] text-white" /></label><label className="text-xs text-gray-400">Payment method<select value={paymentMethod.toLowerCase()} onChange={e => setPaymentMethod(e.target.value)} className="mt-1 w-full h-10 px-3 rounded-lg bg-[#0d0d0d] border border-[#303030] text-white"><option value="cash">Cash</option><option value="upi">UPI</option><option value="card">Card</option><option value="bank">Bank</option></select></label></div>}
+                          <div className="rounded-lg bg-[#101010] border border-[#303030] p-3 text-xs space-y-1.5"><div className="flex justify-between text-gray-400"><span>Payment received</span><span>{inr(received)}</span></div><div className="flex justify-between font-semibold"><span className="text-gray-300">Remaining outstanding</span><span className="text-amber-300">{inr(dueAfterPayment)}</span></div><div className="flex justify-between font-semibold"><span className="text-gray-300">Advance balance after payment</span><span className="text-green-300">{inr(advanceAfterPayment)}</span></div>{changeDue > 0 && <div className="flex justify-between font-semibold text-blue-300"><span>Extra payment added to advance</span><span>{inr(changeDue)}</span></div>}</div>
+                        </div>
+                      ) : (
+                        <div className="space-y-2">
+                          <input value={customerSearch} onChange={e => setCustomerSearch(e.target.value)} placeholder="Search credit customer by name or phone…" className="w-full h-10 px-3 rounded-lg bg-[#0f0f0f] border border-[#303030] text-white placeholder-gray-600 outline-none focus:border-amber-500" />
+                          {customerLoading && <div className="text-xs text-gray-500">Searching customers…</div>}
+                          {customerResults.length > 0 && <div className="max-h-40 overflow-y-auto rounded-lg border border-[#303030] divide-y divide-[#262626]">{customerResults.map(customer => <button key={customer.id} type="button" onClick={() => { setSelectedCustomer(customer); setCustomerResults([]); setPaymentNow(false); setPaymentReceived(""); }} className="w-full p-3 text-left hover:bg-[#202020]"><div className="text-sm font-semibold text-white">{customer.name}</div><div className="text-xs text-gray-500">{customer.mobile || "No phone"} · Outstanding {inr(customer.outstanding ?? 0)} · Advance {inr(customer.advance ?? 0)}</div></button>)}</div>}
+                          {customerSearch.trim().length >= 2 && !customerLoading && customerResults.length === 0 && <div className="text-xs text-gray-500">No customer found.</div>}
+                          {customerSearch.trim().length < 2 && <div className="text-[11px] text-gray-500">Type at least 2 characters or digits to search.</div>}
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div>
+                      <div className="text-xs uppercase tracking-wider text-gray-500 font-bold mb-3">Payment Method</div>
+                      <div className="grid grid-cols-3 gap-2">
+                        {[{value:"Cash",label:"Cash"},{value:"UPI",label:"UPI"},{value:"Card",label:"Card"}].map(method => (
+                          <button key={method.value} type="button" onClick={() => setPaymentMethod(method.value)} className={`h-11 rounded-xl border text-sm font-semibold transition-all ${paymentMethod.toLowerCase() === method.value.toLowerCase() ? "bg-green-700/15 border-green-700 text-green-400" : "bg-[#0f0f0f] border-[#262626] text-gray-400 hover:text-white hover:border-[#444]"}`}>{method.label}</button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 {/* Footer */}
-                <div className="px-5 py-4 border-t border-[#262626] flex gap-3">
+                <div className="px-5 py-4 border-t border-[#262626] flex gap-3 shrink-0">
                   <button
                     type="button"
                     onClick={() => setCheckoutOpen(false)}
@@ -596,15 +682,13 @@
                     type="button"
                     onClick={completeFoodOnly}
                     disabled={
-                      saving || cartItems.length === 0
+                      saving || cartItems.length === 0 || (billingType === "credit" && !selectedCustomer)
                     }
                     className="flex-[1.5] h-11 rounded-xl bg-green-700 hover:bg-green-800 disabled:opacity-40 text-sm font-bold"
                   >
                     {saving
                       ? "Processing..."
-                      : `Complete · ${inr(
-                          Math.max(total - discount, 0)
-                        )}`}
+                      : billingType === "credit" ? `Confirm Credit · ${inr(finalTotal)}` : `Complete · ${inr(finalTotal)}`}
                   </button>
                 </div>
               </div>

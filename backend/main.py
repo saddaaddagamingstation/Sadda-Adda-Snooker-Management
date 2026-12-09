@@ -466,6 +466,11 @@ class FoodOrderCreate(BaseModel):
     payment_method: Optional[str] = None
     # Food Only sales are completed at checkout; table orders remain pending.
     status: Literal["pending", "completed"] = "pending"
+    billing_type: Literal["normal", "credit"] = "normal"
+    credit_customer_id: Optional[str] = None
+    payment_received: float = Field(default=0, ge=0)
+    credit_payment_method: Literal["cash", "upi", "card", "bank"] = "cash"
+    idempotency_key: Optional[str] = Field(default=None, min_length=8, max_length=100)
 
 class FoodOrderAttach(BaseModel):
     table_id: str
@@ -2022,6 +2027,14 @@ async def create_food_order(
 ):
     if not body.items:
         raise HTTPException(status_code=400, detail="At least one item is required")
+    if body.billing_type == "credit":
+        if body.status != "completed":
+            raise HTTPException(status_code=400, detail="Only completed Food Only sales can be added to customer credit")
+        if not body.credit_customer_id:
+            raise HTTPException(status_code=400, detail="Select a credit customer")
+        if not body.idempotency_key:
+            raise HTTPException(status_code=400, detail="Credit idempotency key is required")
+        await _khata_customer_or_404(body.credit_customer_id)
 
     order_items = []
     total = 0.0
@@ -2135,6 +2148,100 @@ async def create_food_order(
         order["completed_by"] = user["id"]
         order["completed_by_name"] = user.get("name", "")
 
+    if body.billing_type == "credit":
+        if order_status != "completed":
+            raise HTTPException(status_code=400, detail="Only completed Food Only sales can be added to customer credit")
+        if not body.credit_customer_id:
+            raise HTTPException(status_code=400, detail="Select a credit customer")
+        if not body.idempotency_key:
+            raise HTTPException(status_code=400, detail="Credit idempotency key is required")
+        customer = await _khata_customer_or_404(body.credit_customer_id)
+        payment_paise = _money_to_paise(body.payment_received)
+        if payment_paise < 0 or payment_paise > 10000000000:
+            raise HTTPException(status_code=400, detail="Invalid payment amount")
+        bill_paise = _money_to_paise(final_total)
+        credit_reference = _khata_ref("CRD")
+        invoice_id = str(uuid.uuid4())
+        now = now_utc()
+        payment_result = None
+        async with await client.start_session() as mongo_session:
+            async with mongo_session.start_transaction():
+                await _khata_customer_or_404(body.credit_customer_id, mongo_session)
+                duplicate = await db.customer_credit_invoices.find_one(
+                    {"idempotency_key": body.idempotency_key}, {"_id": 0}, session=mongo_session
+                )
+                if duplicate:
+                    raise HTTPException(status_code=409, detail="This Food Only sale was already added to customer credit")
+                invoice = {
+                    "id": invoice_id,
+                    "credit_reference": credit_reference,
+                    "customer_id": body.credit_customer_id,
+                    # Food Only invoices are not linked to a table session.
+                    # Leave session_id absent so sparse/partial unique indexes
+                    # do not treat multiple null values as the same session.
+                    "food_order_id": order["id"],
+                    "session_game_type": "food_only",
+                    "table_number": "Food Only",
+                    "customer_name_at_time": customer.get("name", ""),
+                    "amount_paise": bill_paise,
+                    "remaining_paise": bill_paise,
+                    "status": "open" if bill_paise else "settled",
+                    "idempotency_key": body.idempotency_key,
+                    "created_at": iso(now),
+                    "created_by": user.get("id"),
+                    "created_by_name": user.get("name", ""),
+                }
+                await db.customer_credit_invoices.insert_one(invoice, session=mongo_session)
+                await db.customer_ledger.insert_one({
+                    "id": str(uuid.uuid4()),
+                    "transaction_id": credit_reference,
+                    "customer_id": body.credit_customer_id,
+                    "type": "credit_add",
+                    "amount_paise": bill_paise,
+                    "invoice_id": invoice_id,
+                    "session_id": None,
+                    "food_order_id": order["id"],
+                    "table_number": "Food Only",
+                    "game_type": "food_only",
+                    "sequence": 1,
+                    "created_at": iso(now),
+                    "created_by": user.get("id"),
+                    "created_by_name": user.get("name", ""),
+                }, session=mongo_session)
+                if payment_paise > 0:
+                    payment_result = await _khata_apply_payment(
+                        body.credit_customer_id, payment_paise, body.credit_payment_method,
+                        "Food Only sale payment", user, mongo_session,
+                        current_invoice_id=invoice_id, idempotency_key=body.idempotency_key,
+                        created_at=now, sequence=3,
+                    )
+                invoice_after = await db.customer_credit_invoices.find_one(
+                    {"id": invoice_id}, {"_id": 0, "remaining_paise": 1}, session=mongo_session
+                )
+                remaining_paise = int((invoice_after or {}).get("remaining_paise", bill_paise) or 0)
+                account = await _khata_refresh_account(body.credit_customer_id, mongo_session)
+                if payment_result:
+                    await db.customer_ledger.update_one(
+                        {"id": payment_result["id"]},
+                        {"$set": {"outstanding_after_paise": account["outstanding_paise"], "advance_after_paise": account["advance_paise"]}},
+                        session=mongo_session,
+                    )
+                order.update({
+                    "billing_type": "credit",
+                    "credit_customer_id": body.credit_customer_id,
+                    "credit_customer_name": customer.get("name", ""),
+                    "credit_reference": credit_reference,
+                    "credit_invoice_id": invoice_id,
+                    "credit_remaining": _paise_to_money(remaining_paise),
+                    "payment_received_amount": _paise_to_money(payment_paise),
+                    "payment_method": "split" if payment_paise > 0 and remaining_paise > 0 else (body.credit_payment_method if payment_paise > 0 else "credit"),
+                    "paid_at": iso(now) if payment_paise > 0 else None,
+                })
+                await db.food_orders.insert_one(order.copy(), session=mongo_session)
+        order["credit_added"] = _paise_to_money(bill_paise)
+        order["credit_remaining"] = _paise_to_money(remaining_paise)
+        return order
+
     await db.food_orders.insert_one(order.copy())
     return order
 
@@ -2185,10 +2292,7 @@ async def complete_food_order(
     )
 
     if not order:
-        raise HTTPException(
-            status_code=404,
-            detail="Food order not found"
-        )
+        raise HTTPException(status_code=404, detail="Food order not found")
 
     if order.get("status") != "pending":
         raise HTTPException(
@@ -2197,48 +2301,154 @@ async def complete_food_order(
         )
 
     subtotal = float(order.get("total", 0))
-    discount = max(
-        0,
-        min(float(body.get("discount", 0) or 0), subtotal)
-    )
-
+    discount = max(0, min(float(body.get("discount", 0) or 0), subtotal))
     final_total = round(subtotal - discount, 2)
+    billing_type = body.get("billing_type", "normal")
 
-    payment_method = (
-        body.get("payment_method")
-        or "Cash"
-    )
+    if billing_type not in ("normal", "credit"):
+        raise HTTPException(status_code=400, detail="Invalid billing type")
 
+    if billing_type == "credit":
+        customer_id = body.get("credit_customer_id")
+        idempotency_key = body.get("idempotency_key")
+        if not customer_id:
+            raise HTTPException(status_code=400, detail="Select a credit customer")
+        if not idempotency_key or len(str(idempotency_key)) < 8:
+            raise HTTPException(status_code=400, detail="Credit idempotency key is required")
+        customer = await _khata_customer_or_404(customer_id)
+        payment_paise = _money_to_paise(body.get("payment_received", 0))
+        if payment_paise < 0 or payment_paise > 10000000000:
+            raise HTTPException(status_code=400, detail="Invalid payment amount")
+        payment_method = (body.get("credit_payment_method") or "cash").lower()
+        if payment_method not in ("cash", "upi", "card", "bank"):
+            raise HTTPException(status_code=400, detail="Invalid credit payment method")
+
+        bill_paise = _money_to_paise(final_total)
+        credit_reference = _khata_ref("CRD")
+        invoice_id = str(uuid.uuid4())
+        now = now_utc()
+        payment_result = None
+
+        async with await client.start_session() as mongo_session:
+            async with mongo_session.start_transaction():
+                await _khata_customer_or_404(customer_id, mongo_session)
+                current_order = await db.food_orders.find_one(
+                    {"id": order_id, "status": "pending"}, {"_id": 0}, session=mongo_session
+                )
+                if not current_order:
+                    raise HTTPException(status_code=409, detail="Order was already completed or changed")
+                duplicate = await db.customer_credit_invoices.find_one(
+                    {"idempotency_key": idempotency_key}, {"_id": 0}, session=mongo_session
+                )
+                if duplicate:
+                    raise HTTPException(status_code=409, detail="This Food Only sale was already added to customer credit")
+
+                await db.customer_credit_invoices.insert_one({
+                    "id": invoice_id,
+                    "credit_reference": credit_reference,
+                    "customer_id": customer_id,
+                    # Omit session_id for Food Only invoices. The existing
+                    # sparse unique session_id index must not index a null value.
+                    "food_order_id": order_id,
+                    "session_game_type": "food_only",
+                    "table_number": "Food Only",
+                    "customer_name_at_time": customer.get("name", ""),
+                    "amount_paise": bill_paise,
+                    "remaining_paise": bill_paise,
+                    "status": "open" if bill_paise else "settled",
+                    "idempotency_key": idempotency_key,
+                    "created_at": iso(now),
+                    "created_by": user.get("id"),
+                    "created_by_name": user.get("name", ""),
+                }, session=mongo_session)
+
+                await db.customer_ledger.insert_one({
+                    "id": str(uuid.uuid4()),
+                    "transaction_id": credit_reference,
+                    "customer_id": customer_id,
+                    "type": "credit_add",
+                    "amount_paise": bill_paise,
+                    "invoice_id": invoice_id,
+                    "food_order_id": order_id,
+                    "table_number": "Food Only",
+                    "game_type": "food_only",
+                    "sequence": 1,
+                    "created_at": iso(now),
+                    "created_by": user.get("id"),
+                    "created_by_name": user.get("name", ""),
+                }, session=mongo_session)
+
+                if payment_paise > 0:
+                    payment_result = await _khata_apply_payment(
+                        customer_id, payment_paise, payment_method,
+                        "Food Only sale payment", user, mongo_session,
+                        current_invoice_id=invoice_id,
+                        idempotency_key=idempotency_key,
+                        created_at=now,
+                        sequence=3,
+                    )
+
+                invoice_after = await db.customer_credit_invoices.find_one(
+                    {"id": invoice_id}, {"_id": 0, "remaining_paise": 1}, session=mongo_session
+                )
+                remaining_paise = int((invoice_after or {}).get("remaining_paise", bill_paise) or 0)
+                account = await _khata_refresh_account(customer_id, mongo_session)
+                if payment_result:
+                    await db.customer_ledger.update_one(
+                        {"id": payment_result["id"]},
+                        {"$set": {
+                            "outstanding_after_paise": account["outstanding_paise"],
+                            "advance_after_paise": account["advance_paise"],
+                        }},
+                        session=mongo_session,
+                    )
+
+                updated_fields = {
+                    "status": "completed",
+                    "discount": round(discount, 2),
+                    "final_total": final_total,
+                    "billing_type": "credit",
+                    "credit_customer_id": customer_id,
+                    "credit_customer_name": customer.get("name", ""),
+                    "credit_reference": credit_reference,
+                    "credit_invoice_id": invoice_id,
+                    "credit_remaining": _paise_to_money(remaining_paise),
+                    "payment_received_amount": _paise_to_money(payment_paise),
+                    "payment_method": "split" if payment_paise > 0 and remaining_paise > 0 else (payment_method if payment_paise > 0 else "credit"),
+                    "paid_at": iso(now) if payment_paise > 0 else None,
+                    "completed_by": user["id"],
+                    "completed_by_name": user.get("name", ""),
+                }
+                result = await db.food_orders.update_one(
+                    {"id": order_id, "status": "pending"},
+                    {"$set": updated_fields},
+                    session=mongo_session,
+                )
+                if result.modified_count == 0:
+                    raise HTTPException(status_code=409, detail="Order was already completed or changed")
+
+        return await db.food_orders.find_one({"id": order_id}, {"_id": 0})
+
+    payment_method = body.get("payment_method") or "Cash"
     result = await db.food_orders.update_one(
-    {
-        "id": order_id,
-        "status": "pending"
-    },
-    {
-        "$set": {
+        {"id": order_id, "status": "pending"},
+        {"$set": {
             "status": "completed",
             "discount": round(discount, 2),
             "final_total": final_total,
             "payment_method": payment_method,
+            "billing_type": "normal",
             "paid_at": iso(now_utc()),
             "completed_by": user["id"],
             "completed_by_name": user.get("name", ""),
-        }
-    }
-)
-
-    if result.modified_count == 0:
-        raise HTTPException(
-            status_code=409,
-            detail="Order was already completed or changed"
-        )
-
-    updated_order = await db.food_orders.find_one(
-        {"id": order_id},
-        {"_id": 0}
+        }}
     )
 
-    return updated_order
+    if result.modified_count == 0:
+        raise HTTPException(status_code=409, detail="Order was already completed or changed")
+
+    return await db.food_orders.find_one({"id": order_id}, {"_id": 0})
+
 
 @api.delete("/food-orders/{order_id}")
 async def cancel_food_order(
@@ -5378,7 +5588,7 @@ async def dashboard_stats(user=Depends(require_permission("view_dashboard"))):
     occupied = sum(1 for t in regular_tables if t.get("status") == "running")
     available_ps5 = sum(1 for t in ps5_stations if t.get("status") == "available")
 
-    food_only_revenue = round(sum(float(o.get("final_total", o.get("total", 0)) or 0) for o in food_orders_today), 2)
+    food_only_revenue = round(sum(float(o.get("final_total", o.get("total", 0)) or 0) for o in food_orders_today if o.get("billing_type") != "credit"), 2)
     membership_revenue_today = round(sum(float(p.get("amount", 0) or 0) for p in membership_payments_today), 2)
     today_revenue = round(table_revenue_today + food_only_revenue + membership_revenue_today, 2)
     today_snacks_revenue = round(
@@ -5395,7 +5605,7 @@ async def dashboard_stats(user=Depends(require_permission("view_dashboard"))):
     cash_collected_today = round(
         sum(float(p.get("amount", 0) or 0) for p in session_payments)
         + sum(float(p.get("amount", 0) or 0) for p in membership_payments_today)
-        + sum(float(o.get("final_total", o.get("total", 0)) or 0) for o in food_orders_today)
+        + sum(float(o.get("final_total", o.get("total", 0)) or 0) for o in food_orders_today if o.get("billing_type") != "credit")
         + sum(float(p.get("amount", 0) or 0) for p in all_credit_payments),
         2,
     )
@@ -5590,10 +5800,21 @@ async def reports(
     food_orders = await db.food_orders.find(
         {
             "status": "completed",
-            "paid_at": {
-                "$gte": iso(d_start),
-                "$lt": iso(d_end)
-            }
+            "$or": [
+                {
+                    "paid_at": {
+                        "$gte": iso(d_start),
+                        "$lt": iso(d_end)
+                    }
+                },
+                {
+                    "billing_type": "credit",
+                    "created_at": {
+                        "$gte": iso(d_start),
+                        "$lt": iso(d_end)
+                    }
+                }
+            ]
         },
         {"_id": 0}
     ).to_list(5000)
@@ -5664,6 +5885,15 @@ async def reports(
     ).to_list(10000)
     table_revenue = round(sum(float(p.get("amount", 0)) for p in session_payments), 2)
 
+    session_payment_methods = {}
+    for payment in session_payments:
+        session_id = payment.get("session_id")
+        method = (payment.get("method") or "").strip().lower()
+        if session_id and method:
+            methods = session_payment_methods.setdefault(session_id, [])
+            if method not in methods:
+                methods.append(method)
+
     total_sessions = len(sessions)
 
     # Snacks attached to table sessions
@@ -5674,7 +5904,7 @@ async def reports(
 
     # Food-only revenue
     food_only_revenue = round(
-        sum(float(o.get("final_total", o.get("total", 0))) for o in food_orders),
+        sum(float(o.get("final_total", o.get("total", 0))) for o in food_orders if o.get("billing_type") != "credit"),
         2
     )
 
@@ -5779,10 +6009,22 @@ async def reports(
             total_qty += quantity
             snack_detail_revenue += revenue
 
+        credit_bill = credit_by_session.get(s.get("id"))
+        payment_methods = session_payment_methods.get(s.get("id"), [])
+        if not payment_methods and s.get("payment_method"):
+            payment_methods = [str(s.get("payment_method")).lower()]
+
         snack_details.append({
             "source": "table",
             "table_number": s.get("table_number", "?"),
             "customer_name": s.get("customer_name", ""),
+            "billing_type": "credit" if credit_bill or s.get("payment_method") == "credit" else "paid",
+            "credit_customer_name": (
+                credit_bill.get("customer_name")
+                if credit_bill
+                else s.get("credit_customer_name") or s.get("customer_name", "")
+            ),
+            "payment_method": ", ".join(method.upper() for method in payment_methods) if payment_methods else "—",
             "snacks": snack_list,
             "total_qty": total_qty,
             "revenue": round(snack_detail_revenue, 2),
@@ -5815,16 +6057,26 @@ async def reports(
             total_qty += quantity
             snack_detail_revenue += revenue
 
+        is_credit_order = order.get("billing_type") == "credit"
         snack_details.append({
             "source": "food_only",
             "table_number": "Food Only",
             "customer_name": order.get("customer_name", ""),
+            "billing_type": "credit" if is_credit_order else "paid",
+            "credit_customer_name": (
+                order.get("credit_customer_name") if is_credit_order else None
+            ),
+            "payment_method": (
+                "—" if is_credit_order
+                else str(order.get("payment_method") or "cash").upper()
+            ),
             "snacks": snack_list,
             "total_qty": total_qty,
             "revenue": round(snack_detail_revenue, 2),
-            "sold_at": order.get(
-                "paid_at",
+            "sold_at": (
                 order.get("created_at", "")
+                if is_credit_order
+                else order.get("paid_at") or order.get("created_at", "")
             ),
         })
 
@@ -6553,7 +6805,7 @@ async def profit_and_loss(period: str = "monthly", start: Optional[str] = None, 
                     o.get("total", 0)
                 )
             )
-            for o in food_orders
+            for o in food_orders if o.get("billing_type") != "credit"
         ),
         2
     )
@@ -6857,6 +7109,8 @@ async def report_payments(
 
     # Add Food Only payments
     for order in food_orders:
+        if order.get("billing_type") == "credit":
+            continue
         payments.append(
             {
                 "id": f"food-{order['id']}",
@@ -7163,7 +7417,24 @@ async def on_startup():
                     break
     await db.customers.create_index([("name", 1), ("mobile", 1)], name="idx_customers_name_mobile")
     await db.customer_credit_invoices.create_index("id", unique=True, name="idx_credit_invoice_id")
-    await db.customer_credit_invoices.create_index("session_id", unique=True, sparse=True, name="idx_credit_invoice_session")
+    # Only real session IDs participate in this unique index. A sparse unique
+    # index still indexes an explicitly stored null, which breaks Food Only
+    # and opening-balance credit invoices that have no session.
+    existing_credit_session_index = None
+    async for index_info in db.customer_credit_invoices.list_indexes():
+        if index_info.get("name") == "idx_credit_invoice_session":
+            existing_credit_session_index = index_info
+            break
+    if existing_credit_session_index:
+        index_options = existing_credit_session_index.get("partialFilterExpression")
+        if index_options != {"session_id": {"$type": "string"}}:
+            await db.customer_credit_invoices.drop_index("idx_credit_invoice_session")
+    await db.customer_credit_invoices.create_index(
+        "session_id",
+        unique=True,
+        partialFilterExpression={"session_id": {"$type": "string"}},
+        name="idx_credit_invoice_session",
+    )
     await db.customer_credit_invoices.create_index([("customer_id", 1), ("created_at", 1)], name="idx_credit_invoice_customer_date")
     await db.customer_ledger.create_index("id", unique=True, name="idx_customer_ledger_id")
     await db.customer_ledger.create_index("transaction_id", unique=True, name="idx_customer_ledger_transaction_id")

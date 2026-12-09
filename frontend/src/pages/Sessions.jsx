@@ -207,7 +207,7 @@ export default function Sessions() {
   const [clearSessionTarget, setClearSessionTarget] = useState(null);
   const [exhaustionTarget, setExhaustionTarget] = useState(null);
   const [exhaustionDuration, setExhaustionDuration] = useState(30);
-  const [timerPromptTarget, setTimerPromptTarget] = useState(null);
+  const [timerPromptTargets, setTimerPromptTargets] = useState([]);
   const dismissedExhaustionIdRef = useRef(null);
   const dismissedTimerPromptIdsRef = useRef(new Set());
   const navigate = useNavigate();
@@ -224,8 +224,8 @@ export default function Sessions() {
     dismissedTimerPromptIdsRef.current.forEach((id) => {
       if (!pendingTimerPromptIds.has(id)) dismissedTimerPromptIdsRef.current.delete(id);
     });
-    const timerPrompt = pendingTimerPrompts.find((x) => !dismissedTimerPromptIdsRef.current.has(x.id));
-    setTimerPromptTarget(timerPrompt || null);
+    const pendingPrompts = pendingTimerPrompts.filter((x) => !dismissedTimerPromptIdsRef.current.has(x.id));
+    setTimerPromptTargets(pendingPrompts);
     const exhausted = (s.data || []).find((x) =>
       x.billing_type === "membership" &&
       x.game_type === "ps5" &&
@@ -321,7 +321,7 @@ export default function Sessions() {
       await api.post(`/sessions/${session.id}/timer/continue`);
       toast.success("Count-up timer started · ₹5 per minute");
       dismissedTimerPromptIdsRef.current.add(session.id);
-      setTimerPromptTarget(null);
+      setTimerPromptTargets((current) => current.filter((x) => x.id !== session.id));
       await load();
     } catch (e) {
       toast.error(formatApiErrorDetail(e.response?.data?.detail));
@@ -334,7 +334,7 @@ export default function Sessions() {
       await api.post(`/sessions/${session.id}/timer/extend`, { duration_minutes: durationMinutes });
       toast.success(`${durationMinutes}-minute timer started`);
       dismissedTimerPromptIdsRef.current.add(session.id);
-      setTimerPromptTarget(null);
+      setTimerPromptTargets((current) => current.filter((x) => x.id !== session.id));
       await load();
     } catch (e) {
       toast.error(formatApiErrorDetail(e.response?.data?.detail));
@@ -344,7 +344,7 @@ export default function Sessions() {
   const endExpiredTimer = async (session) => {
     if (!canEnd) return;
     dismissedTimerPromptIdsRef.current.add(session.id);
-    setTimerPromptTarget(null);
+    setTimerPromptTargets((current) => current.filter((x) => x.id !== session.id));
     await openEndModal(session);
   };
 
@@ -567,6 +567,7 @@ export default function Sessions() {
             0,
           );
           const bill = tableAmount + snacksAmount;
+          const sessionTimerPromptTarget = timerPromptTargets.find((x) => x.id === s.id);
           const membershipRemaining = s.membership_state
             ? Math.max(0, Math.floor(Number(s.membership_state.remaining_seconds_today || 0) - (!s.is_paused && s.membership_state.as_of ? (Date.now() - new Date(s.membership_state.as_of).getTime()) / 1000 : 0)))
             : 0;
@@ -756,28 +757,28 @@ export default function Sessions() {
                 </button>}
               </div>
 
-              {!endModal && !billingSessionId && timerPromptTarget?.id === s.id && (canExtend || canResume || canEnd) && (
+              {!endModal && !billingSessionId && sessionTimerPromptTarget && (canExtend || canResume || canEnd) && (
                 <div className="absolute inset-0 z-[75] bg-black/65 backdrop-blur-sm flex items-center justify-center p-4">
                   <div className="w-full max-w-md rounded-2xl border border-amber-500/40 bg-[#141414] p-6 space-y-4 shadow-2xl">
                     <div className="text-xs uppercase tracking-[0.2em] text-amber-400 font-bold">Timer completed</div>
-                    <h3 className="text-xl font-bold">Table {timerPromptTarget.table_number} · Continue playing?</h3>
+                    <h3 className="text-xl font-bold">Table {sessionTimerPromptTarget.table_number} · Continue playing?</h3>
                     <p className="text-sm text-gray-300">
                       The selected time has ended. Billing for this block is frozen. Ask the customer whether they want to stop or continue.
                     </p>
                     <div className="grid grid-cols-2 gap-3">
-                      {canExtend && <button onClick={() => extendTimer(timerPromptTarget, 30)} className="h-11 rounded-xl bg-green-700 hover:bg-green-800 text-white font-semibold">
+                      {canExtend && <button onClick={() => extendTimer(sessionTimerPromptTarget, 30)} className="h-11 rounded-xl bg-green-700 hover:bg-green-800 text-white font-semibold">
                         Add 30 min
                       </button>}
-                      {canExtend && <button onClick={() => extendTimer(timerPromptTarget, 60)} className="h-11 rounded-xl bg-green-700 hover:bg-green-800 text-white font-semibold">
+                      {canExtend && <button onClick={() => extendTimer(sessionTimerPromptTarget, 60)} className="h-11 rounded-xl bg-green-700 hover:bg-green-800 text-white font-semibold">
                         Add 60 min
                       </button>}
                     </div>
-                    {canResume && timerPromptTarget.game_type !== "pool" && timerPromptTarget.game_type !== "ps5" && (
-                      <button onClick={() => continueTimer(timerPromptTarget)} className="w-full h-11 rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-200 font-semibold">
+                    {canResume && sessionTimerPromptTarget.game_type !== "pool" && sessionTimerPromptTarget.game_type !== "ps5" && (
+                      <button onClick={() => continueTimer(sessionTimerPromptTarget)} className="w-full h-11 rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-200 font-semibold">
                         Continue normally · ₹5/min
                       </button>
                     )}
-                    {canEnd && <button onClick={() => endExpiredTimer(timerPromptTarget)} className="w-full h-11 rounded-xl bg-red-900/50 hover:bg-red-900/70 border border-red-800 text-red-100 font-semibold">
+                    {canEnd && <button onClick={() => endExpiredTimer(sessionTimerPromptTarget)} className="w-full h-11 rounded-xl bg-red-900/50 hover:bg-red-900/70 border border-red-800 text-red-100 font-semibold">
                       Stop and generate bill
                     </button>}
                   </div>

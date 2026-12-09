@@ -1375,7 +1375,7 @@ function SnacksTab({ params }) {
   });
 
   const rows = [
-    ["Date", "Source", "Table", "Snacks", "Total Qty", "Revenue"],
+    ["Date", "Source", "Table", "Snacks", "Billing Type", "Total Qty", "Revenue"],
     ...sortedSnackDetails.map((item) => [
       item.sold_at ? new Date(item.sold_at).toLocaleString() : "",
       item.source === "food_only" ? "Food Only" : "Table",
@@ -1383,6 +1383,9 @@ function SnacksTab({ params }) {
       (item.snacks || [])
         .map((snack) => `${snack.name} x${snack.quantity}`)
         .join("; "),
+      item.billing_type === "credit"
+        ? `Credit · ${item.credit_customer_name || item.customer_name || "Customer"}`
+        : `Paid · ${item.payment_method || "—"}`,
       item.total_qty,
       item.revenue,
     ]),
@@ -1456,6 +1459,8 @@ function SnacksTab({ params }) {
 
                 <th className="text-left py-3 px-3">Snacks</th>
 
+                <th className="text-left py-3 px-3">Billing Type</th>
+
                 <th className="text-right py-3 px-3">Total Qty</th>
 
                 <th className="text-right py-3 px-3">Revenue</th>
@@ -1520,6 +1525,19 @@ function SnacksTab({ params }) {
                     </div>
                   </td>
 
+                  {/* Billing Type */}
+                  <td className="py-3 px-3 whitespace-nowrap">
+                    {item.billing_type === "credit" ? (
+                      <span className="inline-flex items-center rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-xs font-semibold text-amber-300">
+                        Credit · {item.credit_customer_name || item.customer_name || "Customer"}
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center rounded-full border border-green-500/30 bg-green-500/10 px-2.5 py-1 text-xs font-semibold text-green-300">
+                        Paid · {item.payment_method || "—"}
+                      </span>
+                    )}
+                  </td>
+
                   {/* Total Qty */}
                   <td className="py-3 px-3 text-right font-semibold text-gray-300">
                     {item.total_qty}
@@ -1534,7 +1552,7 @@ function SnacksTab({ params }) {
 
               {sortedSnackDetails.length === 0 && (
                 <tr>
-                  <td colSpan={6} className="py-10 text-center text-gray-500">
+                  <td colSpan={7} className="py-10 text-center text-gray-500">
                     No snack sales found for this period.
                   </td>
                 </tr>

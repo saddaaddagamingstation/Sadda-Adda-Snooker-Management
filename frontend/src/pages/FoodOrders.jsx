@@ -19,6 +19,15 @@ export default function FoodOrders() {
   const [discount, setDiscount] = useState(0);
   const [paymentMethod, setPaymentMethod] = useState("UPI");
   const [saving, setSaving] = useState(false);
+  const [billingType, setBillingType] = useState("normal");
+  const [customerSearch, setCustomerSearch] = useState("");
+  const [customerResults, setCustomerResults] = useState([]);
+  const [selectedCustomer, setSelectedCustomer] = useState(null);
+  const [customerLoading, setCustomerLoading] = useState(false);
+  const [paymentNow, setPaymentNow] = useState(false);
+  const [paymentReceived, setPaymentReceived] = useState("");
+  const [creditPaymentMethod, setCreditPaymentMethod] = useState("cash");
+  const [creditIdempotencyKey, setCreditIdempotencyKey] = useState("");
 
   const loadOrders = async ({ silent = false } = {}) => {
     try {
@@ -46,6 +55,27 @@ export default function FoodOrders() {
     const interval = setInterval(() => loadOrders({ silent: true }), 20000);
     return () => clearInterval(interval);
   }, []);
+
+  useEffect(() => {
+    const query = customerSearch.trim();
+    if (!checkoutOrder || billingType !== "credit" || query.length < 2 || selectedCustomer) {
+      setCustomerResults([]);
+      return undefined;
+    }
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        setCustomerLoading(true);
+        const response = await api.get("/credit/customers", { params: { search: query, limit: 12 } });
+        if (!cancelled) setCustomerResults(Array.isArray(response.data) ? response.data : []);
+      } catch (error) {
+        if (!cancelled) toast.error(formatApiErrorDetail(error.response?.data?.detail) || "Customer search failed");
+      } finally {
+        if (!cancelled) setCustomerLoading(false);
+      }
+    }, 250);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [checkoutOrder, billingType, customerSearch, selectedCustomer]);
 
   const cancelOrder = async (order) => {
     if (!canCancel) return;
@@ -77,36 +107,48 @@ export default function FoodOrders() {
   };
 
   const completeFoodOnly = async () => {
-  if (!canComplete || !checkoutOrder) return;
-
-  try {
-    setSaving(true);
-
-    const { data } = await api.post(
-      `/food-orders/${checkoutOrder.id}/complete`,
-      {
+    if (!canComplete || !checkoutOrder) return;
+    if (billingType === "credit" && !selectedCustomer) {
+      toast.error("Search and select a credit customer first.");
+      return;
+    }
+    const finalTotal = Math.max(Number(checkoutOrder.total) - Number(discount || 0), 0);
+    const received = paymentNow ? Math.max(0, Number(paymentReceived || 0)) : 0;
+    if (billingType === "credit" && paymentNow && (!Number.isFinite(Number(paymentReceived)) || Number(paymentReceived) <= 0)) {
+      toast.error("Enter the amount received, or select No payment.");
+      return;
+    }
+    try {
+      setSaving(true);
+      const { data } = await api.post(`/food-orders/${checkoutOrder.id}/complete`, {
         discount: Number(discount) || 0,
         payment_method: paymentMethod,
-      }
-    );
-
-    toast.success(
-      `Sale completed · ${inr(data.final_total)}`
-    );
-
-    setCheckoutOrder(null);
-    setDiscount(0);
-    setPaymentMethod("UPI");
-
-    loadOrders();
-  } catch (e) {
-    toast.error(
-      formatApiErrorDetail(e.response?.data?.detail)
-    );
-  } finally {
-    setSaving(false);
-  }
-};
+        billing_type: billingType,
+        credit_customer_id: billingType === "credit" ? selectedCustomer.id : null,
+        payment_received: billingType === "credit" ? received : 0,
+        credit_payment_method: creditPaymentMethod,
+        idempotency_key: billingType === "credit" ? creditIdempotencyKey : null,
+      });
+      toast.success(billingType === "credit"
+        ? `Added to ${selectedCustomer.name}'s credit · ${inr(data.credit_remaining || 0)} due`
+        : `Sale completed · ${inr(data.final_total)}`);
+      setCheckoutOrder(null);
+      setDiscount(0);
+      setPaymentMethod("UPI");
+      setBillingType("normal");
+      setCustomerSearch("");
+      setCustomerResults([]);
+      setSelectedCustomer(null);
+      setPaymentNow(false);
+      setPaymentReceived("");
+      setCreditIdempotencyKey("");
+      loadOrders();
+    } catch (e) {
+      toast.error(formatApiErrorDetail(e.response?.data?.detail));
+    } finally {
+      setSaving(false);
+    }
+  };
 
   return (
     <>
@@ -298,6 +340,13 @@ export default function FoodOrders() {
       setCheckoutOrder(order);
       setDiscount(0);
       setPaymentMethod("UPI");
+      setBillingType("normal");
+      setCustomerSearch("");
+      setCustomerResults([]);
+      setSelectedCustomer(null);
+      setPaymentNow(false);
+      setPaymentReceived("");
+      setCreditIdempotencyKey(globalThis.crypto?.randomUUID?.() || `food-order-credit-${Date.now()}-${Math.random().toString(36).slice(2)}`);
     }}
     className="h-10 px-4 rounded-xl border border-green-700/40 bg-green-700/10 hover:bg-green-700/20 text-green-400 text-sm font-semibold flex items-center justify-center gap-2"
   >
@@ -339,16 +388,16 @@ export default function FoodOrders() {
       {/* Food Only Checkout */}
       {checkoutOrder && canComplete && (
         <div
-          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4"
           onClick={() => !saving && setCheckoutOrder(null)}
         >
           <div
-            className="w-full max-w-md bg-[#141414] border border-[#292929] rounded-2xl shadow-2xl overflow-hidden"
+            className="w-full max-w-md max-h-[calc(100dvh-1rem)] sm:max-h-[calc(100dvh-2rem)] bg-[#141414] border border-[#292929] rounded-2xl shadow-2xl overflow-hidden flex flex-col"
             onClick={(e) => e.stopPropagation()}
           >
 
             {/* Header */}
-            <div className="px-5 py-4 border-b border-[#262626]">
+            <div className="px-5 py-4 border-b border-[#262626] shrink-0">
               <div className="text-xs uppercase tracking-[0.2em] text-green-500 font-bold">
                 Food Only
               </div>
@@ -363,7 +412,7 @@ export default function FoodOrders() {
             </div>
 
             {/* Content */}
-            <div className="p-5 space-y-5">
+            <div className="p-5 space-y-5 overflow-y-auto overscroll-contain min-h-0 flex-1">
 
               {/* Order Items */}
               <div>
@@ -451,8 +500,66 @@ export default function FoodOrders() {
 
               </div>
 
-              {/* Payment Method */}
+              {/* Billing Type */}
               <div>
+                <div className="text-xs uppercase tracking-wider text-gray-500 font-bold mb-3">Checkout Type</div>
+                <div className="grid grid-cols-2 gap-2">
+                  {[{ value: "normal", label: "Normal Payment" }, { value: "credit", label: "Add to Credit" }].map((option) => (
+                    <button key={option.value} type="button" onClick={() => {
+                      setBillingType(option.value);
+                      setSelectedCustomer(null);
+                      setCustomerSearch("");
+                      setCustomerResults([]);
+                      setPaymentNow(false);
+                      setPaymentReceived("");
+                    }} className={`h-10 rounded-xl border text-sm font-semibold ${billingType === option.value ? "bg-green-700/15 border-green-700 text-green-400" : "bg-[#0f0f0f] border-[#262626] text-gray-400 hover:text-white"}`}>
+                      {option.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {billingType === "credit" && (
+                <div className="space-y-3">
+                  <div className="text-xs uppercase tracking-wider text-gray-500 font-bold">Credit Customer</div>
+                  {selectedCustomer ? (
+                    <div className="rounded-xl border border-green-700/40 bg-green-700/10 p-3 flex items-center justify-between gap-3">
+                      <div>
+                        <div className="font-semibold text-white">{selectedCustomer.name}</div>
+                        <div className="text-xs text-gray-400">{selectedCustomer.mobile}</div>
+                        <div className="text-xs text-gray-400 mt-1">Outstanding: {inr(selectedCustomer.outstanding || 0)} · Advance: {inr(selectedCustomer.advance || 0)}</div>
+                      </div>
+                      <button type="button" onClick={() => setSelectedCustomer(null)} className="text-xs text-red-400">Change</button>
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      <input value={customerSearch} onChange={(e) => setCustomerSearch(e.target.value)} placeholder="Search name or mobile (min 2 characters)" className="w-full h-10 px-3 rounded-lg bg-[#0f0f0f] border border-[#333] text-sm text-white" />
+                      {customerLoading && <div className="text-xs text-gray-500">Searching customers...</div>}
+                      {customerResults.map((customer) => (
+                        <button key={customer.id} type="button" onClick={() => { setSelectedCustomer(customer); setCustomerResults([]); }} className="w-full text-left rounded-lg border border-[#292929] bg-[#101010] hover:bg-[#1b1b1b] p-3">
+                          <div className="text-sm font-semibold">{customer.name}</div>
+                          <div className="text-xs text-gray-500">{customer.mobile} · Due {inr(customer.outstanding || 0)} · Advance {inr(customer.advance || 0)}</div>
+                        </button>
+                      ))}
+                      {customerSearch.trim().length >= 2 && !customerLoading && customerResults.length === 0 && <div className="text-xs text-gray-500">No matching customers found.</div>}
+                    </div>
+                  )}
+                  <div className="rounded-xl border border-[#262626] bg-[#0f0f0f] p-3 space-y-2">
+                    <div className="flex justify-between text-sm"><span className="text-gray-400">This food bill</span><span>{inr(Math.max(Number(checkoutOrder.total) - Number(discount || 0), 0))}</span></div>
+                    <label className="flex items-center gap-2 text-sm text-gray-300"><input type="checkbox" checked={paymentNow} onChange={(e) => setPaymentNow(e.target.checked)} />Receive partial/full payment now</label>
+                    {paymentNow && <>
+                      <input type="number" min="0.01" step="0.01" value={paymentReceived} onChange={(e) => setPaymentReceived(e.target.value)} placeholder="Amount received" className="w-full h-10 px-3 rounded-lg bg-[#1a1a1a] border border-[#333] text-sm text-white" />
+                      <div className="grid grid-cols-4 gap-2">
+                        {["cash", "upi", "card", "bank"].map((method) => <button key={method} type="button" onClick={() => setCreditPaymentMethod(method)} className={`h-9 rounded-lg border text-xs font-semibold capitalize ${creditPaymentMethod === method ? "border-green-700 text-green-400 bg-green-700/10" : "border-[#333] text-gray-400"}`}>{method}</button>)}
+                      </div>
+                    </>}
+                    {selectedCustomer && <div className="border-t border-[#262626] pt-2 text-xs text-gray-400">Estimated new outstanding: {inr(Math.max(0, Number(selectedCustomer.outstanding || 0) + Math.max(Number(checkoutOrder.total) - Number(discount || 0), 0) - (paymentNow ? Math.max(0, Number(paymentReceived || 0)) : 0)) )}</div>}
+                  </div>
+                </div>
+              )}
+
+              {/* Payment Method */}
+              {billingType === "normal" && <div>
                 <div className="text-xs uppercase tracking-wider text-gray-500 font-bold mb-3">
                   Payment Method
                 </div>
@@ -473,12 +580,12 @@ export default function FoodOrders() {
                     </button>
                   ))}
                 </div>
-              </div>
+              </div>}
 
             </div>
 
             {/* Footer */}
-            <div className="px-5 py-4 border-t border-[#262626] flex gap-3">
+            <div className="px-5 py-4 border-t border-[#262626] flex gap-3 shrink-0 bg-[#141414]">
 
               <button
                 type="button"
