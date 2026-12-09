@@ -4373,7 +4373,7 @@ async def end_session(session_id: str, body: SessionEnd, user=Depends(require_pe
 
     grand_total_exact = round(subtotal + tax_amount, 2)
     grand_total = int(round(grand_total_exact))  # nearest whole rupee — frozen
-    invoice_no = "INV-" + datetime.now().strftime("%Y%m%d") + "-" + s["id"][:6].upper()
+    invoice_no = await _next_session_invoice_number()
 
     # Auto-ended sessions are invoiced as credit/outstanding, never as collected cash.
     split_payments = []
@@ -5015,6 +5015,18 @@ async def khata_receive_payment(customer_id: str, body: CustomerPaymentCreate, u
     return {"payment": payment, "duplicate": False}
 
 
+async def _next_session_invoice_number():
+    """Return the next club-wide session invoice number for the current year."""
+    year = local_now().strftime("%y")
+    counter = await db.counters.find_one_and_update(
+        {"_id": f"session_invoice_{year}"},
+        [{"$set": {"sequence": {"$add": [{"$ifNull": ["$sequence", 547]}, 1]}}}],
+        upsert=True,
+        return_document=ReturnDocument.AFTER,
+    )
+    return f"INV-A{counter['sequence']}-{year}"
+
+
 @api.post("/sessions/{session_id}/end-to-credit")
 async def end_session_to_customer_credit(session_id: str, body: EndSessionToCredit, user=Depends(require_permission("sessions_end"))):
     """Finalize a session into a customer's Khata. Does not create a normal session bill or revenue payment."""
@@ -5065,7 +5077,7 @@ async def end_session_to_customer_credit(session_id: str, body: EndSessionToCred
     end_value = snapshot.get("end_time") or iso(now)
     credit_reference = _khata_ref("CRD")
     invoice_id = str(uuid.uuid4())
-    invoice_no = "INV-" + local_now().strftime("%Y%m%d") + "-" + session_id[:6].upper()
+    invoice_no = await _next_session_invoice_number()
     payment_result = None
 
     async with await client.start_session() as mongo_session:

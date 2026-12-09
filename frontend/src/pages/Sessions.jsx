@@ -209,7 +209,7 @@ export default function Sessions() {
   const [exhaustionDuration, setExhaustionDuration] = useState(30);
   const [timerPromptTarget, setTimerPromptTarget] = useState(null);
   const dismissedExhaustionIdRef = useRef(null);
-  const dismissedTimerPromptIdRef = useRef(null);
+  const dismissedTimerPromptIdsRef = useRef(new Set());
   const navigate = useNavigate();
 
   const load = async () => {
@@ -220,8 +220,11 @@ export default function Sessions() {
     setSessions(s.data);
     setSnacks(sn.data);
     const pendingTimerPrompts = (s.data || []).filter((x) => x.game_timer_enabled && x.timer_mode === "awaiting_decision");
-    if (pendingTimerPrompts.length === 0) dismissedTimerPromptIdRef.current = null;
-    const timerPrompt = pendingTimerPrompts.find((x) => x.id !== dismissedTimerPromptIdRef.current);
+    const pendingTimerPromptIds = new Set(pendingTimerPrompts.map((x) => x.id));
+    dismissedTimerPromptIdsRef.current.forEach((id) => {
+      if (!pendingTimerPromptIds.has(id)) dismissedTimerPromptIdsRef.current.delete(id);
+    });
+    const timerPrompt = pendingTimerPrompts.find((x) => !dismissedTimerPromptIdsRef.current.has(x.id));
     setTimerPromptTarget(timerPrompt || null);
     const exhausted = (s.data || []).find((x) =>
       x.billing_type === "membership" &&
@@ -317,7 +320,7 @@ export default function Sessions() {
     try {
       await api.post(`/sessions/${session.id}/timer/continue`);
       toast.success("Count-up timer started · ₹5 per minute");
-      dismissedTimerPromptIdRef.current = session.id;
+      dismissedTimerPromptIdsRef.current.add(session.id);
       setTimerPromptTarget(null);
       await load();
     } catch (e) {
@@ -330,7 +333,7 @@ export default function Sessions() {
     try {
       await api.post(`/sessions/${session.id}/timer/extend`, { duration_minutes: durationMinutes });
       toast.success(`${durationMinutes}-minute timer started`);
-      dismissedTimerPromptIdRef.current = session.id;
+      dismissedTimerPromptIdsRef.current.add(session.id);
       setTimerPromptTarget(null);
       await load();
     } catch (e) {
@@ -340,7 +343,7 @@ export default function Sessions() {
 
   const endExpiredTimer = async (session) => {
     if (!canEnd) return;
-    dismissedTimerPromptIdRef.current = session.id;
+    dismissedTimerPromptIdsRef.current.add(session.id);
     setTimerPromptTarget(null);
     await openEndModal(session);
   };
@@ -753,7 +756,7 @@ export default function Sessions() {
                 </button>}
               </div>
 
-              {timerPromptTarget?.id === s.id && (canExtend || canResume || canEnd) && (
+              {!endModal && !billingSessionId && timerPromptTarget?.id === s.id && (canExtend || canResume || canEnd) && (
                 <div className="absolute inset-0 z-[75] bg-black/65 backdrop-blur-sm flex items-center justify-center p-4">
                   <div className="w-full max-w-md rounded-2xl border border-amber-500/40 bg-[#141414] p-6 space-y-4 shadow-2xl">
                     <div className="text-xs uppercase tracking-[0.2em] text-amber-400 font-bold">Timer completed</div>
@@ -769,7 +772,7 @@ export default function Sessions() {
                         Add 60 min
                       </button>}
                     </div>
-                    {canResume && timerPromptTarget.game_type !== "pool" && (
+                    {canResume && timerPromptTarget.game_type !== "pool" && timerPromptTarget.game_type !== "ps5" && (
                       <button onClick={() => continueTimer(timerPromptTarget)} className="w-full h-11 rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-200 font-semibold">
                         Continue normally · ₹5/min
                       </button>
@@ -980,7 +983,7 @@ export default function Sessions() {
             }
 
             if (endModal?.session?.game_timer_enabled && endModal.session.timer_mode === "awaiting_decision") {
-              dismissedTimerPromptIdRef.current = null;
+              dismissedTimerPromptIdsRef.current.delete(billingSessionId);
             }
             setBillingSessionId(null);
             setBillingResumeSessionId(null);

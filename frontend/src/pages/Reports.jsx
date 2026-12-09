@@ -596,6 +596,8 @@ function RevenueTab({ params }) {
   const rows = [
     [
       "Invoice",
+      "Customer Name",
+      "Phone Number",
       "Date",
       "Start",
       "End",
@@ -609,6 +611,8 @@ function RevenueTab({ params }) {
     ],
     ...sortedSessions.map((s) => [
       s.invoice_no,
+      s.credit_customer_name || s.customer_name || "Walk-in",
+      s.phone || "",
       new Date(s.ended_at).toLocaleDateString(),
       new Date(s.start_time).toLocaleTimeString([], {
         hour: "2-digit",
@@ -701,6 +705,8 @@ function RevenueTab({ params }) {
             <thead>
               <tr className="text-left text-xs uppercase tracking-wider text-gray-500 font-bold border-b border-[#262626]">
                 <th className="py-3 px-2">Invoice</th>
+                <th className="py-3 px-2">Customer Name</th>
+                <th className="py-3 px-2">Phone Number</th>
                 <th className="py-3 px-2">Date</th>
                 <th className="py-3 px-2">Start</th>
                 <th className="py-3 px-2">End</th>
@@ -717,6 +723,14 @@ function RevenueTab({ params }) {
                 <tr key={s.id} className="border-b border-[#1c1c1c]">
                   <td className="py-2.5 px-2 font-mono text-xs">
                     {s.invoice_no}
+                  </td>
+
+                  <td className="py-2.5 px-2">
+                    {s.credit_customer_name || s.customer_name || "Walk-in"}
+                  </td>
+
+                  <td className="py-2.5 px-2 font-mono">
+                    {s.phone || "—"}
                   </td>
 
                   <td className="py-2.5 px-2">
