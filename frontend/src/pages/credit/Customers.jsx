@@ -17,6 +17,7 @@ import { toast } from "sonner";
 const EMPTY_FORM = {
   name: "",
   mobile: "",
+  initial_type: "advance",
   initial_amount: "",
   initial_method: "cash",
 };
@@ -106,13 +107,14 @@ export default function Customers() {
       await api.post("/credit/customers", {
         name,
         mobile,
+        initial_type: form.initial_type,
         initial_amount: amount,
-        initial_method: amount > 0 ? form.initial_method : "cash",
+        initial_method: amount > 0 && form.initial_type === "advance" ? form.initial_method : "cash",
       });
 
       toast.success(
         amount > 0
-          ? `Account created with ${inr(amount)} advance`
+          ? `Account created with ${inr(amount)} ${form.initial_type === "advance" ? "advance" : "outstanding"}`
           : "Customer account created"
       );
 
@@ -343,12 +345,27 @@ export default function Customers() {
                     Optional
                   </span>
                 </div>
-                <p className="mt-1 text-xs text-gray-500">
-                  Enter money received now. It will be saved as customer advance.
-                </p>
               </div>
 
-              <div className="flex h-11 items-center rounded-lg border border-[#303030] bg-[#0d0d0d] focus-within:border-green-700">
+              <label className="block text-sm text-gray-300">
+                Opening balance type
+                <select
+                  value={form.initial_type}
+                  onChange={(event) => updateForm("initial_type", event.target.value)}
+                  className="mt-1.5 h-10 w-full rounded-lg border border-[#303030] bg-[#0d0d0d] px-3 text-white outline-none focus:border-green-700"
+                >
+                  <option value="advance">Advance (received)</option>
+                  <option value="outstanding">Outstanding (due)</option>
+                </select>
+              </label>
+
+              <div className="mt-1.5 text-xs text-gray-500">
+                {form.initial_type === "advance"
+                  ? "This amount will be recorded as money received and available for future bills."
+                  : "This amount will be recorded as unpaid opening dues in the customer's account."}
+              </div>
+
+              <div className="mt-1 flex h-11 items-center rounded-lg border border-[#303030] bg-[#0d0d0d] focus-within:border-green-700">
                 <IndianRupee className="ml-3 h-4 w-4 text-gray-500" />
                 <input
                   type="number"
@@ -363,7 +380,7 @@ export default function Customers() {
                 />
               </div>
 
-              {openingAmount > 0 && amountValid && (
+              {openingAmount > 0 && amountValid && form.initial_type === "advance" && (
                 <div className="mt-3">
                   <label className="block text-sm text-gray-300">
                     Payment method

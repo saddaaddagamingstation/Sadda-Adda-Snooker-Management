@@ -415,7 +415,8 @@ class CategoryIn(BaseModel):
 
 class SessionStart(BaseModel):
     table_id: str
-    customer_name: Optional[str] = ""
+    customer_name: str = Field(min_length=1)
+    phone: str = Field(pattern=r"^\d{10}$")
     notes: Optional[str] = ""
     billing_type: Literal["normal", "membership"] = "normal"
     membership_id: Optional[str] = None
@@ -468,6 +469,8 @@ class FoodOrderCreate(BaseModel):
 
 class FoodOrderAttach(BaseModel):
     table_id: str
+    customer_name: str = Field(min_length=1)
+    phone: str = Field(pattern=r"^\d{10}$")
     # PS5 is a valid game type when starting a session from a food order.
     game_type: Optional[Literal["snooker", "mini_snooker", "pool", "ps5"]] = None
     # Membership billing is supported only for PS5 and is validated by start_session.
@@ -2442,7 +2445,8 @@ async def start_table_from_food_order(
         SessionStart(
             table_id=body.table_id,
             game_type=body.game_type,
-            customer_name=order.get("customer_name", ""),
+            customer_name=body.customer_name,
+            phone=body.phone,
             notes="",
             billing_type=body.billing_type,
             membership_id=body.membership_id,
@@ -3690,7 +3694,8 @@ async def start_session(body: SessionStart, user=Depends(require_permission("ses
         "id": str(uuid.uuid4()),
         "table_id": table["id"],
         "table_number": table["table_number"],
-        "customer_name": body.customer_name or "",
+        "customer_name": body.customer_name,
+        "phone": body.phone,
         "notes": body.notes or "",
         "billing_type": body.billing_type,
         "membership_id": body.membership_id if body.billing_type == "membership" else None,
@@ -4467,6 +4472,7 @@ class CustomerCreate(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     mobile: str = Field(min_length=10, max_length=10, pattern=r"^[6-9][0-9]{9}$")
     initial_amount: float = Field(default=0, ge=0, le=100000000)
+    initial_type: Literal["advance", "outstanding"] = "advance"
     initial_method: Literal["cash", "upi", "card", "bank"] = "cash"
 
 class CustomerUpdate(BaseModel):
@@ -4768,10 +4774,10 @@ async def khata_create_customer(body: CustomerCreate, user=Depends(require_permi
     async with await client.start_session() as mongo_session:
         async with mongo_session.start_transaction():
             await db.customers.insert_one(customer, session=mongo_session)
-            if initial_paise > 0:
+            if initial_paise > 0 and body.initial_type == "advance":
                 opening_payment = await _khata_apply_payment(
                     customer["id"], initial_paise, body.initial_method,
-                    "Opening balance received while creating customer account",
+                    "Opening advance received while creating customer account",
                     user, mongo_session,
                     idempotency_key=f"opening-{customer['id']}",
                 )
@@ -4787,6 +4793,46 @@ async def khata_create_customer(body: CustomerCreate, user=Depends(require_permi
                 )
                 customer.update(summary)
                 customer["opening_payment_transaction_id"] = opening_payment["transaction_id"]
+            elif initial_paise > 0 and body.initial_type == "outstanding":
+                opening_credit_id = str(uuid.uuid4())
+                opening_credit_reference = _khata_ref("CRD")
+                opening_credit_at = iso(now_utc())
+                await db.customer_credit_invoices.insert_one({
+                    "id": opening_credit_id,
+                    "credit_reference": opening_credit_reference,
+                    "customer_id": customer["id"],
+                    "session_id": None,
+                    "session_game_type": None,
+                    "table_number": "Opening Balance",
+                    "customer_name_at_time": name,
+                    "amount_paise": initial_paise,
+                    "remaining_paise": initial_paise,
+                    "status": "open",
+                    "idempotency_key": f"opening-outstanding-{customer['id']}",
+                    "is_opening_balance": True,
+                    "created_at": opening_credit_at,
+                    "created_by": user.get("id"),
+                    "created_by_name": user.get("name", ""),
+                }, session=mongo_session)
+                await db.customer_ledger.insert_one({
+                    "id": str(uuid.uuid4()),
+                    "transaction_id": opening_credit_reference,
+                    "customer_id": customer["id"],
+                    "type": "credit_add",
+                    "amount_paise": initial_paise,
+                    "invoice_id": opening_credit_id,
+                    "session_id": None,
+                    "table_number": "Opening Balance",
+                    "game_type": None,
+                    "sequence": 1,
+                    "is_opening_balance": True,
+                    "created_at": opening_credit_at,
+                    "created_by": user.get("id"),
+                    "created_by_name": user.get("name", ""),
+                }, session=mongo_session)
+                summary = await _khata_refresh_account(customer["id"], mongo_session)
+                customer.update(summary)
+                customer["opening_credit_reference"] = opening_credit_reference
     customer.pop("_id", None)
     customer["outstanding"] = _paise_to_money(customer.get("outstanding_paise", 0))
     customer["advance"] = _paise_to_money(customer.get("advance_paise", 0))

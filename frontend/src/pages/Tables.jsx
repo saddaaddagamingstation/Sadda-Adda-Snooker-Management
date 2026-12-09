@@ -288,7 +288,8 @@ export default function Tables() {
           `/food-orders/${foodOrderId}/start-table`,
           {
             table_id: startModal.id,
-            customer_name: form.customer_name || "",
+            customer_name: form.customer_name.trim(),
+            phone: form.phone,
             player_count: Number(form.player_count || 2),
             rd_selected: Boolean(form.rd_selected),
             duration_minutes: Number(form.duration_minutes || 30),
@@ -304,7 +305,8 @@ export default function Tables() {
       } else {
         const response = await api.post("/sessions/start", {
           table_id: startModal.id,
-          customer_name: form.customer_name,
+          customer_name: form.customer_name.trim(),
+          phone: form.phone,
           game_type: form.game_type,
           billing_type: startModal?.game_type === "ps5" ? (form.billing_type || "normal") : "normal",
           membership_id: startModal?.game_type === "ps5" && form.billing_type === "membership" ? form.membership_id : null,
@@ -798,6 +800,7 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
   const [f, setF] = useState({
     game_type: isPS5 ? "ps5" : (supportedGames.includes("snooker") ? "snooker" : "pool"),
     customer_name: "",
+    phone: "",
     billing_type: "normal",
     membership_id: "",
     player_count: 2,
@@ -863,7 +866,16 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
     <form
       onSubmit={(e) => {
         e.preventDefault();
-        onSubmit({ ...f, game_type: gameType });
+        const customerName = f.customer_name.trim();
+        if (!customerName) {
+          toast.error("Customer name is required");
+          return;
+        }
+        if (!/^\d{10}$/.test(f.phone)) {
+          toast.error("Enter a valid 10-digit phone number");
+          return;
+        }
+        onSubmit({ ...f, customer_name: customerName, phone: f.phone, game_type: gameType });
       }}
       className="space-y-2.5"
       data-testid="start-session-form"
@@ -887,17 +899,7 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
               <option value="membership">Membership</option>
             </select>
           </Field>
-          {f.billing_type === "membership" && (
-            <Field label="Customer Name (optional)">
-              <input
-                value={f.customer_name}
-                onChange={(e) => setF({ ...f, customer_name: e.target.value })}
-                data-testid="start-customer-name"
-                className="form-input"
-                placeholder="Walk-in"
-              />
-            </Field>
-          )}
+
         </div>
       )}
       {!isPS5 || f.billing_type === "normal" ? (
@@ -1038,6 +1040,7 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
                               ...f,
                               membership_id: memberId,
                               customer_name: m.member_name || "",
+                              phone: String(m.phone || "").replace(/\D/g, "").slice(0, 10),
                             });
                             setMembershipSearch("");
                             setShowMembershipResults(false);
@@ -1087,7 +1090,7 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
                   <button
                     type="button"
                     onClick={() => {
-                      setF({ ...f, membership_id: "", customer_name: "" });
+                      setF({ ...f, membership_id: "", customer_name: "", phone: "" });
                       setMembershipSearch("");
                       setShowMembershipResults(false);
                     }}
@@ -1146,20 +1149,37 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
           {memberships.length === 0 && <p className="text-sm text-amber-400">No active memberships found. Add a member first.</p>}
         </div>
       )}
-      {!(isPS5 && f.billing_type === "membership") && (
-        <Field label="Customer Name (optional)">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <Field label="Customer Name *">
           <input
             value={f.customer_name}
             onChange={(e) => setF({ ...f, customer_name: e.target.value })}
             data-testid="start-customer-name"
             className="form-input"
-            placeholder="Walk-in"
+            placeholder="Enter customer name"
+            required
+            autoComplete="name"
           />
         </Field>
-      )}
+        <Field label="Phone Number *">
+          <input
+            type="tel"
+            value={f.phone}
+            onChange={(e) => setF({ ...f, phone: e.target.value.replace(/\D/g, "").slice(0, 10) })}
+            data-testid="start-customer-phone"
+            className="form-input"
+            placeholder="10-digit phone number"
+            inputMode="numeric"
+            maxLength={10}
+            pattern="[0-9]{10}"
+            required
+            autoComplete="tel-national"
+          />
+        </Field>
+      </div>
       <button
         type="submit"
-        disabled={isPS5 && f.billing_type === "membership" && !f.membership_id}
+        disabled={!f.customer_name.trim() || !/^\d{10}$/.test(f.phone) || (isPS5 && f.billing_type === "membership" && !f.membership_id)}
         data-testid="confirm-start-session"
         className="sticky bottom-0 z-10 w-full h-11 rounded-xl bg-green-700 hover:bg-green-800 disabled:opacity-40 text-white font-semibold shadow-[0_-8px_18px_rgba(20,20,20,0.9)]"
       >
