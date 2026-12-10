@@ -4780,8 +4780,9 @@ async def _khata_refresh_account(customer_id, mongo_session=None):
 
 
 async def _khata_apply_advance_to_invoice(customer_id, invoice_id, amount_paise, user,
-                                          mongo_session, food_order_id=None, created_at=None):
-    """Use an existing customer advance against a newly created Food Only invoice."""
+                                          mongo_session, food_order_id=None, session_id=None,
+                                          table_number="Food Only", game_type="food_only", created_at=None):
+    """Apply an existing customer advance against a newly created credit invoice."""
     amount_paise = max(0, int(amount_paise or 0))
     if amount_paise <= 0:
         return 0
@@ -4825,8 +4826,9 @@ async def _khata_apply_advance_to_invoice(customer_id, invoice_id, amount_paise,
         "amount_paise": applied_paise,
         "invoice_id": invoice_id,
         "food_order_id": food_order_id,
-        "table_number": "Food Only",
-        "game_type": "food_only",
+        "session_id": session_id,
+        "table_number": table_number,
+        "game_type": game_type,
         "sequence": 2,
         "created_at": iso(created_at or now_utc()),
         "created_by": user.get("id"),
@@ -5389,11 +5391,16 @@ async def end_session_to_customer_credit(session_id: str, body: EndSessionToCred
                 "sequence": 1, "created_at": iso(now), "created_by": user.get("id"), "created_by_name": user.get("name", ""),
             }, session=mongo_session)
 
-            # Do not silently consume a customer's previously held advance here.
-            # For this checkout, the bill remainder must be exactly:
-            # total bill - payment received at checkout.
-            # Existing advance remains separately available in the customer's account.
-            advance_to_apply = 0
+            # Apply available customer advance to this session invoice first.
+            # Any payment received at checkout is then allocated to the remaining
+            # invoice balance by the existing payment-allocation logic.
+            advance_to_apply = await _khata_apply_advance_to_invoice(
+                body.customer_id, invoice_id, bill_paise, user, mongo_session,
+                session_id=session_id,
+                table_number=current.get("table_number"),
+                game_type=current.get("game_type"),
+                created_at=now,
+            )
 
             if payment_paise > 0:
                 payment_result = await _khata_apply_payment(
@@ -5402,9 +5409,8 @@ async def end_session_to_customer_credit(session_id: str, body: EndSessionToCred
                     session_id=session_id, sequence=3,
                 )
 
-            # The invoice's remaining amount is total bill minus the payment
-            # received at this checkout. Existing customer advance is not
-            # silently applied to this bill.
+            # Read the invoice balance after applying existing advance and
+            # any payment received at this checkout.
             credit_invoice_after_payment = await db.customer_credit_invoices.find_one(
                 {"id": invoice_id}, {"_id": 0, "remaining_paise": 1}, session=mongo_session
             )
