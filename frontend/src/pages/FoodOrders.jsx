@@ -553,7 +553,18 @@ export default function FoodOrders() {
                         {["cash", "upi", "card", "bank"].map((method) => <button key={method} type="button" onClick={() => setCreditPaymentMethod(method)} className={`h-9 rounded-lg border text-xs font-semibold capitalize ${creditPaymentMethod === method ? "border-green-700 text-green-400 bg-green-700/10" : "border-[#333] text-gray-400"}`}>{method}</button>)}
                       </div>
                     </>}
-                    {selectedCustomer && <div className="border-t border-[#262626] pt-2 text-xs text-gray-400">Estimated new outstanding: {inr(Math.max(0, Number(selectedCustomer.outstanding || 0) + Math.max(Number(checkoutOrder.total) - Number(discount || 0), 0) - (paymentNow ? Math.max(0, Number(paymentReceived || 0)) : 0)) )}</div>}
+                    {selectedCustomer && (() => {
+                      const bill = Math.max(Number(checkoutOrder.total) - Number(discount || 0), 0);
+                      const advance = Math.max(0, Number(selectedCustomer.advance || 0));
+                      const dueBeforePayment = Math.max(0, Number(selectedCustomer.outstanding || 0)) + Math.max(0, bill - Math.min(advance, bill));
+                      const received = paymentNow ? Math.max(0, Number(paymentReceived || 0)) : 0;
+                      const remainingAdvance = Math.max(0, advance - Math.min(advance, bill)) + Math.max(0, received - dueBeforePayment);
+                      return <div className="border-t border-[#262626] pt-2 space-y-1 text-xs text-gray-400">
+                        <div>Advance applied to bill: {inr(Math.min(advance, bill))}</div>
+                        <div>Estimated new outstanding: {inr(Math.max(0, dueBeforePayment - received))}</div>
+                        <div>Estimated remaining advance: {inr(remainingAdvance)}</div>
+                      </div>;
+                    })()}
                   </div>
                 </div>
               )}

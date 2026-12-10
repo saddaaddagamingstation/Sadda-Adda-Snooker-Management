@@ -140,10 +140,12 @@
     const previousDue = Number(selectedCustomer?.outstanding ?? selectedCustomer?.current_balance ?? selectedCustomer?.balance ?? 0);
     const previousAdvance = Number(selectedCustomer?.advance ?? selectedCustomer?.advance_balance ?? 0);
     const finalTotal = Math.max(total - Number(discount || 0), 0);
+    const advanceApplied = Math.min(previousAdvance, finalTotal);
+    const advanceAfterApplyingBill = Math.max(0, previousAdvance - advanceApplied);
+    const totalDueBeforePayment = previousDue + Math.max(0, finalTotal - advanceApplied);
     const received = paymentNow ? Math.max(0, Number(paymentReceived || 0)) : 0;
-    const totalDueBeforePayment = previousDue + finalTotal;
     const dueAfterPayment = Math.max(0, totalDueBeforePayment - received);
-    const advanceAfterPayment = previousAdvance + Math.max(0, received - totalDueBeforePayment);
+    const advanceAfterPayment = advanceAfterApplyingBill + Math.max(0, received - totalDueBeforePayment);
     const changeDue = Math.max(0, received - totalDueBeforePayment);
 
     // Food Only is a completed sale, not a pending table order.
@@ -636,6 +638,7 @@
                           </div>
                           <div className="grid grid-cols-2 gap-2 text-xs"><div className="rounded-lg bg-[#0b0b0b] p-2"><div className="text-gray-500">Outstanding</div><div className="font-semibold text-white">{inr(previousDue)}</div></div><div className="rounded-lg bg-[#0b0b0b] p-2"><div className="text-gray-500">Advance</div><div className="font-semibold text-green-300">{inr(previousAdvance)}</div></div></div>
                           <div className="text-xs flex justify-between text-gray-400"><span>Today's food bill</span><span>{inr(finalTotal)}</span></div>
+                          {advanceApplied > 0 && <div className="text-xs flex justify-between text-green-300"><span>Advance applied to food bill</span><span>−{inr(advanceApplied)}</span></div>}
                           <div className="text-xs flex justify-between text-gray-300"><span>Balance before payment</span><span>{inr(totalDueBeforePayment)}</span></div>
                           <div className="text-xs font-semibold text-gray-200">Is the customer making a payment now?</div>
                           <div className="grid grid-cols-2 gap-2">

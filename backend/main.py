@@ -2208,6 +2208,10 @@ async def create_food_order(
                     "created_by": user.get("id"),
                     "created_by_name": user.get("name", ""),
                 }, session=mongo_session)
+                advance_applied_paise = await _khata_apply_advance_to_invoice(
+                    body.credit_customer_id, invoice_id, bill_paise, user, mongo_session,
+                    food_order_id=order["id"], created_at=now,
+                )
                 if payment_paise > 0:
                     payment_result = await _khata_apply_payment(
                         body.credit_customer_id, payment_paise, body.credit_payment_method,
@@ -2233,6 +2237,7 @@ async def create_food_order(
                     "credit_reference": credit_reference,
                     "credit_invoice_id": invoice_id,
                     "credit_remaining": _paise_to_money(remaining_paise),
+                    "advance_applied_amount": _paise_to_money(advance_applied_paise),
                     "payment_received_amount": _paise_to_money(payment_paise),
                     "payment_method": "split" if payment_paise > 0 and remaining_paise > 0 else (body.credit_payment_method if payment_paise > 0 else "credit"),
                     "paid_at": iso(now) if payment_paise > 0 else None,
@@ -2378,6 +2383,10 @@ async def complete_food_order(
                     "created_by_name": user.get("name", ""),
                 }, session=mongo_session)
 
+                advance_applied_paise = await _khata_apply_advance_to_invoice(
+                    customer_id, invoice_id, bill_paise, user, mongo_session,
+                    food_order_id=order_id, created_at=now,
+                )
                 if payment_paise > 0:
                     payment_result = await _khata_apply_payment(
                         customer_id, payment_paise, payment_method,
@@ -2413,6 +2422,7 @@ async def complete_food_order(
                     "credit_reference": credit_reference,
                     "credit_invoice_id": invoice_id,
                     "credit_remaining": _paise_to_money(remaining_paise),
+                    "advance_applied_amount": _paise_to_money(advance_applied_paise),
                     "payment_received_amount": _paise_to_money(payment_paise),
                     "payment_method": "split" if payment_paise > 0 and remaining_paise > 0 else (payment_method if payment_paise > 0 else "credit"),
                     "paid_at": iso(now) if payment_paise > 0 else None,
@@ -4767,6 +4777,62 @@ async def _khata_refresh_account(customer_id, mongo_session=None):
     }
     await db.customers.update_one({"id": customer_id}, {"$set": update}, session=mongo_session)
     return update
+
+
+async def _khata_apply_advance_to_invoice(customer_id, invoice_id, amount_paise, user,
+                                          mongo_session, food_order_id=None, created_at=None):
+    """Use an existing customer advance against a newly created Food Only invoice."""
+    amount_paise = max(0, int(amount_paise or 0))
+    if amount_paise <= 0:
+        return 0
+
+    account = await _khata_refresh_account(customer_id, mongo_session)
+    advance_available = int(account.get("advance_paise", 0) or 0)
+    applied_paise = min(advance_available, amount_paise)
+    if applied_paise <= 0:
+        return 0
+
+    invoice = await db.customer_credit_invoices.find_one(
+        {"id": invoice_id, "customer_id": customer_id},
+        {"_id": 0, "remaining_paise": 1},
+        session=mongo_session,
+    )
+    if not invoice:
+        raise HTTPException(status_code=404, detail="Credit invoice not found")
+
+    current_remaining = int(invoice.get("remaining_paise", 0) or 0)
+    applied_paise = min(applied_paise, current_remaining)
+    if applied_paise <= 0:
+        return 0
+
+    new_remaining = current_remaining - applied_paise
+    result = await db.customer_credit_invoices.update_one(
+        {"id": invoice_id, "customer_id": customer_id, "remaining_paise": current_remaining},
+        {"$set": {
+            "remaining_paise": new_remaining,
+            "status": "settled" if new_remaining == 0 else "partial",
+        }},
+        session=mongo_session,
+    )
+    if result.modified_count == 0:
+        raise HTTPException(status_code=409, detail="Credit invoice changed while applying advance")
+
+    await db.customer_ledger.insert_one({
+        "id": str(uuid.uuid4()),
+        "transaction_id": _khata_ref("ADVUSE"),
+        "customer_id": customer_id,
+        "type": "advance_applied",
+        "amount_paise": applied_paise,
+        "invoice_id": invoice_id,
+        "food_order_id": food_order_id,
+        "table_number": "Food Only",
+        "game_type": "food_only",
+        "sequence": 2,
+        "created_at": iso(created_at or now_utc()),
+        "created_by": user.get("id"),
+        "created_by_name": user.get("name", ""),
+    }, session=mongo_session)
+    return applied_paise
 
 
 async def _khata_apply_payment(customer_id, amount_paise, method, notes, user, mongo_session,
