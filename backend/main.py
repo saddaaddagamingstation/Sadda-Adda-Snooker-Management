@@ -415,8 +415,8 @@ class CategoryIn(BaseModel):
 
 class SessionStart(BaseModel):
     table_id: str
-    customer_name: str = Field(min_length=1)
-    phone: str = Field(pattern=r"^\d{10}$")
+    customer_name: str = ""
+    phone: str = Field(default="", pattern=r"^(?:\d{10})?$")
     notes: Optional[str] = ""
     billing_type: Literal["normal", "membership"] = "normal"
     membership_id: Optional[str] = None

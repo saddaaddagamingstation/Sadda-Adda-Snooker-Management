@@ -867,14 +867,6 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
       onSubmit={(e) => {
         e.preventDefault();
         const customerName = f.customer_name.trim();
-        if (!customerName) {
-          toast.error("Customer name is required");
-          return;
-        }
-        if (!/^\d{10}$/.test(f.phone)) {
-          toast.error("Enter a valid 10-digit phone number");
-          return;
-        }
         onSubmit({ ...f, customer_name: customerName, phone: f.phone, game_type: gameType });
       }}
       className="space-y-2.5"
@@ -1157,7 +1149,6 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
             data-testid="start-customer-name"
             className="form-input"
             placeholder="Enter customer name"
-            required
             autoComplete="name"
           />
         </Field>
@@ -1172,14 +1163,13 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
             inputMode="numeric"
             maxLength={10}
             pattern="[0-9]{10}"
-            required
             autoComplete="tel-national"
           />
         </Field>
       </div>
       <button
         type="submit"
-        disabled={!f.customer_name.trim() || !/^\d{10}$/.test(f.phone) || (isPS5 && f.billing_type === "membership" && !f.membership_id)}
+        disabled={isPS5 && f.billing_type === "membership" && !f.membership_id}
         data-testid="confirm-start-session"
         className="sticky bottom-0 z-10 w-full h-11 rounded-xl bg-green-700 hover:bg-green-800 disabled:opacity-40 text-white font-semibold shadow-[0_-8px_18px_rgba(20,20,20,0.9)]"
       >
