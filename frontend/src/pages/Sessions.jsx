@@ -205,6 +205,8 @@ export default function Sessions() {
   const [frameModalSession, setFrameModalSession] = useState(null);
   const [frameEndPausedSessionId, setFrameEndPausedSessionId] = useState(null);
   const [clearSessionTarget, setClearSessionTarget] = useState(null);
+  const [playerCountTarget, setPlayerCountTarget] = useState(null);
+  const [newPlayerCount, setNewPlayerCount] = useState(2);
   const [exhaustionTarget, setExhaustionTarget] = useState(null);
   const [exhaustionDuration, setExhaustionDuration] = useState(30);
   const [timerPromptTargets, setTimerPromptTargets] = useState([]);
@@ -346,6 +348,25 @@ export default function Sessions() {
     dismissedTimerPromptIdsRef.current.add(session.id);
     setTimerPromptTargets((current) => current.filter((x) => x.id !== session.id));
     await openEndModal(session);
+  };
+
+  const openPlayerCountEditor = (session) => {
+    setPlayerCountTarget(session);
+    setNewPlayerCount(Number(session.player_count || (session.game_type === "ps5" ? 1 : 2)));
+  };
+
+  const savePlayerCount = async () => {
+    if (!playerCountTarget) return;
+    try {
+      await api.post(`/sessions/${playerCountTarget.id}/player-count`, {
+        player_count: Number(newPlayerCount),
+      });
+      toast.success("Player count and session pricing updated.");
+      setPlayerCountTarget(null);
+      await load();
+    } catch (e) {
+      toast.error(formatApiErrorDetail(e.response?.data?.detail));
+    }
   };
 
   const clearSession = async (sessionId) => {
@@ -700,7 +721,14 @@ export default function Sessions() {
                   ))}
                 </div>
               </div>
-              <div className="p-6 pt-2 flex gap-3">
+              <div className="p-6 pt-2 flex gap-3 flex-wrap">
+                {can("sessions_start") && ["snooker", "mini_snooker", "pool", "ps5"].includes(s.game_type) && <button
+                  onClick={() => openPlayerCountEditor(s)}
+                  data-testid={`edit-players-${s.table_number}`}
+                  className="flex-1 h-11 rounded-xl bg-blue-500/10 hover:bg-blue-500/20 border border-blue-500/30 text-blue-200 font-semibold flex items-center justify-center gap-2"
+                >
+                  Edit Players
+                </button>}
                 {canAddSnacks && <button
                   onClick={() => setAddSnack(s)}
                   data-testid={`add-snack-${s.table_number}`}
@@ -789,6 +817,32 @@ export default function Sessions() {
         })}
       </div>
 
+
+      {playerCountTarget && (
+        <Modal title={`Edit players · Table ${playerCountTarget.table_number}`} onClose={() => setPlayerCountTarget(null)}>
+          <div className="p-5 space-y-4">
+            <p className="text-sm text-gray-400">
+              Completed time keeps its original price. The new player rate applies from the moment you save.
+            </p>
+            <div>
+              <label className="block text-xs uppercase tracking-wider text-gray-400 font-semibold mb-2">Player count</label>
+              <select
+                value={newPlayerCount}
+                onChange={(e) => setNewPlayerCount(Number(e.target.value))}
+                className="w-full h-12 rounded-xl bg-[#0f0f0f] border border-[#303030] px-3 text-white"
+              >
+                {(playerCountTarget.game_type === "ps5" ? [1, 2, 3, 4] : playerCountTarget.game_type === "pool" ? [1, 2, 3, 4, 5, 6] : [2, 3, 4, 5, 6]).map((count) => (
+                  <option key={count} value={count}>{count} {count === 1 ? "player" : "players"}</option>
+                ))}
+              </select>
+            </div>
+            <div className="flex gap-3 pt-2">
+              <button type="button" onClick={() => setPlayerCountTarget(null)} className="flex-1 h-11 rounded-xl border border-[#303030] bg-[#1a1a1a] text-gray-300 font-semibold">Cancel</button>
+              <button type="button" onClick={savePlayerCount} disabled={Number(newPlayerCount) === Number(playerCountTarget.player_count || (playerCountTarget.game_type === "ps5" ? 1 : 2))} className="flex-1 h-11 rounded-xl bg-green-700 hover:bg-green-800 disabled:opacity-40 disabled:cursor-not-allowed text-white font-semibold">Save changes</button>
+            </div>
+          </div>
+        </Modal>
+      )}
 
       {exhaustionTarget && (canResume || canEnd) && (
         <div className="fixed inset-0 z-[70] bg-black/80 flex items-center justify-center p-4">

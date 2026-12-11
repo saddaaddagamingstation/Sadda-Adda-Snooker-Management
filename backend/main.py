@@ -254,6 +254,7 @@ def _game_timer_segment_summary(session, now=None):
             "id": seg.get("id") or f"segment-{index}",
             "kind": kind,
             "label": label,
+            "player_count": seg.get("player_count"),
             "duration_seconds": seconds,
             "duration_minutes": int(seconds // 60),
             "amount": round(amount, 2),
@@ -337,6 +338,7 @@ def _new_fixed_segment(game_type, player_count, duration_minutes, now, pricing=N
     return {
         "id": str(uuid.uuid4()),
         "kind": "fixed",
+        "player_count": int(player_count),
         "duration_minutes": int(duration_minutes),
         "duration_seconds": int(duration_minutes) * 60,
         "played_seconds": 0,
@@ -428,6 +430,9 @@ class SessionStart(BaseModel):
 
 class TimerExtend(BaseModel):
     duration_minutes: int = Field(ge=1, le=1440)
+
+class SessionPlayerCountUpdate(BaseModel):
+    player_count: int = Field(ge=1, le=6)
 
 class MembershipCreate(BaseModel):
     member_name: str
@@ -4129,6 +4134,75 @@ async def extend_game_timer(session_id: str, body: TimerExtend, user=Depends(req
     if result.modified_count != 1:
         raise HTTPException(status_code=409, detail="Timer state changed. Refresh the session and try again.")
     return await _session_with_details(await db.sessions.find_one({"id": session_id}, {"_id": 0}))
+
+
+@api.post("/sessions/{session_id}/player-count")
+async def update_session_player_count(
+    session_id: str,
+    body: SessionPlayerCountUpdate,
+    user=Depends(require_permission("sessions_start")),
+):
+    session = await db.sessions.find_one({"id": session_id}, {"_id": 0})
+    if not session or session.get("status") != "active":
+        raise HTTPException(status_code=400, detail="Session is not active")
+
+    game_type = _game_type(session)
+    player_count = int(body.player_count)
+    if game_type in ("snooker", "mini_snooker") and not 2 <= player_count <= 6:
+        raise HTTPException(status_code=400, detail="Choose 2 to 6 players")
+    if game_type == "ps5" and not 1 <= player_count <= 4:
+        raise HTTPException(status_code=400, detail="PS5 supports 1 to 4 players")
+    if game_type not in ("snooker", "mini_snooker", "pool", "ps5"):
+        raise HTTPException(status_code=400, detail="Player count cannot be changed for this session")
+
+    updates = {"player_count": player_count}
+    if session.get("billing_type") == "membership":
+        if game_type != "ps5":
+            raise HTTPException(status_code=400, detail="Membership player count can only be changed for PS5")
+        updates["membership_player_count"] = player_count
+        updates["membership_extra_player_charge"] = {1: 0, 2: 70, 3: 170, 4: 240}[player_count]
+    elif session.get("game_timer_enabled"):
+        pricing = session.get("pricing_snapshot") or await _get_game_pricing()
+        now = now_utc()
+
+        # A fixed timer block is priced using the player count in effect when
+        # that block finishes (or when the session is ended early). Do not split
+        # or prorate a block when players are added/removed. Reprice only the
+        # currently running/paused block; completed blocks remain unchanged.
+        session = await _sync_game_timer(session, now)
+        segments = list(session.get("game_billing_segments") or [])
+        if (
+            session.get("timer_mode") == "countdown"
+            and segments
+            and segments[-1].get("kind") == "fixed"
+        ):
+            current = dict(segments[-1])
+            block_seconds = int(
+                current.get("duration_seconds")
+                or int(current.get("duration_minutes") or 0) * 60
+            )
+            if block_seconds > 0:
+                current["player_count"] = player_count
+                current["amount"] = _fixed_block_price(
+                    game_type,
+                    player_count,
+                    int(math.ceil(block_seconds / 60)),
+                    pricing,
+                )
+                segments[-1] = current
+
+        updates["game_billing_segments"] = segments
+        if game_type == "ps5":
+            updates["rate_used"] = float(pricing["ps5"]["players"][str(player_count)])
+
+    result = await db.sessions.update_one(
+        {"id": session_id, "status": "active"},
+        {"$set": updates},
+    )
+    if result.modified_count != 1:
+        raise HTTPException(status_code=409, detail="Session changed. Refresh and try again.")
+    updated = await db.sessions.find_one({"id": session_id}, {"_id": 0})
+    return await _session_with_details(updated)
 
 
 @api.post("/sessions/{session_id}/snacks")
