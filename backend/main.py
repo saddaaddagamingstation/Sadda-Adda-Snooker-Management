@@ -479,8 +479,8 @@ class FoodOrderCreate(BaseModel):
 
 class FoodOrderAttach(BaseModel):
     table_id: str
-    customer_name: str = Field(min_length=1)
-    phone: str = Field(pattern=r"^\d{10}$")
+    customer_name: str = ""
+    phone: str = Field(default="", pattern=r"^(?:\d{10})?$")
     # PS5 is a valid game type when starting a session from a food order.
     game_type: Optional[Literal["snooker", "mini_snooker", "pool", "ps5"]] = None
     # Membership billing is supported only for PS5 and is validated by start_session.
@@ -5071,13 +5071,13 @@ async def khata_overview(user=Depends(require_permission("view_credit"))):
 
 
 @api.get("/credit/customers")
-async def khata_list_customers(search: str = Query(default="", max_length=100), limit: int = Query(default=100, ge=1, le=250), user=Depends(require_permission("view_credit"))):
+async def khata_list_customers(search: str = Query(default="", max_length=100), limit: int = Query(default=100, ge=1, le=250), skip: int = Query(default=0, ge=0), user=Depends(require_permission("view_credit"))):
     query = {"status": {"$ne": "deleted"}}
     if search.strip():
         import re
         escaped = re.escape(search.strip())
         query["$or"] = [{"name": {"$regex": escaped, "$options": "i"}}, {"mobile": {"$regex": escaped, "$options": "i"}}, {"customer_code": {"$regex": escaped, "$options": "i"}}]
-    rows = await db.customers.find(query, {"_id": 0}).sort("name", 1).limit(limit).to_list(limit)
+    rows = await db.customers.find(query, {"_id": 0}).sort("name", 1).skip(skip).limit(limit).to_list(limit)
     for row in rows:
         row["outstanding"] = _paise_to_money(row.get("outstanding_paise", 0))
         row["advance"] = _paise_to_money(row.get("advance_paise", 0))

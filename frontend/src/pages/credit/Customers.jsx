@@ -10,6 +10,7 @@ import {
   IndianRupee,
   MessageCircle,
   CheckSquare,
+  FileSpreadsheet,
 } from "lucide-react";
 import api, { inr } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
@@ -42,6 +43,20 @@ export default function Customers() {
   const [preparedMessage, setPreparedMessage] = useState("");
   const [preparedCustomerId, setPreparedCustomerId] = useState(null);
   const [preparingStatement, setPreparingStatement] = useState(false);
+  const [showExport, setShowExport] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const EXPORT_COLUMNS = [
+    { key: "name", label: "Customer Name", type: "String" },
+    { key: "mobile", label: "Mobile Number", type: "String" },
+    { key: "customer_code", label: "Customer ID", type: "String" },
+    { key: "created_at", label: "Date Joined", type: "String", format: (value) => value ? new Date(value).toLocaleDateString("en-IN") : "" },
+    { key: "outstanding", label: "Outstanding Balance (INR)", type: "Number" },
+    { key: "advance", label: "Available Advance (INR)", type: "Number" },
+    { key: "lifetime_credit", label: "Lifetime Credit (INR)", type: "Number" },
+    { key: "lifetime_payments", label: "Lifetime Payments (INR)", type: "Number" },
+    { key: "status", label: "Account Status", type: "String" },
+  ];
+  const [exportColumns, setExportColumns] = useState(EXPORT_COLUMNS.map((column) => column.key));
 
   const mobileValid = isValidIndianMobile(form.mobile);
   const openingAmount = Number(form.initial_amount || 0);
@@ -71,6 +86,120 @@ export default function Customers() {
     const timer = setTimeout(() => load(search), 250);
     return () => clearTimeout(timer);
   }, [search]);
+
+  const toggleExportColumn = (key) => {
+    setExportColumns((current) => current.includes(key) ? current.filter((item) => item !== key) : [...current, key]);
+  };
+
+  const exportCustomers = async () => {
+    if (!exportColumns.length || exporting) return;
+    try {
+      setExporting(true);
+      const allCustomers = [];
+      const pageSize = 250;
+      let offset = 0;
+      while (true) {
+        const response = await api.get("/credit/customers", { params: { search, limit: pageSize, skip: offset } });
+        const page = response.data || [];
+        allCustomers.push(...page);
+        if (page.length < pageSize) break;
+        offset += page.length;
+      }
+      if (!allCustomers.length) {
+        toast.warning("No customers available to export");
+        return;
+      }
+      const columns = EXPORT_COLUMNS.filter((column) => exportColumns.includes(column.key));
+      const xmlEscape = (value) => String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\"/g, "&quot;").replace(/'/g, "&apos;");
+      const columnName = (index) => {
+        let name = "";
+        for (let value = index + 1; value > 0; value = Math.floor((value - 1) / 26)) {
+          name = String.fromCharCode(65 + ((value - 1) % 26)) + name;
+        }
+        return name;
+      };
+      const makeCell = (value, reference, type) => {
+        if (type === "Number" && Number.isFinite(Number(value))) {
+          return `<c r="${reference}"><v>${Number(value)}</v></c>`;
+        }
+        return `<c r="${reference}" t="inlineStr"><is><t xml:space="preserve">${xmlEscape(value)}</t></is></c>`;
+      };
+      const headerCells = columns.map((column, index) => makeCell(column.label, `${columnName(index)}1`, "String")).join("");
+      const dataRows = allCustomers.map((customer, rowIndex) => {
+        const cells = columns.map((column, columnIndex) => {
+          const raw = column.format ? column.format(customer[column.key]) : customer[column.key];
+          const isNumber = column.type === "Number" && raw !== null && raw !== undefined && raw !== "" && Number.isFinite(Number(raw));
+          return makeCell(isNumber ? Number(raw) : raw, `${columnName(columnIndex)}${rowIndex + 2}`, isNumber ? "Number" : "String");
+        }).join("");
+        return `<row r="${rowIndex + 2}">${cells}</row>`;
+      }).join("");
+      const sheetXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1">${headerCells}</row>${dataRows}</sheetData></worksheet>`;
+      const zipEntries = [
+        ["[Content_Types].xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>`],
+        ["_rels/.rels", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
+        ["xl/workbook.xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Customers" sheetId="1" r:id="rId1"/></sheets></workbook>`],
+        ["xl/_rels/workbook.xml.rels", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`],
+        ["xl/worksheets/sheet1.xml", sheetXml],
+      ];
+      const encoder = new TextEncoder();
+      const crcTable = Array.from({ length: 256 }, (_, index) => {
+        let value = index;
+        for (let bit = 0; bit < 8; bit += 1) value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
+        return value >>> 0;
+      });
+      const crc32 = (bytes) => {
+        let crc = 0xffffffff;
+        for (const byte of bytes) crc = crcTable[(crc ^ byte) & 0xff] ^ (crc >>> 8);
+        return (crc ^ 0xffffffff) >>> 0;
+      };
+      const write16 = (view, offset, value) => view.setUint16(offset, value, true);
+      const write32 = (view, offset, value) => view.setUint32(offset, value, true);
+      const localParts = [];
+      const centralParts = [];
+      let localOffset = 0;
+      for (const [fileName, content] of zipEntries) {
+        const nameBytes = encoder.encode(fileName);
+        const dataBytes = encoder.encode(content);
+        const checksum = crc32(dataBytes);
+        const localHeader = new Uint8Array(30 + nameBytes.length);
+        const localView = new DataView(localHeader.buffer);
+        write32(localView, 0, 0x04034b50); write16(localView, 4, 20); write16(localView, 6, 0x0800);
+        write16(localView, 8, 0); write32(localView, 14, checksum); write32(localView, 18, dataBytes.length); write32(localView, 22, dataBytes.length);
+        write16(localView, 26, nameBytes.length); write16(localView, 28, 0); localHeader.set(nameBytes, 30);
+        localParts.push(localHeader, dataBytes);
+        const centralHeader = new Uint8Array(46 + nameBytes.length);
+        const centralView = new DataView(centralHeader.buffer);
+        write32(centralView, 0, 0x02014b50); write16(centralView, 4, 20); write16(centralView, 6, 20);
+        write16(centralView, 8, 0x0800); write16(centralView, 10, 0); write32(centralView, 16, checksum);
+        write32(centralView, 20, dataBytes.length); write32(centralView, 24, dataBytes.length);
+        write16(centralView, 28, nameBytes.length); write16(centralView, 30, 0); write16(centralView, 32, 0);
+        write16(centralView, 34, 0); write16(centralView, 36, 0); write32(centralView, 38, 0); write32(centralView, 42, localOffset);
+        centralHeader.set(nameBytes, 46);
+        centralParts.push(centralHeader);
+        localOffset += localHeader.length + dataBytes.length;
+      }
+      const centralSize = centralParts.reduce((total, part) => total + part.length, 0);
+      const endRecord = new Uint8Array(22);
+      const endView = new DataView(endRecord.buffer);
+      write32(endView, 0, 0x06054b50); write16(endView, 8, zipEntries.length); write16(endView, 10, zipEntries.length);
+      write32(endView, 12, centralSize); write32(endView, 16, localOffset); write16(endView, 20, 0);
+      const blob = new Blob([...localParts, ...centralParts, endRecord], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `Sadda-Adda-Customers-${new Date().toISOString().slice(0, 10)}.xlsx`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      toast.success(`Exported ${allCustomers.length} customer records`);
+      setShowExport(false);
+    } catch (error) {
+      toast.error(error.response?.data?.detail || "Could not export customer data");
+    } finally {
+      setExporting(false);
+    }
+  };
 
   const toggleCustomer = (customerId) => {
     setSelectedIds((current) => current.includes(customerId)
@@ -232,14 +361,19 @@ export default function Customers() {
           </p>
         </div>
 
-        {canCreateCustomer && <button
-          type="button"
-          onClick={() => setShowCreate(true)}
-          className="inline-flex h-10 items-center gap-2 rounded-xl bg-green-700 px-4 text-sm font-semibold hover:bg-green-600"
-        >
-          <Plus className="h-4 w-4" />
-          Add Customer
-        </button>}
+        <div className="flex flex-wrap gap-2">
+          <button type="button" onClick={() => setShowExport(true)} className="inline-flex h-10 items-center gap-2 rounded-xl bg-green-700 px-4 text-sm font-semibold hover:bg-green-600">
+            <FileSpreadsheet className="h-4 w-4" /> Export to Excel
+          </button>
+          {canCreateCustomer && <button
+            type="button"
+            onClick={() => setShowCreate(true)}
+            className="inline-flex h-10 items-center gap-2 rounded-xl bg-green-700 px-4 text-sm font-semibold hover:bg-green-600"
+          >
+            <Plus className="h-4 w-4" />
+            Add Customer
+          </button>}
+        </div>
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#292929] bg-[#111] p-3">
@@ -362,6 +496,25 @@ export default function Customers() {
           </div>
         )}
       </div>
+
+      {showExport && (
+        <div className="fixed inset-0 z-[86] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm" onClick={() => !exporting && setShowExport(false)}>
+          <div className="w-full max-w-md space-y-4 rounded-2xl border border-[#303030] bg-[#151515] p-5" onClick={(event) => event.stopPropagation()}>
+            <div className="flex items-start justify-between gap-3">
+              <div><h3 className="text-lg font-bold">Export customers to Excel</h3><p className="mt-1 text-xs text-gray-500">Choose the columns to include. Export includes all matching customer records, not just the visible page.</p></div>
+              <button type="button" onClick={() => setShowExport(false)} disabled={exporting} aria-label="Close" className="rounded-lg p-2 text-gray-400 hover:bg-white/5"><X className="h-4 w-4" /></button>
+            </div>
+            <div className="flex items-center justify-between text-xs">
+              <span className="text-gray-500">{exportColumns.length} of {EXPORT_COLUMNS.length} columns selected</span>
+              <div className="flex gap-3"><button type="button" onClick={() => setExportColumns(EXPORT_COLUMNS.map((column) => column.key))} className="text-green-400">Select all</button><button type="button" onClick={() => setExportColumns([])} className="text-gray-400">Clear</button></div>
+            </div>
+            <div className="max-h-72 space-y-2 overflow-y-auto rounded-xl border border-[#292929] bg-[#0d0d0d] p-3">
+              {EXPORT_COLUMNS.map((column) => <label key={column.key} className="flex cursor-pointer items-center gap-3 py-1 text-sm text-gray-200"><input type="checkbox" checked={exportColumns.includes(column.key)} onChange={() => toggleExportColumn(column.key)} className="h-4 w-4 accent-green-600" />{column.label}</label>)}
+            </div>
+            <div className="flex gap-2"><button type="button" disabled={exporting} onClick={() => setShowExport(false)} className="h-11 flex-1 rounded-lg border border-[#333] text-gray-300">Cancel</button><button type="button" disabled={!exportColumns.length || exporting} onClick={exportCustomers} className="h-11 flex-1 rounded-lg bg-green-700 font-semibold text-white disabled:opacity-50"><FileSpreadsheet className="mr-2 inline h-4 w-4" />{exporting ? "Preparing export…" : "Download Excel"}</button></div>
+          </div>
+        </div>
+      )}
 
       {sendQueue.length > 0 && (
         <div className="fixed inset-0 z-[85] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm" onClick={() => setSendQueue([])}>
