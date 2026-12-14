@@ -1215,7 +1215,7 @@ function Modal({ title, onClose, children }) {
   return (
     <div
       data-testid="session-modal-backdrop"
-      className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-3 sm:p-4"
+      className="fixed inset-0 z-[100] bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-3 sm:p-4"
       onClick={onClose}
     >
       <div

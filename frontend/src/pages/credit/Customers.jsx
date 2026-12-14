@@ -8,7 +8,8 @@ import {
   ChevronRight,
   Wallet,
   IndianRupee,
-  Phone,
+  MessageCircle,
+  CheckSquare,
 } from "lucide-react";
 import api, { inr } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
@@ -35,6 +36,12 @@ export default function Customers() {
   const [form, setForm] = useState(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
   const [mobileTouched, setMobileTouched] = useState(false);
+  const [selectedIds, setSelectedIds] = useState([]);
+  const [sendQueue, setSendQueue] = useState([]);
+  const [queueIndex, setQueueIndex] = useState(0);
+  const [preparedMessage, setPreparedMessage] = useState("");
+  const [preparedCustomerId, setPreparedCustomerId] = useState(null);
+  const [preparingStatement, setPreparingStatement] = useState(false);
 
   const mobileValid = isValidIndianMobile(form.mobile);
   const openingAmount = Number(form.initial_amount || 0);
@@ -64,6 +71,89 @@ export default function Customers() {
     const timer = setTimeout(() => load(search), 250);
     return () => clearTimeout(timer);
   }, [search]);
+
+  const toggleCustomer = (customerId) => {
+    setSelectedIds((current) => current.includes(customerId)
+      ? current.filter((id) => id !== customerId)
+      : [...current, customerId]);
+  };
+
+  const toggleVisibleCustomers = () => {
+    const visibleIds = rows.map((customer) => customer.id);
+    const allVisibleSelected = visibleIds.length > 0 && visibleIds.every((id) => selectedIds.includes(id));
+    setSelectedIds((current) => allVisibleSelected
+      ? current.filter((id) => !visibleIds.includes(id))
+      : [...new Set([...current, ...visibleIds])]);
+  };
+
+  const startWhatsAppQueue = () => {
+    const selected = rows.filter((customer) => selectedIds.includes(customer.id));
+    const valid = selected.filter((customer) => isValidIndianMobile(String(customer.mobile || "").replace(/\D/g, "")));
+    const skipped = selected.length - valid.length;
+    if (!selected.length) {
+      toast.error("Select at least one customer first");
+      return;
+    }
+    if (!valid.length) {
+      toast.error("Selected customers do not have valid mobile numbers");
+      return;
+    }
+    setSendQueue(valid);
+    setQueueIndex(0);
+    setPreparedMessage("");
+    setPreparedCustomerId(null);
+    if (skipped) toast.warning(`${skipped} customer(s) skipped due to missing or invalid mobile numbers`);
+  };
+
+  const prepareCurrentStatement = async () => {
+    const customer = sendQueue[queueIndex];
+    if (!customer || preparingStatement) return;
+    try {
+      setPreparingStatement(true);
+      const response = await api.get(`/credit/customers/${customer.id}`);
+      const detail = response.data || {};
+      const account = detail.customer || customer;
+      const ledger = [...(detail.ledger || [])]
+        .filter((entry) => !(entry.type === "advance_created" && entry.payment_id))
+        .sort((a, b) => new Date(a.created_at) - new Date(b.created_at) || Number(a.sequence || 0) - Number(b.sequence || 0));
+      const history = ledger.map((entry) => {
+        const amount = Number(entry.amount_paise || 0) / 100;
+        const label = ({ credit_add: "Credit added", payment_received: "Payment received", advance_created: "Advance created", advance_applied: "Advance used", adjustment: "Adjustment", reversal: "Reversal" })[entry.type] || entry.type;
+        const date = entry.created_at ? new Date(entry.created_at).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" }) : "Date unavailable";
+        return `${date} | ${label} | ${inr(amount)}${entry.method ? ` | ${entry.method}` : ""}${entry.notes ? ` | ${entry.notes}` : ""}`;
+      });
+      const message = [
+        `Hello ${account.name || ""},`,
+        "Here is your account statement from Sadda Adda Snooker.",
+        "",
+        `Outstanding due: ${inr(account.outstanding)}`,
+        `Available advance: ${inr(account.advance)}`,
+        `Total credit added: ${inr(account.lifetime_credit)}`,
+        `Total payments received: ${inr(account.lifetime_payments)}`,
+        "",
+        "Transaction history:",
+        ...(history.length ? history : ["No transactions recorded."]),
+        "",
+        "Please contact us if you have any questions."
+      ].join("\n");
+      setPreparedMessage(message);
+      setPreparedCustomerId(customer.id);
+    } catch (error) {
+      toast.error(error.response?.data?.detail || `Could not prepare ${customer.name}'s statement`);
+    } finally {
+      setPreparingStatement(false);
+    }
+  };
+
+  const openCurrentWhatsApp = () => {
+    const customer = sendQueue[queueIndex];
+    if (!customer || !preparedMessage || preparedCustomerId !== customer.id) return;
+    const mobile = String(customer.mobile || "").replace(/\D/g, "");
+    window.open(`https://wa.me/91${mobile}?text=${encodeURIComponent(preparedMessage)}`, "_blank", "noopener,noreferrer");
+    setQueueIndex((current) => current + 1);
+    setPreparedMessage("");
+    setPreparedCustomerId(null);
+  };
 
   const updateForm = (field, value) => {
     setForm((current) => ({ ...current, [field]: value }));
@@ -152,18 +242,32 @@ export default function Customers() {
         </button>}
       </div>
 
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#292929] bg-[#111] p-3">
+        <div className="flex items-center gap-2 text-sm text-gray-400">
+          <CheckSquare className="h-4 w-4" />
+          <span>{selectedIds.length} selected</span>
+          <button type="button" onClick={toggleVisibleCustomers} disabled={!rows.length || loading} className="ml-2 text-xs text-green-400 hover:text-green-300 disabled:opacity-40">
+            {rows.length && rows.every((customer) => selectedIds.includes(customer.id)) ? "Deselect visible" : "Select visible"}
+          </button>
+        </div>
+        <button type="button" onClick={startWhatsAppQueue} disabled={!selectedIds.length} className="inline-flex h-9 items-center gap-2 rounded-lg bg-green-700 px-3 text-sm font-semibold text-white hover:bg-green-600 disabled:cursor-not-allowed disabled:opacity-40">
+          <MessageCircle className="h-4 w-4" /> WhatsApp selected
+        </button>
+      </div>
+
       <div className="relative">
         <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" />
         <input
           value={search}
-          onChange={(event) => setSearch(event.target.value)}
+          onChange={(event) => { setSearch(event.target.value); setSelectedIds([]); }}
           placeholder="Search by customer name, mobile or customer ID..."
           className="h-12 w-full rounded-xl border border-[#292929] bg-[#141414] pl-10 pr-4 text-white outline-none focus:border-green-700"
         />
       </div>
 
       <div className="overflow-hidden rounded-2xl border border-[#262626] bg-[#141414]">
-        <div className="hidden grid-cols-[1.5fr_1fr_1fr_1fr_40px] gap-3 border-b border-[#262626] px-5 py-3 text-[10px] font-bold uppercase tracking-wider text-gray-500 md:grid">
+        <div className="hidden grid-cols-[28px_1.5fr_1fr_1fr_1fr_40px] gap-3 border-b border-[#262626] px-5 py-3 text-[10px] font-bold uppercase tracking-wider text-gray-500 md:grid">
+          <span />
           <span>Customer</span>
           <span>Mobile</span>
           <span>Outstanding</span>
@@ -189,11 +293,18 @@ export default function Customers() {
         ) : rows.length ? (
           <div className="divide-y divide-[#222]">
             {rows.map((customer) => (
-              <Link
-                key={customer.id}
-                to={`/credit/customers/${customer.id}`}
-                className="grid grid-cols-2 items-center gap-x-3 gap-y-2 px-4 py-4 transition-colors hover:bg-[#1a1a1a] sm:px-5 md:grid-cols-[1.5fr_1fr_1fr_1fr_40px]"
-              >
+              <div key={customer.id} className="grid grid-cols-[28px_minmax(0,1fr)] items-center gap-3 px-4 py-4 sm:px-5 hover:bg-[#1a1a1a]">
+                <input
+                  type="checkbox"
+                  aria-label={`Select ${customer.name}`}
+                  checked={selectedIds.includes(customer.id)}
+                  onChange={() => toggleCustomer(customer.id)}
+                  className="h-4 w-4 accent-green-600"
+                />
+                <Link
+                  to={`/credit/customers/${customer.id}`}
+                  className="grid min-w-0 grid-cols-2 items-center gap-x-3 gap-y-2 md:grid-cols-[1.5fr_1fr_1fr_1fr_40px]"
+                >
                 <div className="col-span-2 flex min-w-0 items-center gap-3 md:col-span-1">
                   <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-green-500/10 text-green-400">
                     <Users className="h-4 w-4" />
@@ -237,7 +348,8 @@ export default function Customers() {
                 </div>
 
                 <ChevronRight className="hidden h-4 w-4 text-gray-600 md:block" />
-              </Link>
+                </Link>
+              </div>
             ))}
           </div>
         ) : (
@@ -250,6 +362,46 @@ export default function Customers() {
           </div>
         )}
       </div>
+
+      {sendQueue.length > 0 && (
+        <div className="fixed inset-0 z-[85] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm" onClick={() => setSendQueue([])}>
+          <div className="w-full max-w-md space-y-4 rounded-2xl border border-[#303030] bg-[#151515] p-5" onClick={(event) => event.stopPropagation()}>
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-lg font-bold">Send customer statements</h3>
+                <p className="mt-1 text-xs text-gray-500">Open each WhatsApp chat, review the prefilled statement, and press Send in WhatsApp.</p>
+              </div>
+              <button type="button" onClick={() => setSendQueue([])} aria-label="Close" className="rounded-lg p-2 text-gray-400 hover:bg-white/5"><X className="h-4 w-4" /></button>
+            </div>
+            {queueIndex < sendQueue.length ? (
+              <>
+                <div className="rounded-xl border border-[#292929] bg-[#0d0d0d] p-4">
+                  <div className="text-xs text-gray-500">Customer {queueIndex + 1} of {sendQueue.length}</div>
+                  <div className="mt-1 font-semibold text-white">{sendQueue[queueIndex].name}</div>
+                  <div className="mt-1 text-sm text-gray-400">+91 {sendQueue[queueIndex].mobile}</div>
+                </div>
+                {!preparedMessage || preparedCustomerId !== sendQueue[queueIndex].id ? (
+                  <button type="button" onClick={prepareCurrentStatement} disabled={preparingStatement} className="h-11 w-full rounded-lg bg-green-700 font-semibold text-white hover:bg-green-600 disabled:opacity-50">
+                    {preparingStatement ? "Preparing statement…" : "Prepare full statement"}
+                  </button>
+                ) : (
+                  <button type="button" onClick={openCurrentWhatsApp} className="h-11 w-full rounded-lg bg-green-700 font-semibold text-white hover:bg-green-600">
+                    <MessageCircle className="mr-2 inline h-4 w-4" /> Open WhatsApp chat
+                  </button>
+                )}
+                <p className="text-xs text-gray-500">After sending (or skipping) this customer in WhatsApp, return here and continue to the next customer.</p>
+                <button type="button" onClick={() => { setQueueIndex((current) => current + 1); setPreparedMessage(""); setPreparedCustomerId(null); }} className="w-full text-xs text-gray-500 hover:text-gray-300">Skip this customer</button>
+              </>
+            ) : (
+              <div className="space-y-3 text-center">
+                <div className="font-semibold text-green-300">Customer queue completed.</div>
+                <p className="text-sm text-gray-400">WhatsApp does not report whether you actually pressed Send. Please verify the chats yourself.</p>
+                <button type="button" onClick={() => { setSendQueue([]); setSelectedIds([]); }} className="h-11 w-full rounded-lg bg-green-700 font-semibold text-white">Done</button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {showCreate && canCreateCustomer && (
         <div
