@@ -1,3 +1,4 @@
+
 import axios from "axios";
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
@@ -30,7 +31,18 @@ api.interceptors.request.use((cfg) => {
 
   if (token) {
     cfg.headers = cfg.headers || {};
-    cfg.headers.Authorization = `Bearer ${token}`;
+
+    // Public QR customer requests pass their own session-scoped bearer token.
+    // Never overwrite an Authorization header explicitly supplied by the caller
+    // with the staff/admin login token stored by the main application.
+    const hasExplicitAuthorization =
+      typeof cfg.headers.has === "function"
+        ? cfg.headers.has("Authorization")
+        : Boolean(cfg.headers.Authorization || cfg.headers.authorization);
+
+    if (!hasExplicitAuthorization) {
+      cfg.headers.Authorization = `Bearer ${token}`;
+    }
   }
 
   return cfg;
