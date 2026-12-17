@@ -4,6 +4,10 @@ import hashlib
 import re
 import requests
 import secrets
+import base64
+from io import BytesIO
+import qrcode
+from qrcode.image.svg import SvgPathImage
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 from dotenv import load_dotenv
@@ -427,6 +431,7 @@ class SessionStart(BaseModel):
     rd_selected: bool = False
     duration_minutes: Optional[int] = Field(default=30, ge=1, le=1440)
     game_type: Optional[Literal["snooker", "mini_snooker", "pool", "ps5"]] = None
+    pin_enabled: bool = False
 
 class TimerExtend(BaseModel):
     duration_minutes: int = Field(ge=1, le=1440)
@@ -490,6 +495,17 @@ class FoodOrderAttach(BaseModel):
     player_count: Optional[int] = Field(default=2, ge=1, le=6)
     rd_selected: bool = False
     duration_minutes: Optional[int] = Field(default=30, ge=1, le=1440)
+    pin_enabled: bool = False
+
+class TableQrPinVerify(BaseModel):
+    pin: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
+
+class PublicSnackOrderItem(BaseModel):
+    snack_id: str
+    quantity: int = Field(ge=1, le=50)
+
+class PublicSnackOrder(BaseModel):
+    items: List[PublicSnackOrderItem] = Field(min_length=1, max_length=30)
 
 class FreezeSnapshot(BaseModel):
     end_time: str
@@ -1757,7 +1773,8 @@ async def create_table(body: TableIn, user=Depends(require_permission("tables_cr
     t = {
         "id": str(uuid.uuid4()), "table_number": table_number, "table_name": table_name,
         "table_size": body.table_size, "supported_games": ["snooker"] if body.table_size == "large" else ["pool", "mini_snooker"],
-        "hourly_rate": 0.0, "status": body.status, "created_at": iso(now_utc()),
+        "hourly_rate": 0.0, "status": body.status, "qr_token": secrets.token_urlsafe(32),
+        "created_at": iso(now_utc()),
     }
     await db.tables.insert_one(t.copy())
     return {k: v for k, v in t.items() if k != "_id"}
@@ -1791,6 +1808,7 @@ async def create_ps5_station(body: PS5StationIn, user=Depends(require_permission
         "hourly_rate": 0.0,
         "status": body.status,
         "game_type": "ps5",
+        "qr_token": secrets.token_urlsafe(32),
         "created_at": iso(now_utc()),
     }
     await db.tables.insert_one(station.copy())
@@ -1855,6 +1873,36 @@ async def update_ps5_station(
     updated = await db.tables.find_one({"id": station_id}, {"_id": 0})
     return updated
 
+
+@api.post("/tables/{table_id}/qr/recreate")
+async def recreate_table_qr(table_id: str, user=Depends(get_current_user)):
+    table = await db.tables.find_one({"id": table_id}, {"_id": 0, "id": 1, "game_type": 1})
+    if not table:
+        raise HTTPException(status_code=404, detail="Table or PS5 station not found")
+    required_permission = "ps5_stations_edit" if table.get("game_type") == "ps5" else "tables_edit"
+    if not has_permission(user, required_permission):
+        raise HTTPException(status_code=403, detail=f"Permission denied: {required_permission}")
+    token = secrets.token_urlsafe(32)
+    await db.tables.update_one({"id": table_id}, {"$set": {"qr_token": token, "qr_updated_at": iso(now_utc())}})
+    return {"table_id": table_id, "qr_token": token}
+
+@api.get("/public/table-qr/{token}/image")
+async def public_table_qr_image(token: str, request: Request):
+    table = await db.tables.find_one({"qr_token": token}, {"_id": 0, "id": 1})
+    if not table:
+        raise HTTPException(status_code=404, detail="This table QR code is invalid or has been replaced")
+    origin = (request.headers.get("origin") or "").strip().rstrip("/")
+    if not origin.startswith(("https://", "http://")):
+        origin = str(request.base_url).rstrip("/")
+    public_url = f"{origin}/table/{token}"
+    qr = qrcode.QRCode(version=None, error_correction=qrcode.constants.ERROR_CORRECT_M, box_size=8, border=4)
+    qr.add_data(public_url)
+    qr.make(fit=True)
+    image = qr.make_image(image_factory=SvgPathImage)
+    buffer = BytesIO()
+    image.save(buffer)
+    svg_data_uri = "data:image/svg+xml;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
+    return {"svg_data_uri": svg_data_uri}
 
 @api.put("/tables/{table_id}")
 async def update_table(table_id: str, body: TableUpdate, user=Depends(require_permission("tables_edit"))):
@@ -2022,6 +2070,242 @@ async def update_snack(snack_id: str, body: SnackUpdate, user=Depends(require_pe
 async def delete_snack(snack_id: str, user=Depends(require_permission("snacks_delete"))):
     res = await db.snacks.delete_one({"id": snack_id})
     return {"deleted": res.deleted_count}
+
+# ---- Public table QR customer experience ----
+def _qr_customer_token(session_id: str, table_id: str) -> str:
+    return jwt.encode({
+        "sub": session_id,
+        "table_id": table_id,
+        "type": "table_qr_customer",
+        "exp": now_utc() + timedelta(hours=8),
+    }, JWT_SECRET, algorithm=JWT_ALG)
+
+def _decode_qr_customer_token(token: Optional[str], table_id: str):
+    if not token:
+        raise HTTPException(status_code=401, detail="Verify the table PIN to continue")
+    try:
+        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALG])
+    except Exception:
+        raise HTTPException(status_code=401, detail="Your table access has expired. Verify the PIN again.")
+    if payload.get("type") != "table_qr_customer" or payload.get("table_id") != table_id or not payload.get("sub"):
+        raise HTTPException(status_code=403, detail="This access is not valid for this table")
+    return payload["sub"]
+
+async def _qr_customer_session(token: str, access_token: Optional[str]):
+    table = await db.tables.find_one({"qr_token": token}, {"_id": 0})
+    if not table:
+        raise HTTPException(status_code=404, detail="This table QR code is invalid or has been replaced")
+    session_id = _decode_qr_customer_token(access_token, table["id"])
+    session = await db.sessions.find_one({"id": session_id, "table_id": table["id"], "status": "active"}, {"_id": 0})
+    if not session:
+        raise HTTPException(status_code=409, detail="There is no active session on this table")
+    return table, session
+
+def _qr_customer_live_payload(table, session):
+    now = now_utc()
+    rd_amount = round(float(session.get("rd_amount", 0) or 0), 2)
+    if session.get("game_timer_enabled"):
+        if session.get("timer_mode") == "countdown":
+            elapsed_timer = _dt_seconds_since(session.get("timer_started_at"), now) if not session.get("is_paused") else 0
+            remaining_seconds = max(0, int(float(session.get("timer_remaining_seconds") or 0) - elapsed_timer))
+        else:
+            remaining_seconds = None
+        elapsed_seconds = _game_timer_played_seconds(session, now)
+        # The timer helper includes the R.D. fee in its total; separate it here
+        # so the customer-facing bill breakdown does not count it twice.
+        table_amount = max(0.0, round(_game_timer_amount(session, now) - rd_amount, 2))
+    else:
+        paused_seconds = float(session.get("paused_seconds", 0) or 0)
+        if session.get("is_paused") and session.get("pause_started_at"):
+            paused_seconds += _dt_seconds_since(session.get("pause_started_at"), now)
+        elapsed_seconds = max(0, int((now - datetime.fromisoformat(session["start_time"])).total_seconds() - paused_seconds))
+        remaining_seconds = None
+        table_amount = float(session.get("membership_extra_player_charge", 0) or 0) if session.get("billing_type") == "membership" else round((elapsed_seconds / 3600) * float(session.get("rate_used", 0) or 0), 2)
+    snacks = session.get("snacks", []) or []
+    snacks_amount = round(sum(float(x.get("subtotal", 0) or 0) for x in snacks), 2)
+    discount = round(max(0.0, float(session.get("discount", 0) or 0)), 2)
+    gross_subtotal = round(float(table_amount) + rd_amount + snacks_amount, 2)
+    discount = min(discount, gross_subtotal)
+    subtotal = round(max(0, gross_subtotal - discount), 2)
+    tax_percent = max(0.0, float(session.get("tax_percent", 0) or 0))
+    tax_amount = round(subtotal * tax_percent / 100, 2)
+    return {
+        "table": {"table_name": table.get("table_name"), "table_number": table.get("table_number"), "game_type": session.get("game_type"), "status": "running"},
+        "session": {
+            "customer_name": session.get("customer_name") or "",
+            "start_time": session.get("start_time"),
+            "is_paused": bool(session.get("is_paused")),
+            "elapsed_seconds": elapsed_seconds,
+            "remaining_seconds": remaining_seconds,
+            "timer_mode": session.get("timer_mode"),
+            "billing_type": session.get("billing_type"),
+            "player_count": session.get("player_count"),
+            "duration_minutes": session.get("duration_minutes"),
+            "table_amount": round(float(table_amount), 2),
+            "rd_amount": rd_amount,
+            "snacks_amount": snacks_amount,
+            "gross_subtotal": gross_subtotal,
+            "discount": discount,
+            "subtotal": subtotal,
+            "tax_percent": tax_percent,
+            "tax_amount": tax_amount,
+            "total_bill": round(subtotal + tax_amount, 2),
+            "snacks": [{"name": x.get("name"), "quantity": x.get("quantity"), "price": round(float(x.get("price", 0) or 0), 2), "subtotal": round(float(x.get("subtotal", 0) or 0), 2)} for x in snacks],
+        }
+    }
+
+@api.get("/public/table-qr/{token}")
+async def public_table_qr_info(token: str):
+    table = await db.tables.find_one({"qr_token": token}, {"_id": 0})
+    if not table:
+        raise HTTPException(status_code=404, detail="This table QR code is invalid or has been replaced")
+    active = await db.sessions.find_one({"table_id": table["id"], "status": "active"}, {"_id": 0, "id": 1, "pin_enabled": 1, "session_pin": 1, "game_type": 1})
+    if active and (not active.get("session_pin") or not active.get("pin_enabled")):
+        # Backfill/enforce PINs for sessions that were already running before QR PIN enforcement.
+        generated_pin = active.get("session_pin") or f"{secrets.randbelow(900000) + 100000:06d}"
+        await db.sessions.update_one(
+            {"id": active["id"], "status": "active"},
+            {"$set": {"session_pin": generated_pin, "pin_enabled": True}}
+        )
+        active["session_pin"] = generated_pin
+        active["pin_enabled"] = True
+    return {
+        "table": {"table_name": table.get("table_name"), "table_number": table.get("table_number"), "game_type": (active or {}).get("game_type") or table.get("game_type") or (table.get("supported_games") or ["snooker"])[0]},
+        "status": "running" if active else table.get("status", "available"),
+        "pin_required": bool(active and active.get("pin_enabled")),
+        "has_active_session": bool(active),
+    }
+
+@api.get("/public/table-qr/{token}/basic")
+async def public_table_qr_basic(token: str):
+    table = await db.tables.find_one({"qr_token": token}, {"_id": 0})
+    if not table:
+        raise HTTPException(status_code=404, detail="This table QR code is invalid or has been replaced")
+    session = await db.sessions.find_one({"table_id": table["id"], "status": "active"}, {"_id": 0})
+    if not session:
+        return {
+            "table": {"table_name": table.get("table_name"), "table_number": table.get("table_number"), "game_type": table.get("game_type") or (table.get("supported_games") or ["snooker"])[0]},
+            "status": table.get("status", "available"),
+            "has_active_session": False,
+        }
+    if session.get("game_timer_enabled"):
+        session = await _sync_game_timer(session, now_utc())
+    now = now_utc()
+    if session.get("game_timer_enabled"):
+        elapsed_seconds = _game_timer_played_seconds(session, now)
+    else:
+        paused_seconds = float(session.get("paused_seconds", 0) or 0)
+        if session.get("is_paused") and session.get("pause_started_at"):
+            paused_seconds += _dt_seconds_since(session.get("pause_started_at"), now)
+        elapsed_seconds = max(0, int((now - datetime.fromisoformat(session["start_time"])).total_seconds() - paused_seconds))
+    return {
+        "table": {"table_name": table.get("table_name"), "table_number": table.get("table_number"), "game_type": session.get("game_type")},
+        "status": "running",
+        "has_active_session": True,
+        "session": {
+            "start_time": session.get("start_time"),
+            "elapsed_seconds": elapsed_seconds,
+            "is_paused": bool(session.get("is_paused")),
+        },
+    }
+
+@api.post("/public/table-qr/{token}/verify")
+async def public_table_qr_verify(token: str, body: TableQrPinVerify):
+    table = await db.tables.find_one({"qr_token": token}, {"_id": 0})
+    if not table:
+        raise HTTPException(status_code=404, detail="This table QR code is invalid or has been replaced")
+    session = await db.sessions.find_one({"table_id": table["id"], "status": "active"}, {"_id": 0})
+    if not session:
+        raise HTTPException(status_code=409, detail="There is no active session on this table")
+    if not session.get("pin_enabled") or not session.get("session_pin"):
+        raise HTTPException(status_code=400, detail="This session does not use PIN verification")
+    # Slow the PIN guessing path and persist failed attempts for this session.
+    if int(session.get("qr_pin_failed_attempts", 0)) >= 8:
+        raise HTTPException(status_code=429, detail="Too many incorrect attempts. Please ask club staff for help.")
+    if not secrets.compare_digest(str(session.get("session_pin")), body.pin):
+        await db.sessions.update_one({"id": session["id"], "status": "active"}, {"$inc": {"qr_pin_failed_attempts": 1}})
+        raise HTTPException(status_code=401, detail="Incorrect PIN. Please try again.")
+    await db.sessions.update_one({"id": session["id"]}, {"$set": {"qr_pin_failed_attempts": 0, "qr_pin_verified_at": iso(now_utc())}})
+    access_token = _qr_customer_token(session["id"], table["id"])
+    session = await db.sessions.find_one({"id": session["id"]}, {"_id": 0})
+    if session.get("game_timer_enabled"):
+        session = await _sync_game_timer(session, now_utc())
+    if session.get("billing_type") == "membership" and not session.get("is_paused"):
+        session = await _settle_membership_usage(session, now_utc())
+    return {"access_token": access_token, **_qr_customer_live_payload(table, session)}
+
+@api.get("/public/table-qr/{token}/session")
+async def public_table_qr_session(token: str, request: Request):
+    auth = request.headers.get("authorization", "")
+    access_token = auth[7:].strip() if auth.lower().startswith("bearer ") else None
+    table, session = await _qr_customer_session(token, access_token)
+    if session.get("game_timer_enabled"):
+        session = await _sync_game_timer(session, now_utc())
+    if session.get("billing_type") == "membership" and not session.get("is_paused"):
+        session = await _settle_membership_usage(session, now_utc())
+    return _qr_customer_live_payload(table, session)
+
+@api.get("/public/table-qr/{token}/menu")
+async def public_table_qr_menu(token: str, request: Request):
+    auth = request.headers.get("authorization", "")
+    access_token = auth[7:].strip() if auth.lower().startswith("bearer ") else None
+    await _qr_customer_session(token, access_token)
+    snacks = await db.snacks.find({"stock_quantity": {"$gt": 0}}, {"_id": 0, "id": 1, "name": 1, "category": 1, "price": 1, "stock_quantity": 1}).sort("category", 1).to_list(500)
+    return snacks
+
+@api.post("/public/table-qr/{token}/orders")
+async def public_table_qr_order(token: str, body: PublicSnackOrder, request: Request):
+    auth = request.headers.get("authorization", "")
+    access_token = auth[7:].strip() if auth.lower().startswith("bearer ") else None
+    table, session = await _qr_customer_session(token, access_token)
+    if session.get("is_paused"):
+        raise HTTPException(status_code=409, detail="Ordering is unavailable while this session is paused")
+    order_items = []
+    for requested in body.items:
+        snack = await db.snacks.find_one({"id": requested.snack_id}, {"_id": 0})
+        if not snack:
+            raise HTTPException(status_code=404, detail="A selected menu item is no longer available")
+        order_items.append({
+            "snack_id": snack["id"], "name": snack["name"], "price": float(snack["price"]),
+            "quantity": int(requested.quantity), "subtotal": round(float(snack["price"]) * int(requested.quantity), 2),
+        })
+    # Aggregate duplicate IDs and reserve stock atomically.
+    required = {}
+    for item in order_items:
+        required[item["snack_id"]] = required.get(item["snack_id"], 0) + item["quantity"]
+    deducted = []
+    for snack_id, quantity in required.items():
+        result = await db.snacks.update_one({"id": snack_id, "stock_quantity": {"$gte": quantity}}, {"$inc": {"stock_quantity": -quantity}})
+        if result.modified_count == 0:
+            for restored_id, restored_qty in deducted:
+                await db.snacks.update_one({"id": restored_id}, {"$inc": {"stock_quantity": restored_qty}})
+            raise HTTPException(status_code=409, detail="Some items are out of stock. Refresh the menu.")
+        deducted.append((snack_id, quantity))
+    current = await db.sessions.find_one({"id": session["id"], "status": "active"}, {"_id": 0})
+    if not current:
+        for restored_id, restored_qty in deducted:
+            await db.snacks.update_one({"id": restored_id}, {"$inc": {"stock_quantity": restored_qty}})
+        raise HTTPException(status_code=409, detail="Session has ended. Your order was not placed.")
+    snacks = list(current.get("snacks", []) or [])
+    for item in order_items:
+        existing = next((x for x in snacks if x.get("snack_id") == item["snack_id"]), None)
+        if existing:
+            existing["quantity"] = int(existing.get("quantity", 0)) + item["quantity"]
+            existing["subtotal"] = round(existing["quantity"] * float(existing.get("price", 0)), 2)
+        else:
+            item["added_at"] = iso(now_utc())
+            snacks.append(item)
+    snacks_amount = round(sum(float(x.get("subtotal", 0) or 0) for x in snacks), 2)
+    update_result = await db.sessions.update_one(
+        {"id": session["id"], "table_id": table["id"], "status": "active"},
+        {"$set": {"snacks": snacks, "snacks_amount": snacks_amount}}
+    )
+    if update_result.modified_count == 0:
+        for restored_id, restored_qty in deducted:
+            await db.snacks.update_one({"id": restored_id}, {"$inc": {"stock_quantity": restored_qty}})
+        raise HTTPException(status_code=409, detail="Session changed. Please try again.")
+    updated = await db.sessions.find_one({"id": session["id"]}, {"_id": 0})
+    return {"ok": True, "message": "Order sent to club staff", **_qr_customer_live_payload(table, updated)}
 
 # ---- Sessions ----
 
@@ -2678,6 +2962,7 @@ async def start_table_from_food_order(
             player_count=body.player_count,
             rd_selected=body.rd_selected,
             duration_minutes=body.duration_minutes,
+            pin_enabled=body.pin_enabled,
         ),
         user
     )
@@ -3616,6 +3901,8 @@ async def active_sessions(user=Depends(require_permission("view_sessions"))):
             "table_id": 1,
             "table_number": 1,
             "customer_name": 1,
+            "session_pin": 1,
+            "pin_enabled": 1,
             "start_time": 1,
             "status": 1,
             "is_paused": 1,
@@ -3915,8 +4202,11 @@ async def start_session(body: SessionStart, user=Depends(require_permission("ses
             duration = effective_minutes
         else:
             initial_billing_segments = [_new_fixed_segment(game_type, int(body.player_count or 2), duration, session_started_at, pricing)]
+    session_pin = f"{secrets.randbelow(900000) + 100000:06d}"
     session = {
         "id": str(uuid.uuid4()),
+        "session_pin": session_pin,
+        "pin_enabled": True,
         "table_id": table["id"],
         "table_number": table["table_number"],
         "customer_name": body.customer_name,

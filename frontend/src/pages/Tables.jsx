@@ -13,6 +13,9 @@ import {
   CheckCircle2,
   ChevronDown,
   Gamepad2,
+  QrCode,
+  Copy,
+  RefreshCw,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useNavigate, useSearchParams } from "react-router-dom";
@@ -132,6 +135,9 @@ export default function Tables() {
   const [modal, setModal] = useState(null); // regular table create/edit
   const [ps5Modal, setPs5Modal] = useState(null);
   const [startModal, setStartModal] = useState(null); // table object
+  const [activeTab, setActiveTab] = useState("tables");
+  const [qrBusyId, setQrBusyId] = useState(null);
+  const [qrImages, setQrImages] = useState({});
   useTimer();
 
   // Dashboard shortcuts open this page with the relevant inventory pre-filtered.
@@ -179,6 +185,24 @@ export default function Tables() {
     }, 10000);
     return () => clearInterval(tm);
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const loadQrImages = async () => {
+      const withTokens = tables.filter((table) => table.qr_token);
+      const entries = await Promise.all(withTokens.map(async (table) => {
+        try {
+          const response = await api.get(`/public/table-qr/${table.qr_token}/image`);
+          return [table.id, response.data?.svg_data_uri || ""];
+        } catch {
+          return [table.id, ""];
+        }
+      }));
+      if (!cancelled) setQrImages((current) => ({ ...current, ...Object.fromEntries(entries) }));
+    };
+    if (activeTab === "qr" && tables.length) loadQrImages();
+    return () => { cancelled = true; };
+  }, [tables, activeTab]);
 
   const sessionFor = (tableId) => sessions.find((s) => s.table_id === tableId);
 
@@ -277,6 +301,21 @@ export default function Tables() {
       toast.error(formatApiErrorDetail(e.response?.data?.detail));
     }
   };
+
+  const recreateTableQr = async (table) => {
+    setQrBusyId(table.id);
+    try {
+      await api.post(`/tables/${table.id}/qr/recreate`);
+      await load();
+      toast.success(`QR code recreated for ${table.table_name || table.table_number}. Old QR is now invalid.`);
+    } catch (e) {
+      toast.error(formatApiErrorDetail(e.response?.data?.detail));
+    } finally {
+      setQrBusyId(null);
+    }
+  };
+
+  const tableQrUrl = (table) => `${window.location.origin}/table/${table.qr_token}`;
 
   const startSession = async (form) => {
     if (!canStartSession) return;
@@ -523,6 +562,29 @@ export default function Tables() {
         )}
       </div>
 
+      <div className="flex items-center gap-2 border-b border-[#262626] pb-3">
+        <button type="button" onClick={() => setActiveTab("tables")} className={`h-10 px-4 rounded-lg text-sm font-semibold transition-colors ${activeTab === "tables" ? "bg-green-700 text-white" : "bg-[#141414] text-gray-400 hover:text-white"}`}>Tables</button>
+        <button type="button" onClick={() => setActiveTab("qr")} className={`h-10 px-4 rounded-lg text-sm font-semibold flex items-center gap-2 transition-colors ${activeTab === "qr" ? "bg-green-700 text-white" : "bg-[#141414] text-gray-400 hover:text-white"}`}><QrCode className="w-4 h-4" /> QR Codes</button>
+      </div>
+      {activeTab === "qr" ? (
+        <div className="space-y-4">
+          <div><h2 className="text-lg font-semibold text-white">Table & PS5 QR Codes</h2><p className="text-sm text-gray-400 mt-1">Each QR is linked to one table or PS5 station. Recreating it immediately invalidates the previous QR.</p></div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
+            {tables.map((table) => {
+              const qrUrl = table.qr_token ? tableQrUrl(table) : "";
+              const isPS5 = table.game_type === "ps5" || table.table_size === "ps5";
+              const canRecreate = isPS5 ? canEditPS5Station : canEditTable;
+              return <div key={table.id} className="rounded-2xl border border-[#292929] bg-[#141414] p-4 flex flex-col items-center text-center">
+                <div className="w-full flex items-center justify-between gap-2"><div className="text-left min-w-0"><div className="font-semibold text-white truncate">{table.table_name || `${isPS5 ? "PS5" : "Table"} ${table.table_number}`}</div><div className="text-xs text-gray-500">{isPS5 ? "PS5 Station" : "Table"} {table.table_number}</div></div><span className={`text-[10px] uppercase tracking-wider rounded-full px-2.5 py-1 border ${table.qr_token ? "text-green-300 border-green-700/40 bg-green-700/10" : "text-amber-300 border-amber-700/40 bg-amber-700/10"}`}>{table.qr_token ? "QR Ready" : "QR Missing"}</span></div>
+                {qrImages[table.id] ? <div className="bg-white rounded-xl p-2 my-4"><img src={qrImages[table.id]} alt={`QR code for ${table.table_name || table.table_number}`} className="w-48 h-48 object-contain" /></div> : <div className="w-48 h-48 my-4 rounded-xl bg-[#0d0d0d] border border-dashed border-[#444] flex items-center justify-center text-xs text-gray-500">{table.qr_token ? "Loading QR code…" : "QR code not generated"}</div>}
+                <div className="w-full grid grid-cols-2 gap-2 mt-auto"><button type="button" disabled={!canRecreate || qrBusyId === table.id} onClick={() => recreateTableQr(table)} className="h-10 rounded-lg bg-green-700 hover:bg-green-800 disabled:opacity-50 text-white text-xs font-semibold flex items-center justify-center gap-1.5"><RefreshCw className={`w-3.5 h-3.5 ${qrBusyId === table.id ? "animate-spin" : ""}`} /> {table.qr_token ? "Recreate" : "Generate QR"}</button><button type="button" disabled={!qrUrl} onClick={() => navigator.clipboard?.writeText(qrUrl).then(() => toast.success("Table link copied")).catch(() => toast.error("Could not copy link"))} className="h-10 rounded-lg border border-[#363636] bg-[#101010] text-gray-200 disabled:opacity-40 text-xs font-semibold flex items-center justify-center gap-1.5"><Copy className="w-3.5 h-3.5" /> Copy Link</button></div>
+              </div>;
+            })}
+          </div>
+          {tables.length === 0 && <div className="rounded-xl border border-dashed border-[#333] p-8 text-center text-gray-500">Create a table or PS5 station first.</div>}
+        </div>
+      ) : (
+      <>
       <div className="flex flex-wrap items-center gap-3">
         <div className="relative flex-1 min-w-[220px]">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500" />
@@ -594,6 +656,9 @@ export default function Tables() {
           {renderTableSection("Running", runningTables, "running-tables-section")}
           {renderTableSection("Other Status", otherTables, "other-status-tables-section")}
         </div>
+      )}
+
+      </>
       )}
 
       {modal && (modal.edit ? canEditTable : canCreateTable) && (
@@ -1167,6 +1232,7 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
           />
         </Field>
       </div>
+      <div className="rounded-lg border border-green-700/30 bg-green-700/10 px-3 py-2 text-xs text-green-200">A 6-digit customer PIN is generated automatically for every session. Staff can view it in Sessions.</div>
       <button
         type="submit"
         disabled={isPS5 && f.billing_type === "membership" && !f.membership_id}

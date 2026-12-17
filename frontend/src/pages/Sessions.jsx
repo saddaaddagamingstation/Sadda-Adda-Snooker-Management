@@ -623,6 +623,12 @@ export default function Sessions() {
                   </div>
                 </div>
               </div>
+              {s.session_pin && (
+                <div className="mx-6 mt-4 flex items-center justify-between gap-3 rounded-xl border border-green-700/40 bg-green-700/10 px-3 py-2">
+                  <div><div className="text-[10px] uppercase tracking-wider text-green-300/80 font-bold">Customer QR PIN</div><div className="text-xl font-mono font-bold tracking-[0.25em] text-green-300">{s.session_pin}</div></div>
+                  <button type="button" onClick={() => navigator.clipboard?.writeText(s.session_pin).then(() => toast.success("Session PIN copied")).catch(() => toast.error("Could not copy PIN"))} className="h-9 px-3 rounded-lg border border-green-700/40 text-xs font-semibold text-green-200 hover:bg-green-700/20">Copy PIN</button>
+                </div>
+              )}
               {s.game_timer_enabled && (
                 <div className="px-6 pt-3 text-xs text-gray-400">
                   {s.game_type === "pool" ? `Pool fixed packages · 30 min ₹${s.pricing_snapshot?.pool?.package_30 ?? 130} / 60 min ₹${s.pricing_snapshot?.pool?.package_60 ?? 250}` : `₹${s.pricing_snapshot?.[s.game_type]?.extra_minute ?? 5}/min after each initial 30-minute block · R.D. ${s.rd_selected ? `₹${s.rd_amount ?? s.pricing_snapshot?.rd_price ?? 20} included once` : "not selected"}`}
