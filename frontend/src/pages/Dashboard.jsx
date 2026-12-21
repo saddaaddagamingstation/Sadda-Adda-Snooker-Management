@@ -16,6 +16,8 @@ import {
   Wallet,
   PlusCircle,
   RotateCcw,
+  Eye,
+  EyeOff,
 } from "lucide-react";
 import {
   ResponsiveContainer,
@@ -38,7 +40,7 @@ import PageState from "@/components/states/PageState";
 
 const COLORS = ["#15803d", "#f59e0b", "#3b82f6", "#a855f7", "#ef4444"];
 
-function StatCard({ icon: Icon, label, value, hint, accent = "green", className = "" }) {
+function StatCard({ icon: Icon, label, value, hint, accent = "green", className = "", showFinancialValues = false }) {
   const accentMap = {
     green: {
       icon: "text-green-400",
@@ -113,7 +115,7 @@ function StatCard({ icon: Icon, label, value, hint, accent = "green", className 
           </div>
 
           <div className="relative min-w-0 mt-3 text-[23px] sm:text-[26px] xl:text-[27px] font-bold tracking-tight font-mono leading-tight text-white tabular-nums break-words">
-            {value}
+            {showFinancialValues ? value : "••••••"}
           </div>
         </>
       )}
@@ -121,7 +123,7 @@ function StatCard({ icon: Icon, label, value, hint, accent = "green", className 
   );
 }
 
-function RevenueHeroCard({ total }) {
+function RevenueHeroCard({ total, showFinancialValues }) {
   return (
     <div
       data-testid="stat-todays-revenue"
@@ -149,7 +151,7 @@ function RevenueHeroCard({ total }) {
 
       <div className="relative mt-6 sm:mt-8">
         <div className="text-3xl sm:text-[44px] xl:text-[52px] font-bold tracking-tight font-mono leading-tight text-green-400 tabular-nums break-words">
-          {inr(total)}
+          {showFinancialValues ? inr(total) : "₹ ••••••"}
         </div>
 
         <div className="mt-3 text-[10px] sm:text-xs text-gray-500 uppercase tracking-[0.14em] sm:tracking-[0.18em] font-bold">
@@ -169,6 +171,19 @@ export default function Dashboard() {
   const [showAddFood, setShowAddFood] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
+  const [showFinancialValues, setShowFinancialValues] = useState(false);
+
+  // Automatically conceal financial values 10 seconds after they are revealed.
+  // The default state is hidden, so a page refresh also starts concealed.
+  useEffect(() => {
+    if (!showFinancialValues) return undefined;
+
+    const hideTimer = setTimeout(() => {
+      setShowFinancialValues(false);
+    }, 10000);
+
+    return () => clearTimeout(hideTimer);
+  }, [showFinancialValues]);
 
   const showRevenue = can("view_revenue");
   const canCreateFoodOrder = can("food_orders_create");
@@ -234,14 +249,31 @@ export default function Dashboard() {
     >
       {/* Header and Quick Actions */}
       <div className="flex flex-col gap-5 min-w-0">
-        <div className="min-w-0">
-          <h1 className="text-2xl sm:text-4xl lg:text-5xl font-bold tracking-tight">
-            Today's Performance
-          </h1>
+        <div className="flex items-start justify-between gap-3 min-w-0">
+          <div className="min-w-0">
+            <h1 className="text-2xl sm:text-4xl lg:text-5xl font-bold tracking-tight">
+              Today's Performance
+            </h1>
 
-          <p className="text-sm sm:text-base text-gray-400 mt-2">
-            Live snapshot of your club. Auto-refreshes every 30s.
-          </p>
+            <p className="text-sm sm:text-base text-gray-400 mt-2">
+              Live snapshot of your club. Auto-refreshes every 30s.
+            </p>
+          </div>
+
+          {showRevenue && (
+            <button
+              type="button"
+              onClick={() => setShowFinancialValues((current) => !current)}
+              aria-label={showFinancialValues ? "Hide financial values" : "Show financial values"}
+              aria-pressed={showFinancialValues}
+              title={showFinancialValues ? "Hide financial values" : "Show financial values"}
+              data-testid="toggle-dashboard-financial-values"
+              className="shrink-0 mt-1 inline-flex items-center justify-center gap-2 rounded-lg border border-[#333] bg-[#141414] px-3 py-2 text-sm font-medium text-gray-300 hover:text-white hover:border-green-700/50 hover:bg-[#1c1c1c] transition-colors focus:outline-none focus:ring-2 focus:ring-green-600/60"
+            >
+              {showFinancialValues ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              <span className="hidden sm:inline">{showFinancialValues ? "Hide values" : "Show values"}</span>
+            </button>
+          )}
         </div>
 
         {/* Responsive Quick Actions */}
@@ -288,7 +320,7 @@ export default function Dashboard() {
       <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 xl:auto-rows-[120px] gap-3 xl:gap-3">
         {showRevenue && (
           <div className="col-span-2 sm:col-span-3 xl:col-span-2 xl:row-span-3 min-w-0">
-            <RevenueHeroCard total={stats?.today_revenue || 0} />
+            <RevenueHeroCard total={stats?.today_revenue || 0} showFinancialValues={showFinancialValues} />
           </div>
         )}
 
@@ -314,6 +346,7 @@ export default function Dashboard() {
           <StatCard
             icon={Trophy}
             label="Game Revenue"
+            showFinancialValues={showFinancialValues}
             value={inr(
               (stats?.today_revenue || 0) -
               (stats?.snacks_revenue || 0)
@@ -328,6 +361,7 @@ export default function Dashboard() {
           <StatCard
             icon={Coffee}
             label="Snack Revenue"
+            showFinancialValues={showFinancialValues}
             value={inr(stats?.snacks_revenue)}
             accent="amber"
             hint="Today's Snack Revenue"
@@ -339,6 +373,7 @@ export default function Dashboard() {
           <StatCard
             icon={Wallet}
             label="Cash Collected"
+            showFinancialValues={showFinancialValues}
             value={inr(stats?.cash_collected || 0)}
             accent="green"
             hint="Actual money received today"
@@ -350,6 +385,7 @@ export default function Dashboard() {
           <StatCard
             icon={PlusCircle}
             label="Credit Added"
+            showFinancialValues={showFinancialValues}
             value={inr(stats?.credit_added || 0)}
             accent="amber"
             hint="Original value of credit bills created today"
@@ -361,6 +397,7 @@ export default function Dashboard() {
           <StatCard
             icon={RotateCcw}
             label="Credit Recovered"
+            showFinancialValues={showFinancialValues}
             value={inr(stats?.credit_recovered || 0)}
             accent="blue"
             hint="Old customer credit collected today"
@@ -418,7 +455,9 @@ export default function Dashboard() {
                   <YAxis
                     stroke="#737373"
                     fontSize={12}
-                    width={45}
+                    width={showFinancialValues ? 45 : 12}
+                    tickFormatter={(value) => showFinancialValues ? value : ""}
+                    tick={showFinancialValues}
                   />
 
                   <Tooltip
@@ -428,6 +467,7 @@ export default function Dashboard() {
                       borderRadius: 12,
                     }}
                     labelStyle={{ color: "#fff" }}
+                    formatter={(value) => showFinancialValues ? inr(value) : "••••••"}
                   />
 
                   <Area
@@ -630,7 +670,7 @@ export default function Dashboard() {
                   </div>
 
                   <div className="shrink-0 font-bold font-mono text-sm sm:text-base text-green-400">
-                    {inr(s.grand_total)}
+                    {showFinancialValues ? inr(s.grand_total) : "₹ ••••••"}
                   </div>
                 </Link>
               ))}

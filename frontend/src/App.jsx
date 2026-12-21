@@ -20,8 +20,12 @@ const FoodOrders = lazy(() => import("@/pages/FoodOrders"));
 const Reports = lazy(() => import("@/pages/Reports"));
 const Expenses = lazy(() => import("@/pages/Expenses"));
 const Staff = lazy(() => import("@/pages/Staff"));
-const Settings = lazy(() => import("@/pages/Settings"));
 const Bill = lazy(() => import("@/pages/Bill"));
+const SettingsLayout = lazy(() => import("@/pages/settings/SettingsLayout"));
+const SettingsOverview = lazy(() => import("@/pages/settings/SettingsOverview"));
+const TimerAlerts = lazy(() => import("@/pages/settings/TimerAlerts"));
+const HappyHours = lazy(() => import("@/pages/settings/HappyHours"));
+const GamePricing = lazy(() => import("@/pages/settings/GamePricing"));
 const CreditLayout = lazy(() => import("@/pages/credit/CreditLayout"));
 const CreditOverview = lazy(() => import("@/pages/credit/CreditOverview"));
 const Customers = lazy(() => import("@/pages/credit/Customers"));
@@ -64,9 +68,14 @@ export default function App() {
       <Route path="/reports" element={<Protected perm="view_reports"><Reports /></Protected>} />
       <Route path="/expenses" element={<Protected perm="view_expenses"><Expenses /></Protected>} />
       <Route path="/staff" element={<Protected perm="view_staff"><Staff /></Protected>} />
-      <Route path="/settings" element={<Protected perm="view_settings"><Settings /></Protected>} />
       <Route path="/bill/:id" element={<Bill />} />
       <Route path="/food-orders" element={<Protected perm="view_food_orders"><FoodOrders /></Protected>} />
+    </Route>
+    <Route path="/settings" element={<Protected perm="view_settings"><SettingsLayout /></Protected>}>
+      <Route index element={<SettingsOverview />} />
+      <Route path="timer-alerts" element={<TimerAlerts />} />
+      <Route path="happy-hours" element={<HappyHours />} />
+      <Route path="game-pricing" element={<GamePricing />} />
     </Route>
     <Route path="/credit" element={<Protected perm="view_credit"><CreditLayout /></Protected>}>
       <Route index element={<CreditOverview />} />

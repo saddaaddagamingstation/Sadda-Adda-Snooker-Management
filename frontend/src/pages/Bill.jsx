@@ -67,6 +67,13 @@ export default function Bill() {
   const tableChargeDisplay = s.game_timer_enabled
     ? Math.max(0, Number(s.table_amount || 0) - rdAmount)
     : Number(s.table_amount || 0);
+  const happyHourDiscount = Number(s.happy_hour_discount_amount || 0);
+  const happyHourLabel = s.happy_hour?.name || "Happy Hours";
+  const happyHourPricingLabel = s.happy_hour?.pricing_mode === "flat"
+    ? `₹${Number(s.happy_hour?.discount_amount || 0)} off`
+    : s.happy_hour?.pricing_mode === "fixed_price"
+      ? "fixed promotional session price"
+      : `${Number(s.happy_hour?.discount_percent || 0)}% off`;
 
   const formatPlayedTime = (seconds = 0) => {
     const totalMinutes = Math.floor(Math.max(0, Number(seconds) || 0) / 60);
@@ -525,7 +532,10 @@ export default function Bill() {
       summaryRow("Table Charge", moneyText(tableChargeDisplay));
       if (s.rd_selected) summaryRow("R.D. Add-on", moneyText(rdAmount));
       summaryRow("Snacks Total", moneyText(s.snacks_amount));
-      summaryRow("Discount", `- ${moneyText(s.discount)}`);
+      if (happyHourDiscount > 0) {
+        summaryRow(`${happyHourLabel} (${happyHourPricingLabel})`, `- ${moneyText(happyHourDiscount)}`, [20, 160, 85], true);
+      }
+      summaryRow("Additional Discount", `- ${moneyText(s.discount)}`);
       summaryRow(`Tax (${s.tax_percent}%)`, moneyText(s.tax_amount));
       if (s.billing_type === "credit" || (s.payments && s.payments.length > 0)) {
         y += 2;
@@ -932,7 +942,13 @@ export default function Bill() {
             </div>
           )}
           <Row label="Snacks Total" value={inr(s.snacks_amount)} />
-          <Row label="Discount" value={`- ${inr(s.discount)}`} />
+          {happyHourDiscount > 0 && (
+            <Row
+              label={`${happyHourLabel} (${happyHourPricingLabel})`}
+              value={`- ${inr(happyHourDiscount)}`}
+            />
+          )}
+          <Row label="Additional Discount" value={`- ${inr(s.discount)}`} />
           <Row label={`Tax (${s.tax_percent}%)`} value={inr(s.tax_amount)} />
         </div>
         {(s.billing_type === "credit" || (s.payments && s.payments.length > 0)) && (

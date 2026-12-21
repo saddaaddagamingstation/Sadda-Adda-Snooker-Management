@@ -10,7 +10,7 @@ import PageState from "@/components/states/PageState";
 import PageSkeleton from "@/components/states/PageSkeleton";
 
 const money = (n) => inr(Number(n || 0));
-const DURATION_OPTIONS = [30, 60, 90, 120, 180, 240, 300, 360];
+const DURATION_OPTIONS = [30, 60, 90, 120];
 const formatDuration = (minutes) => {
   if (minutes === 30) return "30 minutes";
   if (minutes < 60) return `${minutes} minutes`;
@@ -97,7 +97,10 @@ export default function PS5Bookings() {
   const [bookings, setBookings] = useState([]);
   const [activeSessions, setActiveSessions] = useState([]);
   const [memberships, setMemberships] = useState([]);
-  const [pricing, setPricing] = useState({ players: { 1: 129, 2: 199, 3: 299, 4: 369 } });
+  const [pricing, setPricing] = useState({
+    package_30: { 1: 65, 2: 100, 3: 150, 4: 185 },
+    package_60: { 1: 129, 2: 199, 3: 299, 4: 369 },
+  });
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
   const [saving, setSaving] = useState(false);
@@ -143,8 +146,12 @@ export default function PS5Bookings() {
         ...(membershipRemainingMinutes > 0 ? [membershipRemainingMinutes] : [])
       ])].sort((a, b) => a - b)
     : DURATION_OPTIONS;
-  const hourlyRate = Number(pricing.players?.[String(form.player_count)] ?? ({ 1: 129, 2: 199, 3: 299, 4: 369 }[form.player_count]));
-  const estimated = form.billing_type === "membership" ? 0 : hourlyRate * Number(form.duration_minutes) / 60;
+  const selectedPlayer = String(form.player_count);
+  const price30 = Number(pricing.package_30?.[selectedPlayer] ?? ({ 1: 65, 2: 100, 3: 150, 4: 185 }[form.player_count]));
+  const price60 = Number(pricing.package_60?.[selectedPlayer] ?? ({ 1: 129, 2: 199, 3: 299, 4: 369 }[form.player_count]));
+  const durationHours = Math.floor(Number(form.duration_minutes) / 60);
+  const hasHalfHour = Number(form.duration_minutes) % 60 >= 30;
+  const estimated = form.billing_type === "membership" ? 0 : durationHours * price60 + (hasHalfHour ? price30 : 0);
 
   const load = useCallback(async (quiet = false) => {
     if (!quiet) { setLoading(true); setLoadError(null); }
@@ -157,7 +164,10 @@ export default function PS5Bookings() {
       const ps5 = rows.filter(x => String(x.game_type || "").toLowerCase() === "ps5");
       setTables(ps5);
       setBookings(Array.isArray(b.data) ? b.data : []);
-      setPricing(p.data?.ps5 || { players: { 1: 129, 2: 199, 3: 299, 4: 369 } });
+      setPricing(p.data?.ps5 || {
+         package_30: { 1: 65, 2: 100, 3: 150, 4: 185 },
+         package_60: { 1: 129, 2: 199, 3: 299, 4: 369 },
+       });
       setMemberships((m.data || []).filter(x => !x.is_expired && x.remaining_total_seconds > 0));
       setActiveSessions(Array.isArray(s.data) ? s.data.filter(x => ps5.some(t => t.id === x.table_id)) : []);
     } catch (e) {
@@ -313,7 +323,7 @@ export default function PS5Bookings() {
           </div>
           <Field label="Notes (optional)"><textarea rows={2} value={form.notes} onChange={e=>changeForm({notes:e.target.value})} className="booking-input h-auto" placeholder="Any booking notes"/></Field>
           <div className="rounded-xl border border-green-800/40 bg-green-950/20 p-2.5 flex items-center justify-between gap-3">
-            <div><div className="text-xs text-gray-400">{form.billing_type === "membership" ? "Due when the actual session ends" : "Estimated booking charge"}</div><div className="text-xs text-gray-500 mt-1">{form.duration_minutes} min · ends {fmt(endAt)}</div>{form.billing_type === "membership" && selectedMember && <div className="text-xs text-gray-500 mt-1">No membership time is deducted until session start. Extra-player fee follows membership rules.</div>}{form.billing_type === "normal" && <div className="text-xs text-gray-500 mt-1">{money(hourlyRate)}/hour</div>}</div>
+            <div><div className="text-xs text-gray-400">{form.billing_type === "membership" ? "Due when the actual session ends" : "Estimated booking charge"}</div><div className="text-xs text-gray-500 mt-1">{form.duration_minutes} min · ends {fmt(endAt)}</div>{form.billing_type === "membership" && selectedMember && <div className="text-xs text-gray-500 mt-1">No membership time is deducted until session start. Extra-player fee follows membership rules.</div>}{form.billing_type === "normal" && <div className="text-xs text-gray-500 mt-1">30 min: {money(price30)} · 60 min: {money(price60)} · fixed 30-minute blocks</div>}</div>
             <div className="text-xl font-bold text-green-400">{form.billing_type === "membership" ? "₹0 advance" : money(estimated)}</div>
           </div>
           <button disabled={saving || !tables.length || isPastSelection || (form.billing_type === "membership" && (membershipRemainingMinutes <= 0 || form.duration_minutes > membershipRemainingMinutes)) || (form.table_id && !!stationAvailability.find(x=>x.station.id===form.table_id)?.conflict) || (!form.table_id && !stationAvailability.some(x => !x.conflict))} className="w-full rounded-xl bg-green-700 hover:bg-green-600 disabled:opacity-50 py-2 font-semibold">{saving ? "Confirming…" : "Confirm booking"}</button>

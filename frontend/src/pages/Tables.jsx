@@ -875,7 +875,19 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
   const gameType = f.game_type;
   const isPool = gameType === "pool";
   const [memberships, setMemberships] = useState([]);
+  const [currentPricing, setCurrentPricing] = useState(pricing || {});
   const [membershipSearch, setMembershipSearch] = useState("");
+
+  // Refresh the saved pricing when the Start Session form opens so stale
+  // parent-page state cannot override the latest settings.
+  useEffect(() => {
+    let active = true;
+    setCurrentPricing(pricing || {});
+    api.get("/settings/game-pricing")
+      .then(({ data }) => { if (active && data) setCurrentPricing(data); })
+      .catch((error) => console.error("Could not refresh game pricing:", error));
+    return () => { active = false; };
+  }, [pricing]);
   const [showMembershipResults, setShowMembershipResults] = useState(false);
 
   const refreshMemberships = async () => {
@@ -911,19 +923,19 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
     ].filter(Boolean).join(" ").toLowerCase();
     return searchable.includes(normalizedMembershipSearch);
   });
-  const baseRates = pricing?.[gameType]?.players || (gameType === "mini_snooker"
+  const baseRates = currentPricing?.[gameType]?.players || (gameType === "mini_snooker"
     ? { 2: 110, 3: 120, 4: 130, 5: 140, 6: 150 }
     : { 2: 170, 3: 170, 4: 180, 5: 220, 6: 260 });
-  const extraMinuteRate = Number(pricing?.[gameType]?.extra_minute ?? 5);
-  const rdPrice = Number(pricing?.rd_price ?? 20);
-  const pool30 = Number(pricing?.pool?.package_30 ?? 130);
-  const pool60 = Number(pricing?.pool?.package_60 ?? 250);
-  const ps5HourlyRate = Number(
-    pricing?.ps5?.players?.[String(f.player_count)] ??
-    ({ 1: 129, 2: 199, 3: 299, 4: 369 }[f.player_count])
-  );
+  const extraMinuteRate = Number(currentPricing?.[gameType]?.extra_minute ?? 5);
+  const rdPrice = Number(currentPricing?.rd_price ?? 20);
+  const pool30 = Number(currentPricing?.pool?.package_30 ?? 130);
+  const pool60 = Number(currentPricing?.pool?.package_60 ?? 250);
+  const ps5Price30 = Number(currentPricing?.ps5?.package_30?.[String(f.player_count)] ?? ({ 1: 65, 2: 100, 3: 150, 4: 185 }[f.player_count]));
+  const ps5Price60 = Number(currentPricing?.ps5?.package_60?.[String(f.player_count)] ?? ({ 1: 129, 2: 199, 3: 299, 4: 369 }[f.player_count]));
+  const ps5FullHours = Math.floor(Number(f.duration_minutes) / 60);
+  const ps5HasHalfHour = Number(f.duration_minutes) % 60 === 30;
   const previewAmount = isPS5
-    ? (ps5HourlyRate * f.duration_minutes) / 60
+    ? ps5FullHours * ps5Price60 + (ps5HasHalfHour ? ps5Price30 : 0)
     : isPool
       ? (f.duration_minutes === 60 ? pool60 : pool30)
       : Number(baseRates[f.player_count]) + Math.max(0, f.duration_minutes - 30) * extraMinuteRate + (f.rd_selected ? rdPrice : 0);
@@ -965,7 +977,7 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
             <div className="text-xs uppercase tracking-wider text-gray-500">Game</div>
             <div className="text-xl font-bold text-green-400 mt-1 capitalize">{gameType.replaceAll("_", " ")}</div>
             {isPS5 ? (
-              <div className="text-xs text-gray-400 mt-1">₹{ps5HourlyRate}/hour · countdown billed proportionally</div>
+              <div className="text-xs text-gray-400 mt-1">30 min: ₹{ps5Price30} · 60 min: ₹{ps5Price60} · fixed 30-minute blocks</div>
             ) : isPool ? (
               <div className="text-xs text-gray-400 mt-1">30 min ₹{pool30} · 60 min ₹{pool60}</div>
             ) : (

@@ -143,11 +143,21 @@ def iso(dt: datetime) -> str:
 
 
 # ---- Fixed-block game timer billing (PS5 has no per-minute overtime) ----
+GAME_DURATION_OPTIONS = {
+    "snooker": [30, 60],
+    "mini_snooker": [30, 60],
+    "pool": [30, 60],
+    "ps5": [30, 60, 90, 120],
+}
+
 DEFAULT_GAME_PRICING = {
     "snooker": {"players": {"2": 170, "3": 170, "4": 180, "5": 220, "6": 260}, "extra_minute": 5},
     "mini_snooker": {"players": {"2": 110, "3": 120, "4": 130, "5": 140, "6": 150}, "extra_minute": 5},
     "pool": {"package_30": 130, "package_60": 250},
-    "ps5": {"hourly_rate": None, "players": {"1": 129, "2": 199, "3": 299, "4": 369}},
+    "ps5": {
+        "package_30": {"1": 65, "2": 100, "3": 150, "4": 185},
+        "package_60": {"1": 129, "2": 199, "3": 299, "4": 369},
+    },
     "rd_price": 20,
 }
 
@@ -159,8 +169,31 @@ async def _get_game_pricing():
     for game in ("snooker", "mini_snooker"):
         result[game] = {**DEFAULT_GAME_PRICING[game], **(value.get(game) or {})}
         result[game]["players"] = {**DEFAULT_GAME_PRICING[game]["players"], **(value.get(game, {}).get("players") or {})}
-    for game in ("pool", "ps5"):
-        result[game] = {**DEFAULT_GAME_PRICING[game], **(value.get(game) or {})}
+    result["pool"] = {**DEFAULT_GAME_PRICING["pool"], **(value.get("pool") or {})}
+    saved_ps5 = value.get("ps5") or {}
+    legacy_hourly = saved_ps5.get("players") or {}
+    result["ps5"] = {
+        "package_30": {
+            **DEFAULT_GAME_PRICING["ps5"]["package_30"],
+            **(saved_ps5.get("package_30") or {}),
+        },
+        "package_60": {
+            **DEFAULT_GAME_PRICING["ps5"]["package_60"],
+            **(saved_ps5.get("package_60") or {}),
+        },
+    }
+    # Migrate older saved hourly player rates without changing their 60-minute price.
+    for player in range(1, 5):
+        key = str(player)
+        if key in legacy_hourly:
+            hourly = float(legacy_hourly[key])
+            if key not in (saved_ps5.get("package_60") or {}):
+                result["ps5"]["package_60"][key] = hourly
+            if key not in (saved_ps5.get("package_30") or {}):
+                result["ps5"]["package_30"][key] = round(hourly / 2, 2)
+    # Canonical duration choices are owned by the backend and consumed by the
+    # Happy Hours UI; this prevents the promotion form inventing its own list.
+    result["duration_options"] = {game: list(options) for game, options in GAME_DURATION_OPTIONS.items()}
     return result
 
 
@@ -178,13 +211,34 @@ def _fixed_block_price(game_type: str, player_count: int, duration_minutes: int,
         if duration_minutes == 60:
             return float(pricing["pool"]["package_60"])
         raise HTTPException(status_code=400, detail="Pool packages are 30 or 60 minutes")
+    if game_type == "ps5":
+        # PS5 uses fixed 30-minute and 60-minute blocks, never hourly proration.
+        ps5 = pricing.get("ps5", {})
+        package_30 = ps5.get("package_30", {})
+        package_60 = ps5.get("package_60", {})
+        minutes = int(duration_minutes)
+        if minutes <= 0 or minutes % 30 != 0:
+            raise HTTPException(status_code=400, detail="PS5 duration must use 30-minute increments")
+        legacy_hourly = ps5.get("players", {})
+        legacy_rate = legacy_hourly.get(str(player_count), legacy_hourly.get(player_count))
+        rate_60 = package_60.get(str(player_count), package_60.get(player_count))
+        rate_30 = package_30.get(str(player_count), package_30.get(player_count))
+        # Existing live sessions retain their old hourly pricing snapshot.
+        if rate_60 is None and legacy_rate is not None:
+            rate_60 = float(legacy_rate)
+        if rate_30 is None and legacy_rate is not None:
+            rate_30 = round(float(legacy_rate) / 2, 2)
+        if rate_30 is None or rate_60 is None:
+            raise HTTPException(status_code=400, detail="Choose a valid player count")
+        full_hours, remainder = divmod(minutes, 60)
+        amount = full_hours * float(rate_60)
+        if remainder:
+            amount += float(rate_30)
+        return round(amount, 2)
     rates = pricing.get(game_type, {}).get("players", {})
     base = rates.get(str(player_count), rates.get(player_count))
     if base is None:
         raise HTTPException(status_code=400, detail="Choose a valid player count")
-    if game_type == "ps5":
-        # PS5 player rates are hourly prices; fixed blocks are prorated by duration.
-        return round(float(base) * int(duration_minutes) / 60.0, 2)
     extra_rate = float(pricing.get(game_type, {}).get("extra_minute", 5))
     return float(base) + max(0, duration_minutes - 30) * extra_rate
 
@@ -499,7 +553,7 @@ class FoodOrderAttach(BaseModel):
     pin_enabled: bool = False
 
 class TableQrPinVerify(BaseModel):
-    pin: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
+    pin: str = Field(min_length=4, max_length=4, pattern=r"^\d{4}$")
 
 class PublicSnackOrderItem(BaseModel):
     snack_id: str
@@ -1055,19 +1109,173 @@ async def update_game_pricing(body: GamePricingUpdate, user=Depends(require_perm
                 raise ValueError()
         if any(float(p["pool"][k]) < 0 for k in ("package_30", "package_60")):
             raise ValueError()
-        if (p["ps5"].get("hourly_rate") is not None and float(p["ps5"]["hourly_rate"]) < 0) or float(p["rd_price"]) < 0:
+        ps5_30 = p["ps5"]["package_30"]
+        ps5_60 = p["ps5"]["package_60"]
+        if any(float(ps5_30[str(n)]) < 0 or float(ps5_60[str(n)]) < 0 for n in range(1, 5)) or float(p["rd_price"]) < 0:
             raise ValueError()
     except (KeyError, TypeError, ValueError):
         raise HTTPException(status_code=400, detail="Invalid pricing values")
+
     normalized = {
         "snooker": {"players": {str(n): float(p["snooker"]["players"][str(n)]) for n in range(2, 7)}, "extra_minute": float(p["snooker"]["extra_minute"])},
         "mini_snooker": {"players": {str(n): float(p["mini_snooker"]["players"][str(n)]) for n in range(2, 7)}, "extra_minute": float(p["mini_snooker"]["extra_minute"])},
         "pool": {"package_30": float(p["pool"]["package_30"]), "package_60": float(p["pool"]["package_60"])},
-        "ps5": {"hourly_rate": None if p["ps5"].get("hourly_rate") in (None, "") else float(p["ps5"]["hourly_rate"])},
+        "ps5": {
+            "package_30": {str(n): float(ps5_30[str(n)]) for n in range(1, 5)},
+            "package_60": {str(n): float(ps5_60[str(n)]) for n in range(1, 5)},
+        },
         "rd_price": float(p["rd_price"]),
     }
-    await db.settings.update_one({"key": "game_pricing"}, {"$set": {"key": "game_pricing", "value": normalized, "updated_at": iso(now_utc()), "updated_by": user["id"]}}, upsert=True)
+    await db.settings.update_one(
+        {"key": "game_pricing"},
+        {"$set": {"key": "game_pricing", "value": normalized, "updated_at": iso(now_utc()), "updated_by": user["id"]}},
+        upsert=True,
+    )
+    # Read the document back so the API only reports success after persistence.
+    return await _get_game_pricing()
+
+
+def _normalize_happy_hours(items):
+    normalized = []
+    for item in items or []:
+        if not isinstance(item, dict):
+            raise HTTPException(status_code=400, detail="Invalid Happy Hours rule")
+        name = str(item.get("name") or "Happy Hours").strip()[:80]
+        start_time, end_time = str(item.get("start_time") or ""), str(item.get("end_time") or "")
+        try:
+            days = sorted({int(day) for day in (item.get("days") or [])})
+            percent = float(item.get("discount_percent", 0) or 0)
+            flat_amount = float(item.get("discount_amount", 0) or 0)
+            fixed_price = float(item.get("fixed_price", 0) or 0)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="Invalid Happy Hours pricing or days")
+        game_types = sorted({str(game) for game in (item.get("game_types") or ["snooker", "mini_snooker", "pool", "ps5"])})
+        mode = str(item.get("pricing_mode") or "percentage").lower()
+        time_pattern = r"([01]\d|2[0-3]):[0-5]\d"
+        if not re.fullmatch(time_pattern, start_time) or not re.fullmatch(time_pattern, end_time) or start_time == end_time:
+            raise HTTPException(status_code=400, detail="Enter valid, different 24-hour start and end times")
+        if not days or any(day < 0 or day > 6 for day in days):
+            raise HTTPException(status_code=400, detail="Select at least one day")
+        if not game_types or any(game not in ("snooker", "mini_snooker", "pool", "ps5") for game in game_types):
+            raise HTTPException(status_code=400, detail="Select valid game types")
+        if mode not in ("percentage", "flat", "fixed_price"):
+            raise HTTPException(status_code=400, detail="Select a valid Happy Hours pricing mode")
+        if mode == "percentage" and not 0 < percent <= 100:
+            raise HTTPException(status_code=400, detail="Percentage discount must be between 1 and 100")
+        if mode == "flat" and flat_amount <= 0:
+            raise HTTPException(status_code=400, detail="Flat discount must be greater than zero")
+        if mode == "fixed_price" and fixed_price < 0:
+            raise HTTPException(status_code=400, detail="Fixed promotional price cannot be negative")
+        overrides = []
+        seen_override_keys = set()
+        duration_options = {game: set(options) for game, options in GAME_DURATION_OPTIONS.items()}
+        for override in item.get("price_overrides") or []:
+            if not isinstance(override, dict):
+                raise HTTPException(status_code=400, detail="Invalid game/player promotional price")
+            game = str(override.get("game_type") or "")
+            try:
+                players = int(override.get("player_count", 0))
+                duration = int(override.get("duration_minutes", 0))
+                price = float(override.get("price", -1))
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=400, detail="Invalid game/player/duration promotional price")
+            max_players = 4 if game == "ps5" else 6
+            min_players = 1 if game == "ps5" else 2
+            if (game not in game_types or not min_players <= players <= max_players
+                    or duration not in duration_options.get(game, set()) or price < 0):
+                raise HTTPException(status_code=400, detail="Invalid game/player/duration promotional price")
+            key = (game, players, duration)
+            if key in seen_override_keys:
+                raise HTTPException(status_code=400, detail="Duplicate promotional price for the same game, player count and duration")
+            seen_override_keys.add(key)
+            overrides.append({"game_type": game, "player_count": players, "duration_minutes": duration, "price": price})
+        if mode == "fixed_price" and not overrides:
+            raise HTTPException(status_code=400, detail="Add at least one game, player count and duration promotional price")
+        normalized.append({
+            "id": str(item.get("id") or uuid.uuid4()), "name": name,
+            "start_time": start_time, "end_time": end_time, "days": days,
+            "game_types": game_types, "pricing_mode": mode,
+            "discount_percent": percent if mode == "percentage" else 0,
+            "discount_amount": flat_amount if mode == "flat" else 0,
+            "fixed_price": fixed_price if mode == "fixed_price" else 0,
+            "price_overrides": overrides,
+            "active": bool(item.get("active", True)),
+        })
     return normalized
+
+
+@api.get("/settings/happy-hours")
+async def get_happy_hours(user=Depends(require_permission("view_settings"))):
+    saved = await db.settings.find_one({"key": "happy_hours"}, {"_id": 0, "value": 1})
+    return {"rules": (saved or {}).get("value", [])}
+
+
+@api.put("/settings/happy-hours")
+async def update_happy_hours(body: dict, user=Depends(require_permission("settings_update"))):
+    rules = _normalize_happy_hours(body.get("rules") or [])
+    await db.settings.update_one(
+        {"key": "happy_hours"},
+        {"$set": {"key": "happy_hours", "value": rules, "updated_at": iso(now_utc()), "updated_by": user["id"]}},
+        upsert=True,
+    )
+    saved = await db.settings.find_one({"key": "happy_hours"}, {"_id": 0, "value": 1})
+    return {"rules": (saved or {}).get("value", [])}
+
+
+async def _active_happy_hour(game_type: str, started_at: datetime):
+    saved = await db.settings.find_one({"key": "happy_hours"}, {"_id": 0, "value": 1})
+    local = started_at.astimezone(CLUB_TIMEZONE)
+    weekday, minute = local.weekday(), local.hour * 60 + local.minute
+    for rule in (saved or {}).get("value", []):
+        if not rule.get("active", True) or game_type not in (rule.get("game_types") or []):
+            continue
+        start = int(rule["start_time"][:2]) * 60 + int(rule["start_time"][3:])
+        end = int(rule["end_time"][:2]) * 60 + int(rule["end_time"][3:])
+        if start < end:
+            matches = start <= minute < end
+            rule_weekday = weekday
+        else:
+            matches = minute >= start or minute < end
+            rule_weekday = (weekday - 1) % 7 if minute < end else weekday
+        if matches and rule_weekday in (rule.get("days") or []):
+            return {
+                "id": rule.get("id"), "name": rule.get("name") or "Happy Hours",
+                "pricing_mode": rule.get("pricing_mode", "percentage"),
+                "discount_percent": float(rule.get("discount_percent", 0) or 0),
+                "discount_amount": float(rule.get("discount_amount", 0) or 0),
+                "fixed_price": float(rule.get("fixed_price", 0) or 0),
+                "price_overrides": list(rule.get("price_overrides") or []),
+                "applied_at": iso(started_at),
+            }
+    return None
+
+
+def _happy_hour_table_adjustment(session, table_amount: float, rd_amount: float = 0.0):
+    """Apply the promotion captured at session start to the complete session charge."""
+    rule = session.get("happy_hour") or {}
+    mode = rule.get("pricing_mode", "percentage")
+    discountable = max(0.0, float(table_amount) - (float(rd_amount) if session.get("game_timer_enabled") else 0.0))
+    discount = 0.0
+    if mode == "percentage":
+        discount = round(discountable * float(rule.get("discount_percent", 0) or 0) / 100.0, 2)
+    elif mode == "flat":
+        discount = round(min(discountable, float(rule.get("discount_amount", 0) or 0)), 2)
+    elif mode == "fixed_price":
+        player_count = int(session.get("player_count") or 0)
+        initial_segment = next((seg for seg in (session.get("game_billing_segments") or [])
+                                if seg.get("kind") == "fixed"), None)
+        initial_duration = int((initial_segment or {}).get("duration_minutes") or session.get("duration_minutes") or 0)
+        override = next((x for x in (rule.get("price_overrides") or [])
+                         if x.get("game_type") == session.get("game_type")
+                         and int(x.get("player_count") or 0) == player_count
+                         and int(x.get("duration_minutes") or 0) == initial_duration), None)
+        # Never silently turn an unmatched fixed-price promotion into a free session.
+        if override is not None:
+            initial_amount = float((initial_segment or {}).get("amount", discountable) or 0)
+            promo_price = float(override.get("price", 0) or 0)
+            discount = min(initial_amount, max(0.0, initial_amount - promo_price))
+    return min(discountable, discount)
+
 
 LOGIN_ATTEMPTS = defaultdict(deque)
 
@@ -1590,9 +1798,8 @@ async def create_ps5_booking(body: PS5BookingCreate, user=Depends(require_permis
         raise HTTPException(status_code=400, detail="No PS5 stations configured")
 
     pricing = await _get_game_pricing()
-    hourly_rate = (pricing.get("ps5") or {}).get("players", {}).get(str(body.player_count))
-    if hourly_rate is None:
-        raise HTTPException(status_code=400, detail="Invalid PS5 player count or pricing")
+    if not 1 <= int(body.player_count) <= 4:
+        raise HTTPException(status_code=400, detail="PS5 supports 1 to 4 players")
     membership = None
     if body.membership_id:
         membership = await db.memberships.find_one(
@@ -1654,7 +1861,7 @@ async def create_ps5_booking(body: PS5BookingCreate, user=Depends(require_permis
         # or charge extra-player fees until the actual session starts.
         amount = 0.0
     else:
-        amount = round(float(hourly_rate) * duration_seconds / 3600, 2)
+        amount = _fixed_block_price("ps5", int(body.player_count), int(duration_seconds // 60), pricing)
 
     selected = None
     if body.table_id:
@@ -2161,9 +2368,9 @@ async def public_table_qr_info(token: str):
     if not table:
         raise HTTPException(status_code=404, detail="This table QR code is invalid or has been replaced")
     active = await db.sessions.find_one({"table_id": table["id"], "status": "active"}, {"_id": 0, "id": 1, "pin_enabled": 1, "session_pin": 1, "game_type": 1})
-    if active and (not active.get("session_pin") or not active.get("pin_enabled")):
+    if active and (not active.get("session_pin") or len(str(active.get("session_pin") or "")) != 4 or not active.get("pin_enabled")):
         # Backfill/enforce PINs for sessions that were already running before QR PIN enforcement.
-        generated_pin = active.get("session_pin") or f"{secrets.randbelow(900000) + 100000:06d}"
+        generated_pin = active.get("session_pin") or f"{secrets.randbelow(9000) + 1000:04d}"
         await db.sessions.update_one(
             {"id": active["id"], "status": "active"},
             {"$set": {"session_pin": generated_pin, "pin_enabled": True}}
@@ -2266,47 +2473,83 @@ async def public_table_qr_order(token: str, body: PublicSnackOrder, request: Req
         snack = await db.snacks.find_one({"id": requested.snack_id}, {"_id": 0})
         if not snack:
             raise HTTPException(status_code=404, detail="A selected menu item is no longer available")
+        if int(snack.get("stock_quantity", 0)) < int(requested.quantity):
+            raise HTTPException(status_code=409, detail=f"Insufficient stock for {snack.get('name', 'item')}")
         order_items.append({
             "snack_id": snack["id"], "name": snack["name"], "price": float(snack["price"]),
             "quantity": int(requested.quantity), "subtotal": round(float(snack["price"]) * int(requested.quantity), 2),
         })
-    # Aggregate duplicate IDs and reserve stock atomically.
-    required = {}
-    for item in order_items:
-        required[item["snack_id"]] = required.get(item["snack_id"], 0) + item["quantity"]
-    deducted = []
-    for snack_id, quantity in required.items():
-        result = await db.snacks.update_one({"id": snack_id, "stock_quantity": {"$gte": quantity}}, {"$inc": {"stock_quantity": -quantity}})
-        if result.modified_count == 0:
-            for restored_id, restored_qty in deducted:
-                await db.snacks.update_one({"id": restored_id}, {"$inc": {"stock_quantity": restored_qty}})
-            raise HTTPException(status_code=409, detail="Some items are out of stock. Refresh the menu.")
-        deducted.append((snack_id, quantity))
-    current = await db.sessions.find_one({"id": session["id"], "status": "active"}, {"_id": 0})
-    if not current:
-        for restored_id, restored_qty in deducted:
-            await db.snacks.update_one({"id": restored_id}, {"$inc": {"stock_quantity": restored_qty}})
-        raise HTTPException(status_code=409, detail="Session has ended. Your order was not placed.")
-    snacks = list(current.get("snacks", []) or [])
-    for item in order_items:
-        existing = next((x for x in snacks if x.get("snack_id") == item["snack_id"]), None)
-        if existing:
-            existing["quantity"] = int(existing.get("quantity", 0)) + item["quantity"]
-            existing["subtotal"] = round(existing["quantity"] * float(existing.get("price", 0)), 2)
-        else:
-            item["added_at"] = iso(now_utc())
-            snacks.append(item)
-    snacks_amount = round(sum(float(x.get("subtotal", 0) or 0) for x in snacks), 2)
-    update_result = await db.sessions.update_one(
-        {"id": session["id"], "table_id": table["id"], "status": "active"},
-        {"$set": {"snacks": snacks, "snacks_amount": snacks_amount}}
-    )
-    if update_result.modified_count == 0:
-        for restored_id, restored_qty in deducted:
-            await db.snacks.update_one({"id": restored_id}, {"$inc": {"stock_quantity": restored_qty}})
-        raise HTTPException(status_code=409, detail="Session changed. Please try again.")
+    order_id = str(uuid.uuid4())
+    order = {
+        "id": order_id, "session_id": session["id"], "table_id": table["id"],
+        "table_number": table.get("table_number"), "table_name": table.get("table_name") or f"Table {table.get('table_number')}",
+        "customer_name": session.get("customer_name") or "Walk-in", "items": order_items,
+        "total": round(sum(x["subtotal"] for x in order_items), 2),
+        "status": "pending", "created_at": iso(now_utc()),
+    }
+    await db.qr_snack_orders.insert_one(order)
+    alert = {k: v for k, v in order.items() if k != "_id"}
+    await staff_alert_connections.broadcast({"type": "qr_snack_order", "alert": alert})
     updated = await db.sessions.find_one({"id": session["id"]}, {"_id": 0})
-    return {"ok": True, "message": "Order sent to club staff", **_qr_customer_live_payload(table, updated)}
+    return {"ok": True, "message": "Order sent to club staff for approval", "order_id": order_id, **_qr_customer_live_payload(table, updated)}
+
+
+@api.post("/qr-snack-orders/{order_id}/decision")
+async def decide_qr_snack_order(order_id: str, body: dict, user=Depends(require_permission("view_sessions"))):
+    decision = str(body.get("decision") or "").lower()
+    if decision not in ("accepted", "rejected"):
+        raise HTTPException(status_code=400, detail="Decision must be accepted or rejected")
+    order = await db.qr_snack_orders.find_one({"id": order_id}, {"_id": 0})
+    if not order:
+        raise HTTPException(status_code=404, detail="QR order not found")
+    if order.get("status") != "pending":
+        return {"ok": True, "status": order.get("status"), "message": "This order was already handled"}
+    claim = await db.qr_snack_orders.update_one({"id": order_id, "status": "pending"}, {"$set": {"status": "processing"}})
+    if claim.modified_count != 1:
+        latest = await db.qr_snack_orders.find_one({"id": order_id}, {"_id": 0, "status": 1})
+        return {"ok": True, "status": (latest or {}).get("status", "processing"), "message": "This order is already being handled"}
+    if decision == "accepted":
+        # Reserve inventory only when staff accepts the order.
+        deducted = []
+        required = {}
+        for item in order.get("items", []):
+            required[item["snack_id"]] = required.get(item["snack_id"], 0) + int(item["quantity"])
+        for snack_id, quantity in required.items():
+            result = await db.snacks.update_one({"id": snack_id, "stock_quantity": {"$gte": quantity}}, {"$inc": {"stock_quantity": -quantity}})
+            if not result.modified_count:
+                for restore_id, restore_qty in deducted:
+                    await db.snacks.update_one({"id": restore_id}, {"$inc": {"stock_quantity": restore_qty}})
+                await db.qr_snack_orders.update_one({"id": order_id, "status": "processing"}, {"$set": {"status": "pending"}})
+                raise HTTPException(status_code=409, detail="Insufficient stock. Reject this order or adjust inventory.")
+            deducted.append((snack_id, quantity))
+        session = await db.sessions.find_one({"id": order["session_id"], "status": "active"}, {"_id": 0})
+        if not session:
+            for restore_id, restore_qty in deducted:
+                await db.snacks.update_one({"id": restore_id}, {"$inc": {"stock_quantity": restore_qty}})
+            await db.qr_snack_orders.update_one({"id": order_id, "status": "processing"}, {"$set": {"status": "pending"}})
+            raise HTTPException(status_code=409, detail="Session has ended; order cannot be accepted.")
+        snacks = list(session.get("snacks", []) or [])
+        for item in order.get("items", []):
+            existing = next((x for x in snacks if x.get("snack_id") == item["snack_id"]), None)
+            if existing:
+                existing["quantity"] = int(existing.get("quantity", 0)) + int(item["quantity"])
+                existing["subtotal"] = round(existing["quantity"] * float(existing.get("price", 0)), 2)
+            else:
+                snacks.append({**item, "added_at": iso(now_utc()), "source": "qr", "qr_order_id": order_id})
+        await db.sessions.update_one({"id": session["id"], "status": "active"}, {"$set": {
+            "snacks": snacks, "snacks_amount": round(sum(float(x.get("subtotal", 0) or 0) for x in snacks), 2)
+        }})
+    await db.qr_snack_orders.update_one({"id": order_id, "status": "processing"}, {"$set": {
+        "status": decision, "decided_at": iso(now_utc()), "decided_by": user.get("name") or user.get("email") or "Staff"
+    }})
+    await staff_alert_connections.broadcast({"type": "qr_snack_order_decided", "alert": {"id": order_id, "status": decision}})
+    return {"ok": True, "status": decision}
+
+
+@api.get("/qr-snack-orders/pending")
+async def pending_qr_snack_orders(user=Depends(require_permission("view_sessions"))):
+    orders = await db.qr_snack_orders.find({"status": "pending"}, {"_id": 0}).sort("created_at", 1).to_list(100)
+    return orders
 
 # ---- Sessions ----
 
@@ -3809,6 +4052,10 @@ async def staff_alerts_websocket(websocket: WebSocket):
                 },
             })
 
+        pending_qr_orders = await db.qr_snack_orders.find({"status": "pending"}, {"_id": 0}).sort("created_at", 1).to_list(100)
+        for order in pending_qr_orders:
+            await websocket.send_json({"type": "qr_snack_order", "alert": order})
+
         while True:
             # Keep the connection alive and detect disconnected clients.
             await websocket.receive_text()
@@ -3931,7 +4178,12 @@ async def active_sessions(user=Depends(require_permission("view_sessions"))):
             "timer_mode": 1,
             "timer_remaining_seconds": 1,
             "timer_started_at": 1,
-            "timer_expired_at": 1
+            "timer_expired_at": 1,
+            # Sessions.jsx displays the promotion from /sessions/active.
+            # Explicit MongoDB projections must include these fields or the
+            # promotion appears missing even though it was saved at start.
+            "happy_hour": 1,
+            "happy_hour_discount_amount": 1
         }
     ).to_list(1000)
 
@@ -4154,6 +4406,7 @@ async def start_session(body: SessionStart, user=Depends(require_permission("ses
                     raise HTTPException(status_code=409, detail=f"Walk-ins are closed for this station because the next reservation starts at {reservation_label}.")
                 ps5_auto_end_booking_id = next_booking["id"]
     pricing = await _get_game_pricing()
+    happy_hour = await _active_happy_hour(game_type, now_utc()) if body.billing_type == "normal" else None
     game_timer_enabled = body.billing_type == "normal" and game_type in ("snooker", "mini_snooker", "pool", "ps5")
     if game_timer_enabled:
         duration = int(body.duration_minutes or 30)
@@ -4198,12 +4451,14 @@ async def start_session(body: SessionStart, user=Depends(require_permission("ses
             segment = _new_fixed_segment(game_type, int(body.player_count or 1), effective_minutes, session_started_at, pricing)
             segment["duration_seconds"] = effective_timer_seconds
             segment["duration_minutes"] = effective_minutes
-            segment["amount"] = round(float(pricing["ps5"]["players"][str(int(body.player_count or 1))]) * effective_timer_seconds / 3600.0, 2)
+            segment["amount"] = _fixed_block_price(
+                "ps5", int(body.player_count or 1), int(math.ceil(effective_timer_seconds / 1800) * 30), pricing
+            )
             initial_billing_segments = [segment]
             duration = effective_minutes
         else:
             initial_billing_segments = [_new_fixed_segment(game_type, int(body.player_count or 2), duration, session_started_at, pricing)]
-    session_pin = f"{secrets.randbelow(900000) + 100000:06d}"
+    session_pin = f"{secrets.randbelow(9000) + 1000:04d}"
     session = {
         "id": str(uuid.uuid4()),
         "session_pin": session_pin,
@@ -4231,13 +4486,15 @@ async def start_session(body: SessionStart, user=Depends(require_permission("ses
         "paused_seconds": 0,
         "pause_reason": None,
         "duration_minutes": duration if game_timer_enabled else 0,
-        "rate_used": float((pricing["ps5"].get("hourly_rate") if pricing["ps5"].get("hourly_rate") is not None else table.get("hourly_rate", 0)) if game_type == "ps5" and body.billing_type == "normal" else table.get("hourly_rate", 0)),
+        "rate_used": float(pricing["ps5"]["package_60"][str(int(body.player_count or 1))] if game_type == "ps5" and body.billing_type == "normal" else table.get("hourly_rate", 0)),
         "game_type": game_type,
         "game_timer_enabled": game_timer_enabled,
         "player_count": int(body.player_count or (1 if game_type == "ps5" else 2)) if game_type in ("snooker", "mini_snooker", "ps5") else None,
         "rd_selected": bool(body.rd_selected) if game_type in ("snooker", "mini_snooker") else False,
         "rd_amount": float(pricing["rd_price"]) if (game_type in ("snooker", "mini_snooker") and body.rd_selected) else 0.0,
         "pricing_snapshot": pricing,
+        "happy_hour": happy_hour,
+        "happy_hour_discount_amount": 0.0,
         "game_billing_segments": initial_billing_segments,
         "timer_mode": "countdown" if game_timer_enabled else None,
         "timer_remaining_seconds": effective_timer_seconds if game_timer_enabled else 0,
@@ -4403,7 +4660,9 @@ async def extend_game_timer(session_id: str, body: TimerExtend, user=Depends(req
         segment = _new_fixed_segment(game_type, int(s.get("player_count") or 1), extension_minutes, now, pricing)
         segment["duration_seconds"] = extension_seconds
         segment["duration_minutes"] = extension_minutes
-        segment["amount"] = round(float(pricing["ps5"]["players"][str(int(s.get("player_count") or 1))]) * extension_seconds / 3600.0, 2)
+        segment["amount"] = _fixed_block_price(
+            "ps5", int(s.get("player_count") or 1), int(math.ceil(extension_seconds / 1800) * 30), pricing
+        )
         segments.append(segment)
     else:
         segments.append(_new_fixed_segment(game_type, int(s.get("player_count") or 2), duration, now, pricing))
@@ -4484,7 +4743,7 @@ async def update_session_player_count(
 
         updates["game_billing_segments"] = segments
         if game_type == "ps5":
-            updates["rate_used"] = float(pricing["ps5"]["players"][str(player_count)])
+            updates["rate_used"] = float(_fixed_block_price("ps5", player_count, 60, pricing))
 
     result = await db.sessions.update_one(
         {"id": session_id, "status": "active"},
@@ -4836,7 +5095,9 @@ async def finalize_preview(session_id: str, user=Depends(require_permission("ses
         else 0.0
     )
     rd_additional = 0.0 if s.get("game_timer_enabled") else rd_amount
-    grand_total_exact = round(table_amount + rd_additional + snacks_amount, 2)
+    happy_hour_discount = _happy_hour_table_adjustment(s, table_amount, rd_amount)
+    net_table_amount = round(max(0.0, table_amount - happy_hour_discount), 2)
+    grand_total_exact = round(net_table_amount + rd_additional + snacks_amount, 2)
     grand_total = int(round(grand_total_exact))
 
     await _session_with_details(s)
@@ -4847,6 +5108,8 @@ async def finalize_preview(session_id: str, user=Depends(require_permission("ses
             "duration_seconds": int(duration_seconds),
             "duration_minutes": duration_minutes,
             "table_amount": table_amount,
+            "happy_hour_discount_amount": happy_hour_discount,
+            "net_table_amount": net_table_amount,
             "rd_amount": rd_amount,
             "snacks_amount": snacks_amount,
             "grand_total_exact": grand_total_exact,
@@ -4928,9 +5191,9 @@ async def end_session(session_id: str, body: SessionEnd, user=Depends(require_pe
 
     rd_additional = 0.0 if s.get("game_timer_enabled") else rd_amount
 
-    gross_subtotal = (
-        table_amount + rd_additional + snacks_amount
-    )
+    happy_hour_discount = _happy_hour_table_adjustment(s, table_amount, rd_amount)
+    net_table_amount = round(max(0.0, table_amount - happy_hour_discount), 2)
+    gross_subtotal = net_table_amount + rd_additional + snacks_amount
 
     discount = float(body.discount or 0)
     tax_percent = float(body.tax_percent or 0)
@@ -4984,6 +5247,8 @@ async def end_session(session_id: str, body: SessionEnd, user=Depends(require_pe
         "duration_minutes": duration_minutes,
         "duration_seconds": int(duration_seconds),
         "table_amount": table_amount,
+        "happy_hour_discount_amount": happy_hour_discount,
+        "net_table_amount": net_table_amount,
         "billed_timer_segments": (timer_summary or {}).get("segments", []),
         "rd_amount": rd_amount,
         "discount": discount,
@@ -5704,7 +5969,9 @@ async def end_session_to_customer_credit(session_id: str, body: EndSessionToCred
     snacks_amount = float(snapshot.get("snacks_amount", 0) or 0)
     rd_amount = float(snapshot.get("rd_amount", preview.get("rd_amount", 0)) or 0)
     rd_additional = 0.0 if s.get("game_timer_enabled") else rd_amount
-    gross = round(table_amount + rd_additional + snacks_amount, 2)
+    happy_hour_discount = _happy_hour_table_adjustment(s, table_amount, rd_amount)
+    net_table_amount = round(max(0.0, table_amount - happy_hour_discount), 2)
+    gross = round(net_table_amount + rd_additional + snacks_amount, 2)
     discount = float(body.discount or 0)
     if discount > gross:
         raise HTTPException(status_code=400, detail="Discount cannot exceed bill subtotal")
@@ -5802,7 +6069,8 @@ async def end_session_to_customer_credit(session_id: str, body: EndSessionToCred
                 "end_time": end_value,
                 "duration_minutes": int(snapshot.get("duration_minutes", 0) or 0),
                 "duration_seconds": int(snapshot.get("duration_seconds", 0) or 0),
-                "table_amount": table_amount, "rd_amount": rd_amount,
+                "table_amount": table_amount, "happy_hour_discount_amount": happy_hour_discount,
+                "net_table_amount": net_table_amount, "rd_amount": rd_amount,
                 "discount": discount, "tax_percent": float(body.tax_percent or 0),
                 "tax_amount": tax_amount, "grand_total": grand_total,
                 "grand_total_exact": grand_total_exact, "status": "completed",
@@ -5889,8 +6157,9 @@ async def continue_membership_as_normal(session_id: str, body: TimerExtend, user
     if extension_seconds != duration * 60:
         segment["duration_seconds"] = extension_seconds
         segment["duration_minutes"] = duration
-        hourly_rate = float(pricing["ps5"]["players"][str(player_count)])
-        segment["amount"] = round(hourly_rate * extension_seconds / 3600.0, 2)
+        segment["amount"] = _fixed_block_price(
+            "ps5", player_count, int(math.ceil(extension_seconds / 1800) * 30), pricing
+        )
 
     segments = list(session.get("game_billing_segments") or [])
     segments.append(segment)
@@ -5921,7 +6190,7 @@ async def continue_membership_as_normal(session_id: str, body: TimerExtend, user
         "timer_started_at": iso(now),
         "timer_expired_at": None,
         "duration_minutes": sum(int(x.get("duration_seconds") or int(x.get("duration_minutes") or 0) * 60) for x in segments if x.get("kind") == "fixed") // 60,
-        "rate_used": float(pricing["ps5"]["players"][str(player_count)]),
+        "rate_used": float(_fixed_block_price("ps5", player_count, 60, pricing)),
     }
     result = await db.sessions.update_one(
         {"id": session_id, "status": "active", "billing_type": "membership", "membership_exhausted": True},

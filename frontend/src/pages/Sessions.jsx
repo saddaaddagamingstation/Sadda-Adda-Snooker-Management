@@ -629,6 +629,11 @@ export default function Sessions() {
                   <button type="button" onClick={() => navigator.clipboard?.writeText(s.session_pin).then(() => toast.success("Session PIN copied")).catch(() => toast.error("Could not copy PIN"))} className="h-9 px-3 rounded-lg border border-green-700/40 text-xs font-semibold text-green-200 hover:bg-green-700/20">Copy PIN</button>
                 </div>
               )}
+              {s.happy_hour && (
+                <div className="px-6 pt-3 text-xs font-semibold text-green-400">
+                  {s.happy_hour.name || "Happy Hours"} · {s.happy_hour.pricing_mode === "flat" ? `₹${s.happy_hour.discount_amount} off table charges` : s.happy_hour.pricing_mode === "fixed_price" ? "Fixed promotional price for the complete session" : `${s.happy_hour.discount_percent}% off table charges`}
+                </div>
+              )}
               {s.game_timer_enabled && (
                 <div className="px-6 pt-3 text-xs text-gray-400">
                   {s.game_type === "pool" ? `Pool fixed packages · 30 min ₹${s.pricing_snapshot?.pool?.package_30 ?? 130} / 60 min ₹${s.pricing_snapshot?.pool?.package_60 ?? 250}` : `₹${s.pricing_snapshot?.[s.game_type]?.extra_minute ?? 5}/min after each initial 30-minute block · R.D. ${s.rd_selected ? `₹${s.rd_amount ?? s.pricing_snapshot?.rd_price ?? 20} included once` : "not selected"}`}
@@ -1469,8 +1474,9 @@ function EndForm({ session, snapshot, onSubmit }) {
   const sec = freezeSecs % 60;
   const frozenDisplay = `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
   const tableAmount = Number(snapshot?.table_amount ?? 0);
+  const happyHourDiscount = Number(snapshot?.happy_hour_discount_amount ?? 0);
   const snacksAmount = Number(snapshot?.snacks_amount ?? session.snacks_amount ?? 0);
-  const subtotal = tableAmount + snacksAmount - Number(discount || 0);
+  const subtotal = tableAmount - happyHourDiscount + snacksAmount - Number(discount || 0);
   const taxAmount = (subtotal * Number(tax || 0)) / 100;
   const total = Math.round((subtotal + taxAmount) * 100) / 100;
   const METHODS = [
@@ -1545,10 +1551,16 @@ function EndForm({ session, snapshot, onSubmit }) {
           <Stat label="Snacks" value={inr(snacksAmount)} />
           <Stat label="Subtotal" value={inr(tableAmount + snacksAmount)} />
         </div>
+        {happyHourDiscount > 0 && (
+          <div className="flex items-center justify-between rounded-lg border border-green-700/30 bg-green-700/10 px-3 py-2 text-sm">
+            <span className="text-green-300">{session.happy_hour?.name || "Happy Hours"} ({session.happy_hour?.pricing_mode === "flat" ? `₹${session.happy_hour?.discount_amount || 0} off` : session.happy_hour?.pricing_mode === "fixed_price" ? "fixed session price" : `${session.happy_hour?.discount_percent || 0}% off`})</span>
+            <span className="font-mono font-semibold text-green-300">− {inr(happyHourDiscount)}</span>
+          </div>
+        )}
 
         <div className="grid grid-cols-2 gap-3">
           <div>
-            <div className="text-xs uppercase tracking-wider text-gray-400 font-semibold mb-2">Discount (₹)</div>
+            <div className="text-xs uppercase tracking-wider text-gray-400 font-semibold mb-2">Additional Discount (₹)</div>
             <input data-testid="end-discount" type="number" min="0" value={discount} onChange={(e) => setDiscount(e.target.value)} className="w-full h-11 px-3 rounded-lg bg-[#0f0f0f] border border-[#262626] text-white focus:outline-none focus:border-green-700" />
           </div>
           <div>

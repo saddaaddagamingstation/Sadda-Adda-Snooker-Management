@@ -46,6 +46,7 @@ export default function AppLayout() {
   const [club, setClub] = useState("Sadda Adda Snooker");
 
   const audioContextRef = useRef(null);
+  const qrOrderAlertsRef = useRef(new Map());
 
   useEffect(() => {
     const unlockAudio = async () => {
@@ -97,6 +98,86 @@ export default function AppLayout() {
     }
   };
 
+  const playQrOrderSound = () => {
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContextClass) return;
+    try {
+      if (!audioContextRef.current || audioContextRef.current.state === "closed") audioContextRef.current = new AudioContextClass();
+      const ctx = audioContextRef.current;
+      if (ctx.state !== "running") { ctx.resume().catch(() => {}); return; }
+      const startAt = ctx.currentTime;
+      [0, 0.18, 0.36, 0.54].forEach((offset) => {
+        const oscillator = ctx.createOscillator();
+        const gain = ctx.createGain();
+        oscillator.type = "square";
+        oscillator.frequency.value = 1046;
+        gain.gain.setValueAtTime(0.0001, startAt + offset);
+        gain.gain.exponentialRampToValueAtTime(0.24, startAt + offset + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, startAt + offset + 0.14);
+        oscillator.connect(gain); gain.connect(ctx.destination);
+        oscillator.start(startAt + offset); oscillator.stop(startAt + offset + 0.15);
+      });
+    } catch (error) { console.warn("QR order alert sound failed", error); }
+  };
+
+  const handleQrOrderDecision = async (orderId, decision) => {
+    try {
+      await api.post(`/qr-snack-orders/${orderId}/decision`, { decision });
+      qrOrderAlertsRef.current.delete(orderId);
+      toast.dismiss(`qr-order-${orderId}`);
+      toast.dismiss(`qr-order-reminder-${orderId}`);
+      toast.success(decision === "accepted" ? "QR order accepted and added to session bill." : "QR order rejected.");
+    } catch (error) {
+      toast.error(error?.response?.data?.detail || "Could not update QR order.");
+    }
+  };
+
+  const showQrOrderToast = (alert) => {
+    const orderId = alert?.id;
+    if (!orderId || qrOrderAlertsRef.current.has(orderId)) return;
+    qrOrderAlertsRef.current.set(orderId, alert);
+    const title = `New QR order · Table ${alert.table_number}`;
+    playQrOrderSound();
+    toast.custom((toastId) => (
+      <div className="w-[min(420px,calc(100vw-24px))] rounded-xl border border-amber-500/50 bg-[#171a17] p-4 text-white shadow-2xl">
+        <div className="font-bold text-amber-300">{title}</div>
+        <div className="mt-1 text-xs text-gray-400">{alert.table_name} · {alert.customer_name}</div>
+        <div className="mt-3 space-y-1 text-sm">{(alert.items || []).map((item, index) => <div key={`${item.snack_id}-${index}`} className="flex justify-between gap-3"><span>{item.name} × {item.quantity}</span><span>₹{Number(item.subtotal || 0).toFixed(2)}</span></div>)}</div>
+        <div className="mt-2 text-sm font-bold">Total: ₹{Number(alert.total || 0).toFixed(2)}</div>
+        <div className="mt-3 grid grid-cols-2 gap-2">
+          <button type="button" onClick={() => handleQrOrderDecision(orderId, "accepted")} className="h-10 rounded-lg bg-green-700 hover:bg-green-600 text-sm font-bold">Accept</button>
+          <button type="button" onClick={() => handleQrOrderDecision(orderId, "rejected")} className="h-10 rounded-lg bg-red-800 hover:bg-red-700 text-sm font-bold">Reject</button>
+        </div>
+      </div>
+    ), { id: `qr-order-${orderId}`, duration: Infinity });
+  };
+
+  // Repeat the alert and sound every 10 seconds until staff accepts or rejects.
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      qrOrderAlertsRef.current.forEach((alert) => {
+        playQrOrderSound();
+        showQrOrderReminder(alert);
+      });
+    }, 10000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const showQrOrderReminder = (alert) => {
+    const orderId = alert?.id;
+    if (!orderId) return;
+    toast.custom(() => (
+      <div className="w-[min(420px,calc(100vw-24px))] rounded-xl border border-amber-500/50 bg-[#171a17] p-4 text-white shadow-2xl">
+        <div className="font-bold text-amber-300">Reminder · QR order · Table {alert.table_number}</div>
+        <div className="mt-1 text-xs text-gray-400">{alert.table_name} · {(alert.items || []).map((item) => `${item.name} × ${item.quantity}`).join(", ")}</div>
+        <div className="mt-3 grid grid-cols-2 gap-2">
+          <button type="button" onClick={() => handleQrOrderDecision(orderId, "accepted")} className="h-10 rounded-lg bg-green-700 text-sm font-bold">Accept</button>
+          <button type="button" onClick={() => handleQrOrderDecision(orderId, "rejected")} className="h-10 rounded-lg bg-red-800 text-sm font-bold">Reject</button>
+        </div>
+      </div>
+    ), { id: `qr-order-reminder-${orderId}`, duration: 10000 });
+  };
+
   // Realtime listener: timer warnings and session-ended alerts are pushed by
   // the backend to every authorized device. No periodic HTTP polling is used.
   useEffect(() => {
@@ -129,6 +210,17 @@ export default function AppLayout() {
     const handleAlert = (message) => {
       const alert = message?.alert;
       if (!alert) return;
+
+      if (message.type === "qr_snack_order") {
+        showQrOrderToast(alert);
+        return;
+      }
+      if (message.type === "qr_snack_order_decided") {
+        qrOrderAlertsRef.current.delete(alert.id);
+        toast.dismiss(`qr-order-${alert.id}`);
+        toast.dismiss(`qr-order-reminder-${alert.id}`);
+        return;
+      }
 
       if (message.type === "timer_warning") {
         if (localStorage.getItem("cueops_timer_alerts_enabled") === "false") return;

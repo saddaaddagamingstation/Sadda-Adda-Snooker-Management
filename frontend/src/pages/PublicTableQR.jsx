@@ -32,6 +32,8 @@ export default function PublicTableQR() {
   const [ordering, setOrdering] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [, setClockTick] = useState(0);
+  const [timerAnchor, setTimerAnchor] = useState(null);
 
   const loadPublicInfo = useCallback(async () => {
     try {
@@ -41,6 +43,8 @@ export default function PublicTableQR() {
       ]);
       setInfo(infoResponse.data);
       setBasic(basicResponse.data);
+      const initialSession = basicResponse.data?.session || {};
+      setTimerAnchor({ at: Date.now(), elapsed: Number(initialSession.elapsed_seconds || 0), remaining: initialSession.remaining_seconds == null ? null : Number(initialSession.remaining_seconds), paused: Boolean(initialSession.is_paused) });
       setError("");
     } catch (e) {
       setError(friendlyError(e));
@@ -54,13 +58,30 @@ export default function PublicTableQR() {
   }, [loadPublicInfo]);
 
   useEffect(() => {
+    if (!token || accessToken) return undefined;
+    let cancelled = false;
+    const refreshBasic = async () => {
+      try {
+        const response = await api.get(`/public/table-qr/${token}/basic`);
+        if (cancelled) return;
+        setBasic(response.data);
+        const current = response.data?.session || {};
+        setTimerAnchor({ at: Date.now(), elapsed: Number(current.elapsed_seconds || 0), remaining: current.remaining_seconds == null ? null : Number(current.remaining_seconds), paused: Boolean(current.is_paused) });
+      } catch (_) {}
+    };
+    const timer = setInterval(refreshBasic, 5000);
+    const clock = setInterval(() => setClockTick((value) => value + 1), 1000);
+    return () => { cancelled = true; clearInterval(timer); clearInterval(clock); };
+  }, [token, accessToken]);
+
+  useEffect(() => {
     if (!accessToken) return undefined;
     let cancelled = false;
     const refresh = async () => {
       try {
         const config = { headers: { Authorization: `Bearer ${accessToken}` } };
         const response = await api.get(`/public/table-qr/${token}/session`, config);
-        if (!cancelled) setLive(response.data);
+        if (!cancelled) { setLive(response.data); setTimerAnchor({ at: Date.now(), elapsed: Number(response.data?.session?.elapsed_seconds || 0), remaining: response.data?.session?.remaining_seconds == null ? null : Number(response.data.session.remaining_seconds), paused: Boolean(response.data?.session?.is_paused) }); }
       } catch (e) {
         if (!cancelled) {
           setAccessToken("");
@@ -69,16 +90,18 @@ export default function PublicTableQR() {
         }
       }
     };
-    const timer = setInterval(refresh, 12000);
+    const timer = setInterval(refresh, 5000);
+    const clock = setInterval(() => setClockTick((value) => value + 1), 1000);
     return () => {
       cancelled = true;
       clearInterval(timer);
+      clearInterval(clock);
     };
   }, [token, accessToken]);
 
   const verifyPin = async (event) => {
     event.preventDefault();
-    if (pin.length !== 6) return;
+    if (pin.length !== 4) return;
     setVerifying(true);
     setError("");
     try {
@@ -86,6 +109,7 @@ export default function PublicTableQR() {
       const credential = response.data.access_token;
       setAccessToken(credential);
       setLive(response.data);
+      setTimerAnchor({ at: Date.now(), elapsed: Number(response.data?.session?.elapsed_seconds || 0), remaining: response.data?.session?.remaining_seconds == null ? null : Number(response.data.session.remaining_seconds), paused: Boolean(response.data?.session?.is_paused) });
       setPin("");
       const config = { headers: { Authorization: `Bearer ${credential}` } };
       const menuResponse = await api.get(`/public/table-qr/${token}/menu`, config);
@@ -152,7 +176,9 @@ export default function PublicTableQR() {
   }
 
   const table = live?.table || basic?.table || info?.table || {};
-  const session = live?.session || basic?.session || {};
+  const rawSession = live?.session || basic?.session || {};
+  const liveDelta = timerAnchor && !timerAnchor.paused ? Math.max(0, Math.floor((Date.now() - timerAnchor.at) / 1000)) : 0;
+  const session = timerAnchor ? { ...rawSession, elapsed_seconds: timerAnchor.elapsed + liveDelta, remaining_seconds: timerAnchor.remaining == null ? null : Math.max(0, timerAnchor.remaining - liveDelta) } : rawSession;
   const verified = Boolean(accessToken && live);
   const hasActiveSession = Boolean(info?.has_active_session);
   const pinRequired = Boolean(info?.pin_required);
@@ -205,18 +231,18 @@ export default function PublicTableQR() {
             {pinRequired ? (
               <form onSubmit={verifyPin} className="mt-4 rounded-2xl border border-green-800/40 bg-[#121613] p-5">
                 <div className="flex items-center gap-2 font-semibold"><LockKeyhole className="w-4 h-4 text-green-300" /> Verify session PIN</div>
-                <p className="mt-1 text-xs text-gray-400">Enter the 6-digit PIN provided by club staff.</p>
+                <p className="mt-1 text-xs text-gray-400">Enter the 4-digit PIN provided by club staff.</p>
                 <input
                   value={pin}
-                  onChange={(event) => setPin(event.target.value.replace(/\D/g, "").slice(0, 6))}
+                  onChange={(event) => setPin(event.target.value.replace(/\D/g, "").slice(0, 4))}
                   type="password"
                   inputMode="numeric"
                   autoComplete="one-time-code"
-                  maxLength={6}
-                  placeholder="••••••"
+                  maxLength={4}
+                  placeholder="••••"
                   className="mt-4 h-14 w-full rounded-xl border border-[#364239] bg-[#090d0a] text-center text-2xl tracking-[0.6em] font-mono outline-none focus:border-green-500"
                 />
-                <button type="submit" disabled={pin.length !== 6 || verifying} className="mt-3 h-12 w-full rounded-xl bg-green-600 hover:bg-green-500 disabled:opacity-40 font-bold">
+                <button type="submit" disabled={pin.length !== 4 || verifying} className="mt-3 h-12 w-full rounded-xl bg-green-600 hover:bg-green-500 disabled:opacity-40 font-bold">
                   {verifying ? "Verifying…" : "Verify PIN"}
                 </button>
               </form>
