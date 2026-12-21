@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "@/lib/auth";
 import api, { inr, inrRounded, formatApiErrorDetail } from "@/lib/api";
 import {
+  Bell,
   Clock,
   Plus,
   Pause,
@@ -210,6 +211,11 @@ export default function Sessions() {
   const [exhaustionTarget, setExhaustionTarget] = useState(null);
   const [exhaustionDuration, setExhaustionDuration] = useState(30);
   const [timerPromptTargets, setTimerPromptTargets] = useState([]);
+  const [qrOrderAlert, setQrOrderAlert] = useState(null);
+  const [qrOrderMinimized, setQrOrderMinimized] = useState([]);
+  const qrOrderAlertRef = useRef(null);
+  const qrOrderReminderRef = useRef(new Map());
+  const qrOrderBusyRef = useRef(new Set());
   const dismissedExhaustionIdRef = useRef(null);
   const dismissedTimerPromptIdsRef = useRef(new Set());
   const navigate = useNavigate();
@@ -256,6 +262,96 @@ export default function Sessions() {
       clearInterval(t2);
     };
   }, []);
+
+  useEffect(() => {
+    qrOrderAlertRef.current = qrOrderAlert;
+  }, [qrOrderAlert]);
+
+  const showQrOrderAlert = (order) => {
+    const current = qrOrderAlertRef.current;
+    if (current && current.id !== order.id) {
+      setQrOrderMinimized((items) => items.some((item) => item.id === current.id) ? items : [...items, current]);
+    }
+    qrOrderAlertRef.current = order;
+    setQrOrderAlert(order);
+  };
+
+  // QR snack orders are polled independently of the active-session refresh.
+  // Each pending order is shown immediately and gets at most three 10-second
+  // reminders. Closing the popup only hides it; it does not acknowledge it.
+  useEffect(() => {
+    let cancelled = false;
+    let checking = false;
+
+    const checkQrOrders = async () => {
+      if (checking) return;
+      checking = true;
+      try {
+        const response = await api.get("/qr-snack-orders/pending");
+        if (cancelled) return;
+        const pending = Array.isArray(response.data) ? response.data : [];
+        const pendingIds = new Set(pending.map((order) => order.id));
+
+        for (const id of qrOrderReminderRef.current.keys()) {
+          if (!pendingIds.has(id)) qrOrderReminderRef.current.delete(id);
+        }
+
+        const now = Date.now();
+        for (const order of pending) {
+          let reminder = qrOrderReminderRef.current.get(order.id);
+          if (!reminder) {
+            reminder = { count: 0, nextAt: now + 10000, lastShownAt: now };
+            qrOrderReminderRef.current.set(order.id, reminder);
+            showQrOrderAlert({ ...order, reminderCount: 0 });
+            break;
+          }
+          if (reminder.count < 3 && now >= reminder.nextAt) {
+            reminder.count += 1;
+            reminder.lastShownAt = now;
+            reminder.nextAt = now + 10000;
+            showQrOrderAlert({ ...order, reminderCount: reminder.count });
+            break;
+          }
+        }
+
+        setQrOrderAlert((current) => current && pendingIds.has(current.id) ? current : null);
+        setQrOrderMinimized((items) => items.filter((item) => pendingIds.has(item.id)));
+      } catch (error) {
+        // Keep the sessions page usable if the notification endpoint is briefly unavailable.
+      } finally {
+        checking = false;
+      }
+    };
+
+    checkQrOrders();
+    const timer = setInterval(checkQrOrders, 1000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, []);
+
+  const decideQrOrder = async (decision, targetOrder = qrOrderAlert) => {
+    if (!targetOrder || qrOrderBusyRef.current.has(targetOrder.id)) return;
+    const orderId = targetOrder.id;
+    qrOrderBusyRef.current.add(orderId);
+    try {
+      const response = await api.post(`/qr-snack-orders/${orderId}/decision`, { decision });
+      if (response.data?.status === decision || response.data?.status === "accepted" || response.data?.status === "rejected") {
+        toast.success(decision === "accepted" ? "QR order accepted" : "QR order rejected");
+        qrOrderReminderRef.current.delete(orderId);
+        setQrOrderAlert((current) => current?.id === orderId ? null : current);
+        setQrOrderMinimized((items) => items.filter((item) => item.id !== orderId));
+        await load();
+      } else {
+        toast.info("This order is already being handled by another staff member.");
+      }
+    } catch (error) {
+      toast.error(formatApiErrorDetail(error.response?.data?.detail) || "Unable to update QR order");
+    } finally {
+      qrOrderBusyRef.current.delete(orderId);
+    }
+  };
 
   const addSnackToSession = async (sessionId, snackId, qty) => {
     if (!canAddSnacks) return;
@@ -992,6 +1088,61 @@ export default function Sessions() {
             setFrameModalSession(null);
           }}
         />
+      )}
+
+      {qrOrderAlert && (
+        <div className="fixed inset-0 z-[95] bg-black/75 backdrop-blur-md flex items-center justify-center p-4 sm:p-6">
+          <div className="w-full max-w-lg max-h-[min(82vh,680px)] overflow-y-auto rounded-2xl border border-green-500/35 bg-[#151915] shadow-[0_24px_90px_rgba(0,0,0,0.65)]">
+            <div className="sticky top-0 z-10 flex items-start justify-between gap-4 border-b border-[#29332c] bg-[#151915]/95 backdrop-blur px-5 py-4 rounded-t-2xl">
+              <div className="min-w-0">
+                <div className="text-[10px] uppercase tracking-[0.2em] font-bold text-green-400">QR food order · {qrOrderAlert.reminderCount === 0 ? "New order" : `Reminder ${qrOrderAlert.reminderCount} of 3`}</div>
+                <h3 className="text-lg sm:text-xl font-bold text-white mt-1">Table {qrOrderAlert.table_number} · {qrOrderAlert.table_name}</h3>
+                <p className="text-xs text-gray-400 mt-1">{qrOrderAlert.customer_name || "Walk-in customer"}</p>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <button type="button" onClick={() => { setQrOrderMinimized((items) => items.some((item) => item.id === qrOrderAlert.id) ? items : [...items, qrOrderAlert]); setQrOrderAlert(null); }} aria-label="Minimize notification" title="Minimize" className="h-9 w-9 rounded-lg border border-[#343a34] text-gray-300 hover:text-white hover:bg-white/5 text-lg">−</button>
+                <button type="button" onClick={() => setQrOrderAlert(null)} aria-label="Dismiss notification" title="Dismiss" className="h-9 w-9 rounded-lg border border-[#343a34] text-gray-400 hover:text-white hover:bg-white/5 text-lg">×</button>
+              </div>
+            </div>
+            <div className="p-5 space-y-4">
+              <div className="rounded-xl bg-[#0c100d] border border-[#29332c] divide-y divide-[#252d27]">
+                {(qrOrderAlert.items || []).map((item, index) => (
+                  <div key={`${item.snack_id || item.name}-${index}`} className="flex items-center justify-between gap-3 px-3 py-3 text-sm">
+                    <span className="text-gray-200">{item.name} <span className="text-gray-500">× {item.quantity}</span></span>
+                    <span className="font-mono text-white">{inr(item.subtotal || 0)}</span>
+                  </div>
+                ))}
+                <div className="flex items-center justify-between px-3 py-3 font-semibold">
+                  <span className="text-gray-400 text-sm">Order total</span>
+                  <span className="text-green-300 font-mono">{inr(qrOrderAlert.total || 0)}</span>
+                </div>
+              </div>
+              <div className="text-[11px] text-gray-500">If no action is taken, this order will be reminded every 10 seconds, up to 3 reminders.</div>
+              <div className="grid grid-cols-2 gap-3">
+                <button type="button" onClick={() => decideQrOrder("rejected")} className="h-11 rounded-xl border border-red-500/40 bg-red-500/10 hover:bg-red-500/20 text-red-300 font-semibold">Reject order</button>
+                <button type="button" onClick={() => decideQrOrder("accepted")} className="h-11 rounded-xl bg-green-700 hover:bg-green-800 text-white font-semibold">Accept order</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {qrOrderMinimized.length > 0 && (
+        <div className="fixed bottom-4 right-4 z-[96] w-[min(360px,calc(100vw-2rem))] space-y-2">
+          {qrOrderMinimized.slice(-4).map((order) => (
+            <div key={order.id} className="rounded-xl border border-green-500/30 bg-[#151915]/95 shadow-2xl backdrop-blur-md overflow-hidden">
+              <button type="button" onClick={() => { setQrOrderMinimized((items) => items.filter((item) => item.id !== order.id)); setQrOrderAlert(order); }} className="w-full flex items-center gap-3 p-3 text-left hover:bg-white/5">
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-green-500/10 text-green-300"><Bell className="w-4 h-4" /></span>
+                <span className="min-w-0 flex-1"><span className="block text-xs font-bold text-green-300">Pending QR order</span><span className="block truncate text-sm font-semibold text-white">Table {order.table_number} · {order.table_name}</span><span className="block text-[11px] text-gray-400">{(order.items || []).length} item type(s) · {inr(order.total || 0)}</span></span>
+                <span className="text-xs text-gray-400">Open</span>
+              </button>
+              <div className="flex justify-end border-t border-[#29332c] px-3 py-2">
+                <button type="button" onClick={() => setQrOrderMinimized((items) => items.filter((item) => item.id !== order.id))} className="text-[11px] text-gray-500 hover:text-white">Hide</button>
+              </div>
+            </div>
+          ))}
+          {qrOrderMinimized.length > 4 && <div className="text-right text-[11px] text-gray-400">+{qrOrderMinimized.length - 4} more pending orders</div>}
+        </div>
       )}
 
       {clearSessionTarget && can("sessions_clear") && (

@@ -23,6 +23,7 @@ export default function PublicTableQR() {
   const [basic, setBasic] = useState(null);
   const [pin, setPin] = useState("");
   const [accessToken, setAccessToken] = useState("");
+  const [restoringAccess, setRestoringAccess] = useState(true);
   const [live, setLive] = useState(null);
   const [menu, setMenu] = useState([]);
   const [category, setCategory] = useState("All");
@@ -34,6 +35,7 @@ export default function PublicTableQR() {
   const [notice, setNotice] = useState("");
   const [, setClockTick] = useState(0);
   const [timerAnchor, setTimerAnchor] = useState(null);
+  const accessStorageKey = `cueops_qr_customer_access:${token}`;
 
   const loadPublicInfo = useCallback(async () => {
     try {
@@ -56,6 +58,57 @@ export default function PublicTableQR() {
   useEffect(() => {
     loadPublicInfo();
   }, [loadPublicInfo]);
+
+  // Restore the customer's verified access after a refresh in the same tab.
+  // The token is scoped to this table QR and is removed when the session ends
+  // or the backend rejects the credential.
+  useEffect(() => {
+    let cancelled = false;
+    const restoreAccess = async () => {
+      const savedToken = window.sessionStorage.getItem(accessStorageKey);
+      if (!savedToken) {
+        if (!cancelled) setRestoringAccess(false);
+        return;
+      }
+      try {
+        const config = { headers: { Authorization: `Bearer ${savedToken}` } };
+        const [sessionResponse, menuResponse] = await Promise.all([
+          api.get(`/public/table-qr/${token}/session`, config),
+          api.get(`/public/table-qr/${token}/menu`, config),
+        ]);
+        if (cancelled) return;
+        setLive(sessionResponse.data);
+        const current = sessionResponse.data?.session || {};
+        setTimerAnchor({
+          at: Date.now(),
+          elapsed: Number(current.elapsed_seconds || 0),
+          remaining: current.remaining_seconds == null ? null : Number(current.remaining_seconds),
+          paused: Boolean(current.is_paused),
+        });
+        setMenu(Array.isArray(menuResponse.data) ? menuResponse.data : []);
+        setAccessToken(savedToken);
+        setError("");
+      } catch (restoreError) {
+        window.sessionStorage.removeItem(accessStorageKey);
+        if (!cancelled) {
+          setAccessToken("");
+          setLive(null);
+          // Only show a PIN prompt again when the saved credential is no longer valid.
+          if (restoreError?.response?.status === 401 || restoreError?.response?.status === 403 || restoreError?.response?.status === 404) {
+            setNotice("Your previous access has expired. Please verify the table PIN again.");
+          }
+        }
+      } finally {
+        if (!cancelled) setRestoringAccess(false);
+      }
+    };
+    restoreAccess();
+    return () => { cancelled = true; };
+  }, [accessStorageKey, token]);
+
+  useEffect(() => {
+    if (accessToken) window.sessionStorage.setItem(accessStorageKey, accessToken);
+  }, [accessToken, accessStorageKey]);
 
   useEffect(() => {
     if (!token || accessToken) return undefined;
@@ -84,6 +137,7 @@ export default function PublicTableQR() {
         if (!cancelled) { setLive(response.data); setTimerAnchor({ at: Date.now(), elapsed: Number(response.data?.session?.elapsed_seconds || 0), remaining: response.data?.session?.remaining_seconds == null ? null : Number(response.data.session.remaining_seconds), paused: Boolean(response.data?.session?.is_paused) }); }
       } catch (e) {
         if (!cancelled) {
+          window.sessionStorage.removeItem(accessStorageKey);
           setAccessToken("");
           setLive(null);
           setError(friendlyError(e));
@@ -97,7 +151,7 @@ export default function PublicTableQR() {
       clearInterval(timer);
       clearInterval(clock);
     };
-  }, [token, accessToken]);
+  }, [token, accessToken, accessStorageKey]);
 
   const verifyPin = async (event) => {
     event.preventDefault();
@@ -107,6 +161,7 @@ export default function PublicTableQR() {
     try {
       const response = await api.post(`/public/table-qr/${token}/verify`, { pin });
       const credential = response.data.access_token;
+      window.sessionStorage.setItem(accessStorageKey, credential);
       setAccessToken(credential);
       setLive(response.data);
       setTimerAnchor({ at: Date.now(), elapsed: Number(response.data?.session?.elapsed_seconds || 0), remaining: response.data?.session?.remaining_seconds == null ? null : Number(response.data.session.remaining_seconds), paused: Boolean(response.data?.session?.is_paused) });
@@ -167,7 +222,7 @@ export default function PublicTableQR() {
     }
   };
 
-  if (loading) {
+  if (loading || restoringAccess) {
     return <div className="min-h-screen bg-[#090b0a] text-white flex items-center justify-center p-6"><RefreshCw className="w-5 h-5 animate-spin mr-3" /> Loading table…</div>;
   }
 

@@ -898,8 +898,14 @@ async def get_current_user(
 
     return user
 
+def is_admin_role(user_or_role) -> bool:
+    """Return True for the club's primary owner/admin roles, never for staff."""
+    role = user_or_role.get("role") if isinstance(user_or_role, dict) else user_or_role
+    return str(role or "").strip().lower() in {"admin", "owner"}
+
+
 def require_admin(user=Depends(get_current_user)):
-    if user.get("role") != "admin":
+    if not is_admin_role(user):
         raise HTTPException(status_code=403, detail="Admin only")
     return user
 
@@ -1076,7 +1082,7 @@ def normalize_permissions(raw):
 
 
 def has_permission(user: dict, perm: str) -> bool:
-    if user.get("role") == "admin":
+    if is_admin_role(user):
         return True
     if perm == "view_staff":
         return False
@@ -1341,7 +1347,7 @@ async def login(req: LoginReq, request: Request):
             "role": user["role"],
             "permissions": (
                 {p: True for p in ALL_PERMISSIONS}
-                if user["role"] == "admin"
+                if is_admin_role(user)
                 else normalize_permissions(user.get("permissions"))
             ),
         },
@@ -1521,7 +1527,7 @@ async def reset_password(req: ResetPasswordReq):
 
 @api.get("/auth/me")
 async def me(user=Depends(get_current_user)):
-    if user.get("role") == "admin":
+    if is_admin_role(user):
         user["permissions"] = {p: True for p in ALL_PERMISSIONS}
     else:
         user["permissions"] = normalize_permissions(user.get("permissions"))
@@ -1536,7 +1542,7 @@ async def logout(user=Depends(get_current_user)):
 async def list_users(user=Depends(require_admin)):
     users = await db.users.find({}, {"_id": 0, "password_hash": 0}).to_list(1000)
     for target in users:
-        if target.get("role") == "admin":
+        if is_admin_role(target):
             target["permissions"] = {key: True for key in ALL_PERMISSIONS}
         else:
             target["permissions"] = normalize_permissions(target.get("permissions"))

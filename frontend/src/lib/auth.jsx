@@ -1,4 +1,3 @@
-
 import {
   createContext,
   useContext,
@@ -180,6 +179,11 @@ const ADMIN_PERMS = Object.fromEntries(
   PERMISSION_KEYS.map((key) => [key, true])
 );
 
+// The primary club owner may be represented as "owner" in newer accounts,
+// while older accounts and the seeded account use "admin".
+const isAdminRole = (role) =>
+  ["admin", "owner"].includes(String(role || "").trim().toLowerCase());
+
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(undefined);
   const [authStatus, setAuthStatus] = useState("checking");
@@ -237,16 +241,10 @@ export function AuthProvider({ children }) {
       }
     };
 
-    document.addEventListener(
-      "visibilitychange",
-      onVisibilityChange
-    );
+    document.addEventListener("visibilitychange", onVisibilityChange);
 
     return () => {
-      document.removeEventListener(
-        "visibilitychange",
-        onVisibilityChange
-      );
+      document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }, [refresh]);
 
@@ -276,7 +274,8 @@ export function AuthProvider({ children }) {
     (requestedPerm) => {
       if (!user) return false;
 
-      if (user.role === "admin") return true;
+      // Owners/admins always have full club-management permissions.
+      if (isAdminRole(user.role)) return true;
 
       if (
         requestedPerm === "view_staff" ||
@@ -303,8 +302,7 @@ export function AuthProvider({ children }) {
       }
 
       // Compatibility with older pages using manage_* permissions.
-      const legacyActions =
-        LEGACY_MANAGE_TO_ACTIONS[requestedPerm];
+      const legacyActions = LEGACY_MANAGE_TO_ACTIONS[requestedPerm];
 
       if (legacyActions) {
         const legacyParent = {
