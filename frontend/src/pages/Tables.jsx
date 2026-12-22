@@ -135,6 +135,7 @@ export default function Tables() {
   const [modal, setModal] = useState(null); // regular table create/edit
   const [ps5Modal, setPs5Modal] = useState(null);
   const [startModal, setStartModal] = useState(null); // table object
+  const [pendingHappyHour, setPendingHappyHour] = useState(null);
   const [activeTab, setActiveTab] = useState("tables");
   const [qrBusyId, setQrBusyId] = useState(null);
   const [qrImages, setQrImages] = useState({});
@@ -320,6 +321,22 @@ export default function Tables() {
   const startSession = async (form) => {
     if (!canStartSession) return;
     try {
+      // First ask the backend whether a matching promotion is active for this
+      // exact game and current club-local time. Never infer time on the client.
+      if (!form._happy_hour_checked && form.billing_type !== "membership" && !form.package_sale_id) {
+        const preview = await api.get("/sessions/happy-hour-preview", {
+          params: { game_type: form.game_type, duration_minutes: Number(form.duration_minutes || 30), player_count: Number(form.player_count || 2) },
+        });
+        if (preview.data?.eligible && preview.data?.rule) {
+          setPendingHappyHour({
+            form,
+            rule: preview.data.rule,
+            clubTime: preview.data.club_time,
+          });
+          return;
+        }
+      }
+
       let data;
 
       if (foodOrderId) {
@@ -333,6 +350,8 @@ export default function Tables() {
             rd_selected: Boolean(form.rd_selected),
             duration_minutes: Number(form.duration_minutes || 30),
             game_type: form.game_type,
+            apply_happy_hour: Boolean(form.apply_happy_hour),
+            happy_hour_rule_id: form.happy_hour_rule_id || null,
             billing_type: startModal?.game_type === "ps5" ? (form.billing_type || "normal") : "normal",
             membership_id: startModal?.game_type === "ps5" && form.billing_type === "membership" ? form.membership_id : null,
           },
@@ -349,9 +368,12 @@ export default function Tables() {
           game_type: form.game_type,
           billing_type: startModal?.game_type === "ps5" ? (form.billing_type || "normal") : "normal",
           membership_id: startModal?.game_type === "ps5" && form.billing_type === "membership" ? form.membership_id : null,
+          package_sale_id: form.package_sale_id || null,
           player_count: Number(form.player_count || (form.billing_type === "membership" ? 1 : 2)),
           rd_selected: Boolean(form.rd_selected),
           duration_minutes: Number(form.duration_minutes || 30),
+          apply_happy_hour: Boolean(form.apply_happy_hour),
+          happy_hour_rule_id: form.happy_hour_rule_id || null,
         });
 
         data = response.data;
@@ -359,6 +381,7 @@ export default function Tables() {
         toast.success(`Session started on ${data.table_number}`);
       }
 
+      setPendingHappyHour(null);
       setStartModal(null);
       navigate("/sessions");
     } catch (e) {
@@ -683,7 +706,7 @@ export default function Tables() {
       {startModal && canStartSession && (
         <Modal
           title={`Start session on ${startModal.table_number}`}
-          onClose={() => setStartModal(null)}
+          onClose={() => { setStartModal(null); setPendingHappyHour(null); }}
           wide
         >
           <StartSessionForm
@@ -692,6 +715,70 @@ export default function Tables() {
             foodOrderId={foodOrderId}
             pricing={pricing}
           />
+        </Modal>
+      )}
+      {pendingHappyHour && (
+        <Modal
+          title="Happy Hours promotion available"
+          onClose={() => setPendingHappyHour(null)}
+        >
+          <div className="space-y-4">
+            <div className="rounded-xl border border-green-700/40 bg-green-900/10 p-4">
+              <div className="text-xs font-semibold uppercase tracking-wider text-green-300">
+                APR active · {pendingHappyHour.clubTime}
+              </div>
+              <div className="mt-2 text-lg font-bold text-white">
+                {pendingHappyHour.rule.name || "Happy Hours"}
+              </div>
+              <div className="mt-1 text-sm text-gray-400">
+                {pendingHappyHour.rule.start_time} – {pendingHappyHour.rule.end_time}
+              </div>
+              <div className="mt-3 text-sm text-gray-300">
+                {pendingHappyHour.rule.pricing_mode === "percentage"
+                  ? `${Number(pendingHappyHour.rule.discount_percent || 0)}% promotional discount`
+                  : pendingHappyHour.rule.pricing_mode === "flat"
+                    ? `₹${Number(pendingHappyHour.rule.discount_amount || 0)} off`
+                    : "Special fixed promotional prices"}
+              </div>
+            </div>
+            <p className="text-sm text-gray-300">
+              Apply this promotion to this session? If you choose No, regular pricing will be used.
+            </p>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const { form, rule } = pendingHappyHour;
+                  setPendingHappyHour(null);
+                  startSession({
+                    ...form,
+                    _happy_hour_checked: true,
+                    apply_happy_hour: true,
+                    happy_hour_rule_id: rule.id,
+                  });
+                }}
+                className="h-11 rounded-xl bg-green-700 hover:bg-green-600 text-white font-semibold"
+              >
+                Yes, apply APR
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const { form } = pendingHappyHour;
+                  setPendingHappyHour(null);
+                  startSession({
+                    ...form,
+                    _happy_hour_checked: true,
+                    apply_happy_hour: false,
+                    happy_hour_rule_id: null,
+                  });
+                }}
+                className="h-11 rounded-xl border border-[#333] bg-[#1b1b1b] hover:bg-[#242424] text-gray-200 font-semibold"
+              >
+                No, regular pricing
+              </button>
+            </div>
+          </div>
         </Modal>
       )}
     </div>
@@ -868,6 +955,7 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
     phone: "",
     billing_type: "normal",
     membership_id: "",
+    package_sale_id: "",
     player_count: 2,
     rd_selected: false,
     duration_minutes: 30,
@@ -875,6 +963,7 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
   const gameType = f.game_type;
   const isPool = gameType === "pool";
   const [memberships, setMemberships] = useState([]);
+  const [customerPackages, setCustomerPackages] = useState([]);
   const [currentPricing, setCurrentPricing] = useState(pricing || {});
   const [membershipSearch, setMembershipSearch] = useState("");
 
@@ -889,6 +978,12 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
     return () => { active = false; };
   }, [pricing]);
   const [showMembershipResults, setShowMembershipResults] = useState(false);
+  useEffect(() => {
+    api.get("/package-sales").then(({ data }) => {
+      const now = Date.now();
+      setCustomerPackages((Array.isArray(data) ? data : []).filter((item) => item.status === "active" && (!item.expires_at || new Date(item.expires_at).getTime() > now)));
+    }).catch(() => setCustomerPackages([]));
+  }, []);
 
   const refreshMemberships = async () => {
     const r = await api.get("/memberships");
@@ -972,6 +1067,20 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
         </div>
       )}
       {!isPS5 || f.billing_type === "normal" ? (
+        <>
+        <Field label="Use Customer Package (optional)">
+          <select value={f.package_sale_id} onChange={(e) => {
+            const selected = customerPackages.find((pkg) => pkg.id === e.target.value);
+            setF({ ...f, package_sale_id: e.target.value, customer_name: selected?.customer_name || (e.target.value ? f.customer_name : ""), phone: selected?.phone || (e.target.value ? f.phone : "") });
+          }} className="form-input">
+            <option value="">Regular billing</option>
+            {customerPackages.filter((pkg) => {
+              const allowed = pkg.package_snapshot?.games || [];
+              return !allowed.length || allowed.includes(gameType);
+            }).map((pkg) => <option key={pkg.id} value={pkg.id}>{pkg.customer_name} · {pkg.package_name} · {pkg.package_type === "prepaid_play" ? `${pkg.credits_remaining ?? 0} credits left` : pkg.package_type.replaceAll("_", " ")}</option>)}
+          </select>
+          <p className="mt-1 text-[11px] text-gray-500">Package redemption is recorded when this session is closed. Memberships and packages cannot be combined.</p>
+        </Field>
         <div className="space-y-2.5">
           <div className="p-3 rounded-xl bg-[#0f0f0f] border border-[#262626]">
             <div className="text-xs uppercase tracking-wider text-gray-500">Game</div>
@@ -1055,6 +1164,7 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
             <span className="text-lg font-bold text-green-400">{inr(previewAmount)}</span>
           </div>
         </div>
+        </>
       ) : (
         <div className="space-y-3">
           <Field label="Select Membership">
@@ -1244,7 +1354,7 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
           />
         </Field>
       </div>
-      <div className="rounded-lg border border-green-700/30 bg-green-700/10 px-3 py-2 text-xs text-green-200">A 6-digit customer PIN is generated automatically for every session. Staff can view it in Sessions.</div>
+      <div className="rounded-lg border border-green-700/30 bg-green-700/10 px-3 py-2 text-xs text-green-200">A 4-digit customer PIN is generated automatically for every session. Staff can view it in Sessions.</div>
       <button
         type="submit"
         disabled={isPS5 && f.billing_type === "membership" && !f.membership_id}

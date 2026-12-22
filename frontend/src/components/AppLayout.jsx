@@ -14,6 +14,7 @@ import {
   X,
   Wallet,
   CreditCard,
+  Package,
   Settings,
 } from "lucide-react";
 
@@ -28,6 +29,7 @@ const navItems = [
   { to: "/tables", icon: Grid3x3, label: "Tables", perm: "view_tables" },
   { to: "/ps5", icon: Gamepad2, label: "PS5 Management", perm: "view_ps5" },
   { to: "/memberships", icon: Users, label: "Membership", perm: "view_memberships" },
+  { to: "/packages", icon: Package, label: "Packages", perm: "view_packages" },
   { to: "/sessions", icon: Timer, label: "Sessions", perm: "view_sessions" },
   { to: "/snacks", icon: UtensilsCrossed, label: "Snacks", perm: "view_snacks" },
   { to: "/food-orders", icon: ClipboardList, label: "Food Orders", perm: "view_food_orders" },

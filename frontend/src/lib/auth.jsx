@@ -29,6 +29,8 @@ const PERMISSION_PARENT = {
   memberships_edit_member: "view_memberships",
   memberships_delete_member: "view_memberships",
   memberships_manage_packages: "view_memberships",
+  packages_manage: "view_packages",
+  packages_sell: "view_packages",
 
   sessions_start: "view_sessions",
   sessions_pause: "view_sessions",

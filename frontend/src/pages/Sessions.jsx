@@ -186,6 +186,34 @@ function countdownColor(session) {
 }
 
 
+function getHappyHourDiscount(session, tableAmount) {
+  const rule = session?.happy_hour;
+  if (!rule) return 0;
+  const amount = Math.max(0, Number(tableAmount || 0));
+  const rdAmount = session.game_timer_enabled ? Number(session.rd_amount || 0) : 0;
+  const discountable = Math.max(0, amount - rdAmount);
+  let discount = 0;
+  if (rule.pricing_mode === "percentage") {
+    discount = discountable * Number(rule.discount_percent || 0) / 100;
+  } else if (rule.pricing_mode === "flat") {
+    discount = Math.min(discountable, Number(rule.discount_amount || 0));
+  } else if (rule.pricing_mode === "fixed_price") {
+    const initial = (session.game_billing_segments || []).find((segment) => segment.kind === "fixed");
+    const duration = Number(initial?.duration_minutes || session.duration_minutes || 0);
+    const override = (rule.price_overrides || []).find((item) =>
+      item.game_type === session.game_type &&
+      Number(item.player_count) === Number(session.player_count) &&
+      Number(item.duration_minutes) === duration
+    );
+    if (override) {
+      const initialAmount = Number(initial?.amount ?? discountable);
+      discount = Math.min(initialAmount, Math.max(0, initialAmount - Number(override.price || 0)));
+    }
+  }
+  return Math.min(discountable, Math.round(discount * 100) / 100);
+}
+
+
 export default function Sessions() {
   const [sessions, setSessions] = useState([]);
   const { can } = useAuth();
@@ -196,6 +224,7 @@ export default function Sessions() {
   const canAddSnacks = can("sessions_add_snacks");
   const canRemoveSnacks = can("sessions_remove_snacks");
   const [snacks, setSnacks] = useState([]);
+  const [removingSnack, setRemovingSnack] = useState(null);
   const [, setTick] = useState(0);
   const [addSnack, setAddSnack] = useState(null); // session
   const [endModal, setEndModal] = useState(null); // session
@@ -372,13 +401,48 @@ export default function Sessions() {
     }
   };
 
-  const removeSnack = async (sessionId, idx) => {
-    if (!canRemoveSnacks) return;
+  const removeSnack = async (sessionId, idx, snackItem) => {
+    if (!canRemoveSnacks || removingSnack) return;
+    const removalKey = `${sessionId}:${idx}`;
+    const removedSnackId = snackItem?.snack_id;
+    const removedSnackName = snackItem?.name || "Snack";
+    setRemovingSnack(removalKey);
+
+    // Keep the row mounted until its exit motion has completed.
+    await new Promise((resolve) => setTimeout(resolve, 460));
     try {
       await api.delete(`/sessions/${sessionId}/snacks/${idx}`);
-      load();
+      await load();
+      setRemovingSnack(null);
+
+      // The endpoint removes one unit and restores one unit to stock.
+      // Undo adds that same single unit back through the normal stock-safe API.
+      toast(`${removedSnackName} removed`, {
+        duration: 5000,
+        action: {
+          label: "Undo",
+          onClick: async () => {
+            if (!removedSnackId || !canAddSnacks) {
+              toast.error("You don't have permission to restore this snack");
+              return;
+            }
+            try {
+              await api.post(`/sessions/${sessionId}/snacks`, {
+                snack_id: removedSnackId,
+                quantity: 1,
+              });
+              await load();
+              toast.success(`${removedSnackName} restored`);
+            } catch (error) {
+              toast.error(formatApiErrorDetail(error.response?.data?.detail) || "Unable to undo snack removal");
+            }
+          },
+        },
+      });
     } catch (e) {
-      toast.error(formatApiErrorDetail(e.response?.data?.detail));
+      toast.error(formatApiErrorDetail(e.response?.data?.detail) || "Unable to remove snack");
+    } finally {
+      setRemovingSnack(null);
     }
   };
 
@@ -632,7 +696,69 @@ export default function Sessions() {
   };
 
   return (
-    <div className="space-y-6" data-testid="sessions-page">
+    <>
+      <style>{`
+        @keyframes snackSlideIn {
+          0% {
+            opacity: 0;
+            transform: translate3d(18px, 0, 0) scale(.985);
+            max-height: 0;
+            margin-top: 0;
+            margin-bottom: 0;
+            padding-top: 0;
+            padding-bottom: 0;
+            border-color: transparent;
+          }
+          65% {
+            opacity: .92;
+            transform: translate3d(-1px, 0, 0) scale(1.002);
+          }
+          100% {
+            opacity: 1;
+            transform: translate3d(0, 0, 0) scale(1);
+            max-height: 76px;
+          }
+        }
+        @keyframes snackSlideOut {
+          0% {
+            opacity: 1;
+            transform: translate3d(0, 0, 0) scale(1);
+            max-height: 76px;
+            margin-top: 0;
+            margin-bottom: 0;
+          }
+          100% {
+            opacity: 0;
+            transform: translate3d(18px, 0, 0) scale(.985);
+            max-height: 0;
+            padding-top: 0;
+            padding-bottom: 0;
+            margin-top: 0;
+            margin-bottom: 0;
+            border-width: 0;
+          }
+        }
+        @keyframes snackEmptyIn {
+          from { opacity: 0; transform: translate3d(0, 5px, 0); }
+          to { opacity: 1; transform: translate3d(0, 0, 0); }
+        }
+        .snack-list { overflow-x: hidden; }
+        .snack-row-enter {
+          will-change: transform, opacity, max-height;
+          animation: snackSlideIn 520ms cubic-bezier(.22, 1, .36, 1) both;
+        }
+        .snack-row-exit {
+          overflow: hidden;
+          pointer-events: none;
+          will-change: transform, opacity, max-height;
+          animation: snackSlideOut 460ms cubic-bezier(.4, 0, .2, 1) both;
+        }
+        .snack-empty { animation: snackEmptyIn 380ms cubic-bezier(.22, 1, .36, 1) both; }
+        @media (prefers-reduced-motion: reduce) {
+          .snack-row-enter, .snack-row-exit, .snack-empty { animation-duration: 1ms; }
+        }
+      `}</style>
+      <div className="space-y-6" data-testid="sessions-page">
       <div>
         <div className="text-xs uppercase tracking-[0.25em] text-green-500 font-bold mb-2">
           Live Floor
@@ -671,7 +797,9 @@ export default function Sessions() {
             s.is_paused,
             s.pause_started_at,
           );
-          const tableAmount = s.billing_type === "membership" ? 0 : (s.game_timer_enabled ? Number(s.table_amount || 0) : e.tableAmount);
+          const rawTableAmount = s.billing_type === "membership" ? 0 : (s.game_timer_enabled ? Number(s.table_amount || 0) : e.tableAmount);
+          const happyHourDiscount = getHappyHourDiscount(s, rawTableAmount);
+          const tableAmount = Math.max(0, rawTableAmount - happyHourDiscount);
           const timerDisplay = s.game_timer_enabled ? formatGameTimer(s) : e.display;
           const timerColor = countdownColor(s);
           const snacksAmount = (s.snacks || []).reduce(
@@ -727,7 +855,7 @@ export default function Sessions() {
               )}
               {s.happy_hour && (
                 <div className="px-6 pt-3 text-xs font-semibold text-green-400">
-                  {s.happy_hour.name || "Happy Hours"} · {s.happy_hour.pricing_mode === "flat" ? `₹${s.happy_hour.discount_amount} off table charges` : s.happy_hour.pricing_mode === "fixed_price" ? "Fixed promotional price for the complete session" : `${s.happy_hour.discount_percent}% off table charges`}
+                  {s.happy_hour.name || "Happy Hours"} · {s.happy_hour.pricing_mode === "flat" ? `₹${s.happy_hour.discount_amount} off table charges` : s.happy_hour.pricing_mode === "fixed_price" ? "Fixed promotional price for the complete session" : `${s.happy_hour.discount_percent}% off table charges`} · Saving {inr(happyHourDiscount)}
                 </div>
               )}
               {s.game_timer_enabled && (
@@ -799,33 +927,38 @@ export default function Sessions() {
                 <div className="text-xs uppercase tracking-wider text-gray-500 font-bold mb-2">
                   Snacks ({s.snacks?.length || 0})
                 </div>
-                <div className="space-y-1.5 max-h-44 overflow-y-auto">
+                <div className="snack-list space-y-1.5 max-h-44 overflow-y-auto">
                   {(!s.snacks || s.snacks.length === 0) && (
-                    <div className="text-sm text-gray-600 italic">
+                    <div key="empty-snacks" className="snack-empty text-sm text-gray-600 italic">
                       No snacks added.
                     </div>
                   )}
-                  {s.snacks?.map((it, i) => (
-                    <div
-                      key={i}
-                      className="flex items-center justify-between text-sm p-2 rounded-lg bg-[#0f0f0f] border border-[#1c1c1c]"
-                    >
-                      <span>
-                        {it.name}{" "}
-                        <span className="text-gray-500">× {it.quantity}</span>
-                      </span>
-                      <div className="flex items-center gap-3">
-                        <span className="font-mono">{inr(it.subtotal)}</span>
-                        {canRemoveSnacks && <button
-                          onClick={() => removeSnack(s.id, i)}
-                          className="text-gray-500 hover:text-red-400"
-                          data-testid={`remove-snack-${i}`}
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>}
+                  {s.snacks?.map((it, i) => {
+                    const isRemoving = removingSnack === `${s.id}:${i}`;
+                    return (
+                      <div
+                        key={it.snack_id || `${it.name}-${i}`}
+                        className={`snack-row flex items-center justify-between text-sm p-2 rounded-lg bg-[#0f0f0f] border border-[#1c1c1c] ${isRemoving ? "snack-row-exit" : "snack-row-enter"}`}
+                      >
+                        <span>
+                          {it.name}{" "}
+                          <span className="text-gray-500">× {it.quantity}</span>
+                        </span>
+                        <div className="flex items-center gap-3">
+                          <span className="font-mono">{inr(it.subtotal)}</span>
+                          {canRemoveSnacks && <button
+                            onClick={() => removeSnack(s.id, i, it)}
+                            disabled={Boolean(removingSnack)}
+                            className="text-gray-500 hover:text-red-400 disabled:opacity-40"
+                            data-testid={`remove-snack-${i}`}
+                            aria-label={`Remove ${it.name}`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>}
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
               <div className="p-6 pt-2 flex gap-3 flex-wrap">
@@ -1226,7 +1359,8 @@ export default function Sessions() {
           />
         </Modal>
       )}
-    </div>
+      </div>
+    </>
   );
 }
 

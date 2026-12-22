@@ -33,6 +33,7 @@ const CustomerDetails = lazy(() => import("@/pages/credit/CustomerDetails"));
 const Transactions = lazy(() => import("@/pages/credit/Transactions"));
 const PaymentReceipts = lazy(() => import("@/pages/credit/PaymentReceipts"));
 const CreditReceipt = lazy(() => import("@/pages/credit/CreditReceipt"));
+const Packages = lazy(() => import("@/pages/Packages"));
 const MembershipLayout = lazy(() => import("@/pages/memberships/MembershipLayout"));
 const MembershipOverview = lazy(() => import("@/pages/memberships/MembershipOverview"));
 const MembershipPackages = lazy(() => import("@/pages/memberships/MembershipPackages"));
@@ -70,6 +71,7 @@ export default function App() {
       <Route path="/staff" element={<Protected perm="view_staff"><Staff /></Protected>} />
       <Route path="/bill/:id" element={<Bill />} />
       <Route path="/food-orders" element={<Protected perm="view_food_orders"><FoodOrders /></Protected>} />
+      <Route path="/packages" element={<Protected perm="view_packages"><Packages /></Protected>} />
     </Route>
     <Route path="/settings" element={<Protected perm="view_settings"><SettingsLayout /></Protected>}>
       <Route index element={<SettingsOverview />} />
