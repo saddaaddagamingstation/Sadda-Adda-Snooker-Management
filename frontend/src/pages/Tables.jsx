@@ -123,6 +123,7 @@ export default function Tables() {
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
   const hasLoadedRef = useRef(false);
+  const loadInFlightRef = useRef(false);
   const [pricing, setPricing] = useState(null);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState("all");
@@ -152,6 +153,8 @@ export default function Tables() {
   // A failed background refresh must not replace already-rendered table data.
   // Only the first load exposes a full-page error state with a retry action.
   const load = async () => {
+    if (loadInFlightRef.current) return false;
+    loadInFlightRef.current = true;
     try {
       const [t, s, p] = await Promise.all([
         api.get("/tables"),
@@ -170,6 +173,7 @@ export default function Tables() {
       if (!hasLoadedRef.current) setLoadError(true);
       return false;
     } finally {
+      loadInFlightRef.current = false;
       setIsLoading(false);
     }
   };
@@ -183,7 +187,7 @@ export default function Tables() {
     load();
     const tm = setInterval(() => {
       load();
-    }, 10000);
+    }, 30000);
     return () => clearInterval(tm);
   }, []);
 
@@ -323,7 +327,7 @@ export default function Tables() {
     try {
       // First ask the backend whether a matching promotion is active for this
       // exact game and current club-local time. Never infer time on the client.
-      if (!form._happy_hour_checked && form.billing_type !== "membership" && !form.package_sale_id) {
+      if (!form._happy_hour_checked && form.billing_type !== "membership" && !form.package_id) {
         const preview = await api.get("/sessions/happy-hour-preview", {
           params: { game_type: form.game_type, duration_minutes: Number(form.duration_minutes || 30), player_count: Number(form.player_count || 2) },
         });
@@ -352,8 +356,9 @@ export default function Tables() {
             game_type: form.game_type,
             apply_happy_hour: Boolean(form.apply_happy_hour),
             happy_hour_rule_id: form.happy_hour_rule_id || null,
-            billing_type: startModal?.game_type === "ps5" ? (form.billing_type || "normal") : "normal",
-            membership_id: startModal?.game_type === "ps5" && form.billing_type === "membership" ? form.membership_id : null,
+            billing_type: form.billing_type || "normal",
+            membership_id: form.billing_type === "membership" ? form.membership_id : null,
+            package_id: form.billing_type === "package" ? form.package_id : null,
           },
         );
 
@@ -366,9 +371,9 @@ export default function Tables() {
           customer_name: form.customer_name.trim(),
           phone: form.phone,
           game_type: form.game_type,
-          billing_type: startModal?.game_type === "ps5" ? (form.billing_type || "normal") : "normal",
-          membership_id: startModal?.game_type === "ps5" && form.billing_type === "membership" ? form.membership_id : null,
-          package_sale_id: form.package_sale_id || null,
+          billing_type: form.billing_type || "normal",
+          membership_id: form.billing_type === "membership" ? form.membership_id : null,
+          package_id: form.billing_type === "package" ? form.package_id : null,
           player_count: Number(form.player_count || (form.billing_type === "membership" ? 1 : 2)),
           rd_selected: Boolean(form.rd_selected),
           duration_minutes: Number(form.duration_minutes || 30),
@@ -955,7 +960,7 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
     phone: "",
     billing_type: "normal",
     membership_id: "",
-    package_sale_id: "",
+    package_id: "",
     player_count: 2,
     rd_selected: false,
     duration_minutes: 30,
@@ -979,9 +984,8 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
   }, [pricing]);
   const [showMembershipResults, setShowMembershipResults] = useState(false);
   useEffect(() => {
-    api.get("/package-sales").then(({ data }) => {
-      const now = Date.now();
-      setCustomerPackages((Array.isArray(data) ? data : []).filter((item) => item.status === "active" && (!item.expires_at || new Date(item.expires_at).getTime() > now)));
+    api.get("/packages").then(({ data }) => {
+      setCustomerPackages((Array.isArray(data) ? data : []).filter((item) => item.is_active !== false));
     }).catch(() => setCustomerPackages([]));
   }, []);
 
@@ -1018,6 +1022,11 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
     ].filter(Boolean).join(" ").toLowerCase();
     return searchable.includes(normalizedMembershipSearch);
   });
+  const gamePackages = customerPackages.filter((pkg) => {
+    const allowed = pkg.games || [];
+    return !allowed.length || allowed.includes(gameType);
+  });
+  const selectedPackage = gamePackages.find((pkg) => pkg.id === f.package_id);
   const baseRates = currentPricing?.[gameType]?.players || (gameType === "mini_snooker"
     ? { 2: 110, 3: 120, 4: 130, 5: 140, 6: 150 }
     : { 2: 170, 3: 170, 4: 180, 5: 220, 6: 260 });
@@ -1029,7 +1038,9 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
   const ps5Price60 = Number(currentPricing?.ps5?.package_60?.[String(f.player_count)] ?? ({ 1: 129, 2: 199, 3: 299, 4: 369 }[f.player_count]));
   const ps5FullHours = Math.floor(Number(f.duration_minutes) / 60);
   const ps5HasHalfHour = Number(f.duration_minutes) % 60 === 30;
-  const previewAmount = isPS5
+  const previewAmount = selectedPackage && f.billing_type === "package"
+    ? Number(selectedPackage.price || 0)
+    : isPS5
     ? ps5FullHours * ps5Price60 + (ps5HasHalfHour ? ps5Price30 : 0)
     : isPool
       ? (f.duration_minutes === 60 ? pool60 : pool30)
@@ -1046,8 +1057,16 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
     >
       {!isPS5 && (
         <Field label="Select Game">
-          <select value={f.game_type} onChange={(e) => setF({ ...f, game_type: e.target.value, player_count: 2, duration_minutes: 30, rd_selected: false })} className="form-input" data-testid="start-game-type">
+          <select value={f.game_type} onChange={(e) => { const nextGame = e.target.value; const hasPackages = customerPackages.some((pkg) => pkg.is_active !== false && (!(pkg.games || []).length || (pkg.games || []).includes(nextGame))); setF({ ...f, game_type: nextGame, billing_type: f.billing_type === "package" && !hasPackages ? "normal" : f.billing_type, package_id: "", player_count: 2, duration_minutes: 30, rd_selected: false }); }} className="form-input" data-testid="start-game-type">
             {supportedGames.map((g) => <option key={g} value={g}>{g.replaceAll("_", " ").replace(/\b\w/g, (c) => c.toUpperCase())}</option>)}
+          </select>
+        </Field>
+      )}
+      {!isPS5 && (
+        <Field label="Billing Type">
+          <select value={f.billing_type} onChange={(e) => setF({ ...f, billing_type: e.target.value, package_id: "" })} className="form-input">
+            <option value="normal">Timer-based billing</option>
+            {gamePackages.length > 0 && <option value="package">Package</option>}
           </select>
         </Field>
       )}
@@ -1060,27 +1079,33 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
               className="form-input"
             >
               <option value="normal">Timer-based billing</option>
+              {gamePackages.length > 0 && <option value="package">Package</option>}
               <option value="membership">Membership</option>
             </select>
           </Field>
 
         </div>
       )}
-      {!isPS5 || f.billing_type === "normal" ? (
+      {!isPS5 || ["normal", "package"].includes(f.billing_type) ? (
         <>
-        <Field label="Use Customer Package (optional)">
-          <select value={f.package_sale_id} onChange={(e) => {
-            const selected = customerPackages.find((pkg) => pkg.id === e.target.value);
-            setF({ ...f, package_sale_id: e.target.value, customer_name: selected?.customer_name || (e.target.value ? f.customer_name : ""), phone: selected?.phone || (e.target.value ? f.phone : "") });
-          }} className="form-input">
-            <option value="">Regular billing</option>
-            {customerPackages.filter((pkg) => {
-              const allowed = pkg.package_snapshot?.games || [];
-              return !allowed.length || allowed.includes(gameType);
-            }).map((pkg) => <option key={pkg.id} value={pkg.id}>{pkg.customer_name} · {pkg.package_name} · {pkg.package_type === "prepaid_play" ? `${pkg.credits_remaining ?? 0} credits left` : pkg.package_type.replaceAll("_", " ")}</option>)}
-          </select>
-          <p className="mt-1 text-[11px] text-gray-500">Package redemption is recorded when this session is closed. Memberships and packages cannot be combined.</p>
-        </Field>
+        {f.billing_type === "package" && (
+          <Field label="Select Package">
+            <select value={f.package_id} onChange={(e) => {
+              const selected = gamePackages.find((pkg) => pkg.id === e.target.value);
+              setF({
+                ...f,
+                package_id: e.target.value,
+                duration_minutes: Number(selected?.duration_minutes || f.duration_minutes),
+                player_count: Number(selected?.player_limit || f.player_count),
+                rd_selected: false,
+              });
+            }} className="form-input" required>
+              <option value="">Choose a {gameType.replaceAll("_", " ")} package</option>
+              {gamePackages.map((pkg) => <option key={pkg.id} value={pkg.id}>{pkg.name} · {pkg.duration_minutes ? `${pkg.duration_minutes} min` : "Duration not set"} · {pkg.player_limit ? `up to ${pkg.player_limit} players` : "flexible players"} · ₹{pkg.price}</option>)}
+            </select>
+            {selectedPackage && <p className="mt-1 text-[11px] text-green-400">Package settings will automatically set the session duration, player count and price.</p>}
+          </Field>
+        )}
         <div className="space-y-2.5">
           <div className="p-3 rounded-xl bg-[#0f0f0f] border border-[#262626]">
             <div className="text-xs uppercase tracking-wider text-gray-500">Game</div>
@@ -1095,12 +1120,12 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
           </div>
           {isPS5 ? (
             <>
-            <Field label="Number of Players">
+            {f.billing_type !== "package" && <Field label="Number of Players">
               <select value={f.player_count} onChange={(e) => setF({ ...f, player_count: Number(e.target.value) })} className="form-input">
                 {[1, 2, 3, 4].map((n) => <option key={n} value={n}>{n} {n === 1 ? "player" : "players"}</option>)}
               </select>
-            </Field>
-            <Field label="Initial Countdown Duration">
+            </Field>}
+            {f.billing_type !== "package" && <Field label="Initial Countdown Duration">
               <select
                 value={f.duration_minutes}
                 onChange={(e) => setF({ ...f, duration_minutes: Number(e.target.value) })}
@@ -1112,10 +1137,10 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
                   </option>
                 ))}
               </select>
-            </Field>
+            </Field>}
             </>
           ) : isPool ? (
-            <Field label="Initial Package">
+            f.billing_type !== "package" && <Field label="Initial Package">
               <select
                 value={f.duration_minutes}
                 onChange={(e) => setF({ ...f, duration_minutes: Number(e.target.value) })}
@@ -1127,7 +1152,7 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
             </Field>
           ) : (
             <>
-              <Field label="Number of Players">
+              {f.billing_type !== "package" && <Field label="Number of Players">
                 <select
                   value={f.player_count}
                   onChange={(e) => setF({ ...f, player_count: Number(e.target.value) })}
@@ -1135,8 +1160,8 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
                 >
                   {[2, 3, 4, 5, 6].map((n) => <option key={n} value={n}>{n} players</option>)}
                 </select>
-              </Field>
-              <Field label="Initial Timer Duration">
+              </Field>}
+              {f.billing_type !== "package" && <Field label="Initial Timer Duration">
                 <select
                   value={f.duration_minutes}
                   onChange={(e) => setF({ ...f, duration_minutes: Number(e.target.value) })}
@@ -1146,7 +1171,7 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
                     <option key={n} value={n}>{n} minutes</option>
                   ))}
                 </select>
-              </Field>
+              </Field>}
               <label className="flex items-center gap-3 p-3 rounded-xl bg-[#0f0f0f] border border-[#262626] text-sm">
                 <input
                   type="checkbox"

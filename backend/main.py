@@ -448,6 +448,8 @@ class PS5BookingCreate(BaseModel):
     end_at: str
     player_count: int = Field(ge=1, le=4)
     membership_id: Optional[str] = None
+    package_id: Optional[str] = None
+    package_sale_id: Optional[str] = None
     notes: Optional[str] = ""
 
 class TableUpdate(BaseModel):
@@ -479,8 +481,9 @@ class SessionStart(BaseModel):
     customer_name: str = ""
     phone: str = Field(default="", pattern=r"^(?:\d{10})?$")
     notes: Optional[str] = ""
-    billing_type: Literal["normal", "membership"] = "normal"
+    billing_type: Literal["normal", "membership", "package"] = "normal"
     membership_id: Optional[str] = None
+    package_id: Optional[str] = None
     package_sale_id: Optional[str] = None
     booking_id: Optional[str] = None
     player_count: Optional[int] = Field(default=2, ge=1, le=6)
@@ -504,16 +507,12 @@ class MembershipCreate(BaseModel):
 
 class PackageIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
-    package_type: Literal["prepaid_play", "fixed_price", "booking", "custom"]
     description: Optional[str] = ""
     price: float = Field(ge=0)
     games: List[str] = Field(default_factory=list)
     table_types: List[str] = Field(default_factory=list)
     player_limit: Optional[int] = Field(default=None, ge=1, le=20)
     duration_minutes: Optional[int] = Field(default=None, ge=1, le=10080)
-    play_credits: Optional[int] = Field(default=None, ge=1, le=10000)
-    validity_days: int = Field(default=30, ge=1, le=3650)
-    usage_limit: Optional[int] = Field(default=None, ge=1, le=10000)
     terms: Optional[str] = ""
     restrictions: Optional[str] = ""
     is_active: bool = True
@@ -1855,6 +1854,8 @@ async def create_ps5_booking(body: PS5BookingCreate, user=Depends(require_permis
     start = _ps5_parse_datetime(body.start_at)
     end = _ps5_parse_datetime(body.end_at)
     duration_seconds = (end - start).total_seconds()
+    if body.membership_id and body.package_id:
+        raise HTTPException(status_code=400, detail="A booking cannot use both a membership and a package")
     if body.membership_id:
         if duration_seconds <= 0 or duration_seconds > 7200 or duration_seconds % 60 != 0:
             raise HTTPException(status_code=400, detail="Membership PS5 bookings must be between 1 and 120 minutes")
@@ -1876,6 +1877,26 @@ async def create_ps5_booking(body: PS5BookingCreate, user=Depends(require_permis
     # Keep the legacy hourly_rate booking field populated from the configured
     # 60-minute PS5 package rate. Actual booking charges use fixed 30-minute blocks.
     hourly_rate = float(pricing["ps5"]["package_60"][str(body.player_count)])
+
+    selected_package = None
+    if body.package_id:
+        selected_package = await db.packages.find_one({"id": body.package_id, "is_active": True}, {"_id": 0})
+        if not selected_package:
+            raise HTTPException(status_code=404, detail="Active package not found")
+        allowed_games = selected_package.get("games") or []
+        if allowed_games and "ps5" not in allowed_games:
+            raise HTTPException(status_code=400, detail="This package cannot be used for PS5 bookings")
+        if selected_package.get("player_limit"):
+            body.player_count = int(selected_package["player_limit"])
+        if selected_package.get("duration_minutes"):
+            duration_seconds = int(selected_package["duration_minutes"]) * 60
+            end = start + timedelta(seconds=duration_seconds)
+        if not 1 <= int(body.player_count) <= 4:
+            raise HTTPException(status_code=400, detail="PS5 supports 1 to 4 players")
+        if not selected_package.get("duration_minutes"):
+            raise HTTPException(status_code=400, detail="This package needs an included duration before it can be booked")
+    elif body.package_sale_id:
+        raise HTTPException(status_code=400, detail="Customer package sales are no longer used. Select a package from the catalogue.")
 
     membership = None
     if body.membership_id:
@@ -1937,6 +1958,8 @@ async def create_ps5_booking(body: PS5BookingCreate, user=Depends(require_permis
         # A reservation is not a play session: do not consume membership time
         # or charge extra-player fees until the actual session starts.
         amount = 0.0
+    elif selected_package:
+        amount = float(selected_package.get("price", 0))
     else:
         amount = _fixed_block_price("ps5", int(body.player_count), int(duration_seconds // 60), pricing)
 
@@ -1983,9 +2006,11 @@ async def create_ps5_booking(body: PS5BookingCreate, user=Depends(require_permis
         "duration_minutes": int(duration_seconds / 60),
         "player_count": body.player_count,
         "hourly_rate": float(hourly_rate),
-        "billing_type": "membership" if membership else "normal",
+        "billing_type": "membership" if membership else ("package" if selected_package else "normal"),
         "membership_id": membership["id"] if membership else None,
         "membership_name": membership.get("member_name") if membership else None,
+        "package_id": selected_package["id"] if selected_package else None,
+        "package_name": selected_package.get("name") if selected_package else None,
         "amount": amount,
         "payment_due_at_session_end": bool(membership),
         "notes": (body.notes or "").strip(),
@@ -3621,17 +3646,21 @@ async def membership_admin_overview(user=Depends(require_permission("view_member
 # ---- Packages (separate from Memberships) ----
 @api.get("/packages")
 async def list_packages(user=Depends(require_permission("view_packages"))):
-    return await db.packages.find({}, {"_id": 0}).sort("created_at", -1).to_list(1000)
+    rows = await db.packages.find({}, {"_id": 0}).sort("created_at", -1).to_list(1000)
+    for row in rows:
+        row.pop("package_type", None)
+        row.pop("play_credits", None)
+        row.pop("usage_limit", None)
+        row.pop("validity_days", None)
+    return rows
 
 @api.post("/packages")
 async def create_package(body: PackageIn, user=Depends(require_permission("packages_manage"))):
     now = iso(now_utc())
     item = {"id": str(uuid.uuid4()), **body.dict(), "created_at": now, "updated_at": now,
             "created_by": user.get("id"), "created_by_name": user.get("name", "")}
-    if item["package_type"] == "prepaid_play" and not item.get("play_credits"):
-        raise HTTPException(status_code=400, detail="Prepaid Play packages require play credits")
-    if item["package_type"] in ("fixed_price", "booking") and not item.get("duration_minutes"):
-        raise HTTPException(status_code=400, detail="This package type requires a duration")
+    if not item.get("duration_minutes"):
+        raise HTTPException(status_code=400, detail="Packages must define an included duration")
     await db.packages.insert_one(item.copy())
     item.pop("_id", None)
     return item
@@ -3640,15 +3669,16 @@ async def create_package(body: PackageIn, user=Depends(require_permission("packa
 async def update_package(package_id: str, body: PackageIn, user=Depends(require_permission("packages_manage"))):
     item = await db.packages.find_one({"id": package_id})
     if not item: raise HTTPException(status_code=404, detail="Package not found")
-    values = body.dict(); values["updated_at"] = iso(now_utc())
+    values = body.dict()
+    if not values.get("duration_minutes"):
+        raise HTTPException(status_code=400, detail="Packages must define an included duration")
+    values["updated_at"] = iso(now_utc())
     await db.packages.update_one({"id": package_id}, {"$set": values})
     return await db.packages.find_one({"id": package_id}, {"_id": 0})
 
 @api.delete("/packages/{package_id}")
 async def delete_package(package_id: str, user=Depends(require_permission("packages_manage"))):
     if not await db.packages.find_one({"id": package_id}): raise HTTPException(status_code=404, detail="Package not found")
-    sold = await db.package_sales.count_documents({"package_id": package_id})
-    if sold: raise HTTPException(status_code=409, detail=f"Package has {sold} sale record(s). Deactivate it instead.")
     await db.packages.delete_one({"id": package_id})
     return {"ok": True}
 
@@ -4512,36 +4542,34 @@ async def start_session(body: SessionStart, user=Depends(require_permission("ses
         game_type = body.game_type or ("snooker" if table_size == "large" else "pool")
         if game_type not in supported_games:
             raise HTTPException(status_code=400, detail=f"{game_type.replace('_', ' ').title()} is not supported on this table")
-    package_sale = None
-    if body.package_sale_id:
-        if body.billing_type != "normal" or body.membership_id:
+    selected_package = None
+    package_sale = None  # legacy compatibility only; new sessions use the package catalogue directly.
+    if body.billing_type == "package":
+        if body.membership_id:
             raise HTTPException(status_code=400, detail="Packages cannot be combined with membership billing")
-        package_sale = await db.package_sales.find_one({"id": body.package_sale_id}, {"_id": 0})
-        if not package_sale or package_sale.get("status") != "active":
-            raise HTTPException(status_code=404, detail="Active customer package not found")
-        if package_sale.get("expires_at") and _ps5_parse_datetime(package_sale["expires_at"]) <= now_utc():
-            await db.package_sales.update_one({"id": body.package_sale_id}, {"$set": {"status": "expired"}})
-            raise HTTPException(status_code=400, detail="This customer package has expired")
-        snapshot = package_sale.get("package_snapshot") or {}
-        sold_phone = re.sub(r"\D", "", str(package_sale.get("phone") or ""))
-        supplied_phone = re.sub(r"\D", "", str(body.phone or ""))
-        sold_name = str(package_sale.get("customer_name") or "").strip().casefold()
-        supplied_name = str(body.customer_name or "").strip().casefold()
-        if sold_phone and supplied_phone and sold_phone != supplied_phone:
-            raise HTTPException(status_code=403, detail="This package belongs to a different customer phone number")
-        if not sold_phone and sold_name and supplied_name and sold_name != supplied_name:
-            raise HTTPException(status_code=403, detail="This package belongs to a different customer")
-        allowed_games = snapshot.get("games") or []
+        if not body.package_id:
+            raise HTTPException(status_code=400, detail="Select a package")
+        selected_package = await db.packages.find_one({"id": body.package_id, "is_active": True}, {"_id": 0})
+        if not selected_package:
+            raise HTTPException(status_code=404, detail="Active package not found")
+        allowed_games = selected_package.get("games") or []
         if allowed_games and game_type not in allowed_games:
             raise HTTPException(status_code=400, detail="This package cannot be used for the selected game")
-        if snapshot.get("player_limit") and int(body.player_count or 1) > int(snapshot["player_limit"]):
+        table_types = selected_package.get("table_types") or []
+        if table_types and table.get("table_name") not in table_types and table.get("table_number") not in table_types:
+            raise HTTPException(status_code=400, detail="This package is not available for this table")
+        if selected_package.get("player_limit") and int(body.player_count or 1) > int(selected_package["player_limit"]):
             raise HTTPException(status_code=400, detail="Player count exceeds this package's limit")
-        if package_sale.get("usage_limit") and int(package_sale.get("usage_count", 0)) >= int(package_sale["usage_limit"]):
-            raise HTTPException(status_code=400, detail="This package has reached its usage limit")
-        if package_sale.get("package_type") == "prepaid_play" and int(package_sale.get("credits_remaining") or 0) <= 0:
-            raise HTTPException(status_code=400, detail="No prepaid play credits remain")
-        if package_sale.get("duration_minutes") and int(body.duration_minutes or 0) > int(package_sale["duration_minutes"]):
-            raise HTTPException(status_code=400, detail="Session duration exceeds this package's included duration")
+        if selected_package.get("duration_minutes"):
+            body.duration_minutes = int(selected_package["duration_minutes"])
+        if selected_package.get("player_limit"):
+            body.player_count = int(selected_package["player_limit"])
+        if not selected_package.get("duration_minutes"):
+            raise HTTPException(status_code=400, detail="This package needs an included duration before it can be used for a session")
+        body.rd_selected = False
+        body.apply_happy_hour = False
+    elif body.package_sale_id:
+        raise HTTPException(status_code=400, detail="Customer package sales are no longer used. Select a package from the catalogue.")
 
     linked_booking = None
     ps5_auto_end_at = None
@@ -4558,6 +4586,9 @@ async def start_session(body: SessionStart, user=Depends(require_permission("ses
             # Early starts are allowed. Starting the booked session consumes
             # membership only from this actual start timestamp.
             body.duration_minutes = int(linked_booking.get("duration_minutes") or body.duration_minutes or 60)
+            if linked_booking.get("package_id"):
+                body.billing_type = "package"
+                body.package_id = linked_booking["package_id"]
             if linked_booking.get("membership_id"):
                 if body.billing_type != "membership":
                     raise HTTPException(status_code=400, detail="This reservation is linked to a membership")
@@ -4599,7 +4630,7 @@ async def start_session(body: SessionStart, user=Depends(require_permission("ses
             status_code=409,
             detail="The Happy Hours promotion is no longer active. Check the current promotion and try again.",
         )
-    game_timer_enabled = body.billing_type == "normal" and game_type in ("snooker", "mini_snooker", "pool", "ps5")
+    game_timer_enabled = body.billing_type in ("normal", "package") and game_type in ("snooker", "mini_snooker", "pool", "ps5")
     if game_timer_enabled:
         duration = int(body.duration_minutes or 30)
         if game_type == "pool" and duration not in (30, 60):
@@ -4649,6 +4680,10 @@ async def start_session(body: SessionStart, user=Depends(require_permission("ses
             duration = effective_minutes
         else:
             initial_billing_segments = [_new_fixed_segment(game_type, int(body.player_count or 2), duration, session_started_at, pricing)]
+        if selected_package:
+            initial_billing_segments[0]["amount"] = float(selected_package.get("price", 0))
+            initial_billing_segments[0]["package_id"] = selected_package["id"]
+            initial_billing_segments[0]["label"] = selected_package.get("name", "Package")
     session_pin = f"{secrets.randbelow(9000) + 1000:04d}"
     session = {
         "id": str(uuid.uuid4()),
@@ -4661,8 +4696,10 @@ async def start_session(body: SessionStart, user=Depends(require_permission("ses
         "notes": body.notes or "",
         "billing_type": body.billing_type,
         "membership_id": body.membership_id if body.billing_type == "membership" else None,
-        "package_sale_id": package_sale["id"] if package_sale else None,
-        "package_snapshot": package_sale.get("package_snapshot") if package_sale else None,
+        "package_id": selected_package["id"] if selected_package else None,
+        "package_name": selected_package.get("name") if selected_package else None,
+        "package_snapshot": selected_package.copy() if selected_package else None,
+        "package_sale_id": None,
         "ps5_booking_id": linked_booking["id"] if linked_booking else None,
         "membership_plan": membership.get("plan") if membership else None,
         "membership_player_count": int(body.player_count or 1) if membership else None,
@@ -4693,7 +4730,7 @@ async def start_session(body: SessionStart, user=Depends(require_permission("ses
         "timer_remaining_seconds": effective_timer_seconds if game_timer_enabled else 0,
         "timer_started_at": iso(session_started_at) if game_timer_enabled else None,
         "timer_expired_at": None,
-        "table_amount": float(membership_player_charge),
+        "table_amount": float(membership_player_charge) if membership else (float(selected_package.get("price", 0)) if selected_package else 0.0),
         "snacks": [],
         "snacks_amount": 0.0,
         "discount": 0.0,
@@ -5291,14 +5328,9 @@ async def finalize_preview(session_id: str, user=Depends(require_permission("ses
     happy_hour_discount = _happy_hour_table_adjustment(s, table_amount, rd_amount)
     net_table_amount = round(max(0.0, table_amount - happy_hour_discount), 2)
     package_snapshot = s.get("package_snapshot") or {}
-    if s.get("package_sale_id"):
-        package_type = package_snapshot.get("package_type")
-        if package_type == "prepaid_play":
-            net_table_amount = 0.0
-            happy_hour_discount = 0.0
-        elif package_type in ("fixed_price", "booking"):
-            net_table_amount = round(float(package_snapshot.get("price", 0) or 0), 2)
-            happy_hour_discount = 0.0
+    if s.get("package_id") or s.get("package_sale_id"):
+        net_table_amount = round(float(package_snapshot.get("price", 0) or 0), 2)
+        happy_hour_discount = 0.0
     grand_total_exact = round(net_table_amount + rd_additional + snacks_amount, 2)
     grand_total = int(round(grand_total_exact))
 

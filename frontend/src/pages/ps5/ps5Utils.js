@@ -1,106 +1,253 @@
-
-import { useEffect, useState } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import api from "@/lib/api";
 
 export const pad = (n) => String(n).padStart(2, "0");
-export const dateKey = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-export const dateTime = (date, time) => new Date(`${date}T${time}:00`);
-export const money = (n) => `₹${Number(n || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
-export const formatDateTime = (value) => value ? new Date(value).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" }) : "—";
+
+export const dateKey = (d) =>
+  `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+
+export const dateTime = (date, time) =>
+  new Date(`${date}T${time}:00`);
+
+export const money = (n) =>
+  `₹${Number(n || 0).toLocaleString("en-IN", {
+    maximumFractionDigits: 2,
+  })}`;
+
+export const formatDateTime = (value) =>
+  value
+    ? new Date(value).toLocaleString("en-IN", {
+        dateStyle: "medium",
+        timeStyle: "short",
+      })
+    : "—";
 
 export const clockLabel = (hour, minute = 0) => {
   const h = hour % 12 || 12;
-  return `${h}${minute ? `:${pad(minute)}` : ""} ${hour < 12 ? "AM" : "PM"}`;
+  return `${h}${minute ? `:${pad(minute)}` : ""} ${
+    hour < 12 ? "AM" : "PM"
+  }`;
 };
 
 export const timeOptions = Array.from({ length: 96 }, (_, i) => {
   const h = Math.floor(i / 4);
   const m = (i % 4) * 15;
   const value = `${pad(h)}:${pad(m)}`;
-  return { value, label: `${clockLabel(h, m)} (${value})` };
+
+  return {
+    value,
+    label: `${clockLabel(h, m)} (${value})`,
+  };
 });
 
-export function usePS5Data(interval = 10000) {
-  const [data, setData] = useState({
-    stations: [],
-    bookings: [],
-    sessions: [],
-    memberships: [],
-    pricing: { players: { 1: 129, 2: 199, 3: 299, 4: 369 } },
-  });
+// Shared PS5 data context
+const PS5DataContext = createContext(null);
 
+const EMPTY_PS5_DATA = {
+  stations: [],
+  bookings: [],
+  sessions: [],
+  memberships: [],
+  packages: [],
+  pricing: {
+    package_30: {
+      1: 65,
+      2: 100,
+      3: 150,
+      4: 185,
+    },
+    package_60: {
+      1: 129,
+      2: 199,
+      3: 299,
+      4: 369,
+    },
+  },
+};
+
+// Fetch shared PS5 data once for all PS5 pages.
+export function PS5DataProvider({
+  children,
+  interval = 30000,
+}) {
+  const [data, setData] = useState(EMPTY_PS5_DATA);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
-  const load = async (quiet = false) => {
-    if (!quiet) {
+  const loadedRef = useRef(false);
+  const requestRef = useRef(null);
+  const mountedRef = useRef(true);
+
+  const refresh = useCallback(async (quiet = false) => {
+    // Prevent duplicate simultaneous requests.
+    if (requestRef.current) {
+      return requestRef.current;
+    }
+
+    if (!quiet && !loadedRef.current) {
       setLoading(true);
       setError(null);
     }
 
+    const request = (async () => {
+      try {
+        const [
+          tablesResponse,
+          bookingsResponse,
+          sessionsResponse,
+          membershipsResponse,
+          pricingResponse,
+          packagesResponse,
+        ] = await Promise.all([
+          api.get("/tables"),
+          api.get("/ps5-bookings"),
+          api.get("/sessions/active"),
+          api.get("/memberships"),
+          api.get("/settings/game-pricing"),
+          api.get("/packages"),
+        ]);
+
+        const rows = Array.isArray(tablesResponse.data)
+          ? tablesResponse.data
+          : tablesResponse.data?.tables || [];
+
+        const stations = rows.filter(
+          (table) =>
+            String(table.game_type || "").toLowerCase() === "ps5" ||
+            String(table.table_size || "").toLowerCase() === "ps5"
+        );
+
+        const nextData = {
+          stations,
+
+          bookings: Array.isArray(bookingsResponse.data)
+            ? bookingsResponse.data
+            : [],
+
+          sessions: (
+            Array.isArray(sessionsResponse.data)
+              ? sessionsResponse.data
+              : []
+          ).filter((session) =>
+            stations.some(
+              (station) => station.id === session.table_id
+            )
+          ),
+
+          memberships: (
+            Array.isArray(membershipsResponse.data)
+              ? membershipsResponse.data
+              : []
+          ).filter(
+            (membership) =>
+              !membership.is_expired &&
+              Number(membership.remaining_total_seconds || 0) > 0
+          ),
+
+          pricing:
+            pricingResponse.data?.ps5 ||
+            EMPTY_PS5_DATA.pricing,
+
+          packages: Array.isArray(packagesResponse.data)
+            ? packagesResponse.data
+            : [],
+        };
+
+        if (mountedRef.current) {
+          setData(nextData);
+          setError(null);
+          loadedRef.current = true;
+        }
+
+        return nextData;
+      } catch (e) {
+        const message =
+          e.response?.data?.detail ||
+          "Could not load PS5 data. Check your connection and try again.";
+
+        if (mountedRef.current && !quiet) {
+          setError(message);
+        }
+
+        throw e;
+      } finally {
+        if (mountedRef.current) {
+          setLoading(false);
+        }
+
+        requestRef.current = null;
+      }
+    })();
+
+    requestRef.current = request;
+
     try {
-      const [t, b, s, m, p] = await Promise.all([
-        api.get("/tables"),
-        api.get("/ps5-bookings"),
-        api.get("/sessions/active"),
-        api.get("/memberships"),
-        api.get("/settings/game-pricing"),
-      ]);
-
-      const rows = Array.isArray(t.data)
-        ? t.data
-        : t.data?.tables || [];
-
-      const stations = rows.filter(
-        (x) => String(x.game_type || "").toLowerCase() === "ps5"
-      );
-
-      setData({
-        stations,
-        bookings: Array.isArray(b.data) ? b.data : [],
-        sessions: (Array.isArray(s.data) ? s.data : []).filter(
-          (x) => stations.some((table) => table.id === x.table_id)
-        ),
-        memberships: (m.data || []).filter(
-          (x) =>
-            !x.is_expired &&
-            Number(x.remaining_total_seconds || 0) > 0
-        ),
-        pricing: p.data?.ps5 || {
-          players: { 1: 129, 2: 199, 3: 299, 4: 369 },
-        },
-      });
-
-      setError(null);
-    } catch (e) {
-      const message =
-        e.response?.data?.detail ||
-        "Could not load PS5 data. Check your connection and try again.";
-
-      if (!quiet) setError(message);
-    } finally {
-      setLoading(false);
+      return await request;
+    } catch {
+      return null;
     }
-  };
-
-  useEffect(() => {
-    load();
-
-    const timer = setInterval(() => load(true), interval);
-
-    return () => clearInterval(timer);
   }, []);
 
-  return {
-    ...data,
-    loading,
-    error,
-    refresh: load,
-  };
+  useEffect(() => {
+    mountedRef.current = true;
+
+    refresh(false);
+
+    const timer = setInterval(() => {
+      refresh(true);
+    }, interval);
+
+    return () => {
+      mountedRef.current = false;
+      clearInterval(timer);
+    };
+  }, [interval, refresh]);
+
+  return (
+    <PS5DataContext.Provider
+      value={{
+        ...data,
+        loading,
+        error,
+        refresh,
+      }}
+    >
+      {children}
+    </PS5DataContext.Provider>
+  );
 }
 
-export function conflictFor(station, start, end, bookings, sessions) {
-  if (String(station.status || "").toLowerCase() === "maintenance") {
+// All PS5 pages consume the same shared data.
+export function usePS5Data() {
+  const context = useContext(PS5DataContext);
+
+  if (!context) {
+    throw new Error(
+      "usePS5Data must be used inside PS5DataProvider"
+    );
+  }
+
+  return context;
+}
+
+// Booking conflict calculation
+export function conflictFor(
+  station,
+  start,
+  end,
+  bookings,
+  sessions
+) {
+  if (
+    String(station.status || "").toLowerCase() === "maintenance"
+  ) {
     return {
       kind: "maintenance",
       label: "Maintenance",
@@ -108,7 +255,9 @@ export function conflictFor(station, start, end, bookings, sessions) {
   }
 
   const active = sessions.find(
-    (s) => s.table_id === station.id && s.status === "active"
+    (s) =>
+      s.table_id === station.id &&
+      s.status === "active"
   );
 
   if (active) {
@@ -120,17 +269,27 @@ export function conflictFor(station, start, end, bookings, sessions) {
 
     // Membership session availability
     if (active.billing_type === "membership") {
-      if (active.membership_exhausted && active.pause_started_at) {
+      if (
+        active.membership_exhausted &&
+        active.pause_started_at
+      ) {
         availableAt = new Date(active.pause_started_at);
-      } else if (!active.is_paused && active.membership_state) {
+      } else if (
+        !active.is_paused &&
+        active.membership_state
+      ) {
         const dailyRemaining = Math.max(
           0,
-          Number(active.membership_state.remaining_seconds_today || 0)
+          Number(
+            active.membership_state.remaining_seconds_today || 0
+          )
         );
 
         const totalRemaining = Math.max(
           0,
-          Number(active.membership_state.remaining_total_seconds || 0)
+          Number(
+            active.membership_state.remaining_total_seconds || 0
+          )
         );
 
         const creditSeconds = Math.min(
@@ -159,7 +318,10 @@ export function conflictFor(station, start, end, bookings, sessions) {
         }
       }
 
-      if (availableAt && !Number.isNaN(availableAt.getTime())) {
+      if (
+        availableAt &&
+        !Number.isNaN(availableAt.getTime())
+      ) {
         if (
           sessionStart &&
           start < availableAt &&
@@ -176,11 +338,7 @@ export function conflictFor(station, start, end, bookings, sessions) {
             )}`,
           };
         }
-
-        // Membership credit has ended.
-        // Do not keep the station occupied indefinitely.
       } else if (!active.membership_exhausted) {
-        // If membership data is missing, do not guess the end time.
         return {
           kind: "live",
           label: `Live · ${active.customer_name || "Playing"}`,
@@ -197,7 +355,8 @@ export function conflictFor(station, start, end, bookings, sessions) {
           } else if (active.timer_started_at) {
             availableAt = new Date(
               new Date(active.timer_started_at).getTime() +
-                Number(active.timer_remaining_seconds || 0) * 1000
+                Number(active.timer_remaining_seconds || 0) *
+                  1000
             );
           }
         } else if (
@@ -207,19 +366,22 @@ export function conflictFor(station, start, end, bookings, sessions) {
         ) {
           availableAt = new Date(
             new Date(active.timer_started_at).getTime() +
-              Number(active.timer_remaining_seconds || 0) * 1000
+              Number(active.timer_remaining_seconds || 0) *
+                1000
           );
         }
       }
 
-      if (!availableAt || Number.isNaN(availableAt.getTime())) {
+      if (
+        !availableAt ||
+        Number.isNaN(availableAt.getTime())
+      ) {
         return {
           kind: "live",
           label: `Live · ${active.customer_name || "Playing"}`,
         };
       }
 
-      // A timed PS5 session releases the station at its exact timer end.
       if (start < availableAt) {
         return {
           kind: "live",

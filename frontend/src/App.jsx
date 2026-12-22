@@ -7,6 +7,7 @@ import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { Toaster } from "sonner";
 import { AuthProvider, useAuth } from "@/lib/auth";
 import AppLayout from "@/components/AppLayout";
+import GlobalNotifications from "@/components/GlobalNotifications";
 import Login from "@/pages/Login";
 
 const PublicTableQR = lazy(() => import("@/pages/PublicTableQR"));
@@ -55,7 +56,7 @@ function Protected({ children, perm }) {
 }
 
 export default function App() {
-  return <AuthProvider><BrowserRouter><Toaster theme="dark" position="top-right" richColors closeButton /><Suspense fallback={<AppLoadingScreen />}><Routes>
+  return <AuthProvider><BrowserRouter><Toaster theme="dark" position="top-right" richColors closeButton /><GlobalNotifications /><Suspense fallback={<AppLoadingScreen />}><Routes>
     <Route path="/table/:token" element={<PublicTableQR />} />
     <Route path="/login" element={<Login />} />
     <Route path="/forgot-password" element={<ForgotPassword />} />

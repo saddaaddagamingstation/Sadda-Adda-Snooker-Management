@@ -1,5 +1,5 @@
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import api, { inr } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import DashboardSkeleton from "@/components/states/DashboardSkeleton";
@@ -172,6 +172,8 @@ export default function Dashboard() {
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
   const [showFinancialValues, setShowFinancialValues] = useState(false);
+  const [retryKey, setRetryKey] = useState(0);
+  const hasStatsRef = useRef(stats !== null);
 
   // Automatically conceal financial values 10 seconds after they are revealed.
   // The default state is hidden, so a page refresh also starts concealed.
@@ -191,40 +193,89 @@ export default function Dashboard() {
   const canViewTables = can("view_tables");
   const canViewSessions = can("view_sessions");
 
-  const load = async () => {
-    try {
-      const [s, c, r] = await Promise.all([
-        api.get("/dashboard/stats"),
-        api.get("/dashboard/charts"),
-        api.get("/dashboard/recent"),
-      ]);
-
-      setStats(s.data);
-      setCharts(c.data);
-      setRecent(r.data);
-      setLoadError(false);
-
-      return true;
-    } catch (error) {
-      console.error("Dashboard load failed:", error);
-
-      if (stats === null) {
-        setLoadError(true);
-      }
-
-      return false;
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
+  // Load the data in priority order. The KPI endpoint controls the first paint;
+  // recent activity and historical charts never hold the dashboard hostage.
   useEffect(() => {
-    load();
+    let active = true;
+    let statsInFlight = false;
+    let recentInFlight = false;
+    let chartsInFlight = false;
 
-    const interval = setInterval(load, 30000);
+    const loadStats = async () => {
+      if (statsInFlight) return;
+      statsInFlight = true;
+      try {
+        const response = await api.get("/dashboard/stats");
+        if (!active) return;
+        setStats(response.data || {});
+        hasStatsRef.current = true;
+        setLoadError(false);
+      } catch (error) {
+        console.error("Dashboard stats load failed:", error);
+        if (active && !hasStatsRef.current) setLoadError(true);
+      } finally {
+        statsInFlight = false;
+        if (active) setIsLoading(false);
+      }
+    };
 
-    return () => clearInterval(interval);
-  }, []);
+    const loadRecent = async () => {
+      if (recentInFlight) return;
+      recentInFlight = true;
+      try {
+        const response = await api.get("/dashboard/recent");
+        if (active) {
+          setRecent({
+            sessions: Array.isArray(response.data?.sessions) ? response.data.sessions : [],
+            bills: Array.isArray(response.data?.bills) ? response.data.bills : [],
+          });
+        }
+      } catch (error) {
+        // Keep the last successful recent activity visible during transient errors.
+        console.error("Dashboard recent activity load failed:", error);
+      } finally {
+        recentInFlight = false;
+      }
+    };
+
+    const loadCharts = async () => {
+      if (chartsInFlight) return;
+      chartsInFlight = true;
+      try {
+        const response = await api.get("/dashboard/charts");
+        if (active) setCharts(response.data || {});
+      } catch (error) {
+        // Charts are secondary; a chart failure must not hide operational KPIs.
+        console.error("Dashboard charts load failed:", error);
+      } finally {
+        chartsInFlight = false;
+      }
+    };
+
+    const start = async () => {
+      await loadStats();
+      if (!active) return;
+      // Start secondary requests only after the KPI request has settled.
+      // They run independently so a slow chart aggregation cannot delay activity.
+      void loadRecent();
+      void loadCharts();
+    };
+
+    void start();
+
+    // Refresh live operational data frequently, recent activity less often,
+    // and expensive historical aggregations only every five minutes.
+    const statsInterval = setInterval(loadStats, 30000);
+    const recentInterval = setInterval(loadRecent, 60000);
+    const chartsInterval = setInterval(loadCharts, 300000);
+
+    return () => {
+      active = false;
+      clearInterval(statsInterval);
+      clearInterval(recentInterval);
+      clearInterval(chartsInterval);
+    };
+  }, [retryKey]);
 
   if (isLoading) {
     return <DashboardSkeleton />;
@@ -236,7 +287,7 @@ export default function Dashboard() {
         type="error"
         title="Dashboard unavailable"
         description="We couldn't load your dashboard. Check your connection and try again."
-        onRetry={load}
+        onRetry={() => setRetryKey((value) => value + 1)}
         actionLabel="Retry"
       />
     );

@@ -1,7 +1,5 @@
 
-import { useEffect, useRef, useState, Suspense } from "react";
-import { toast } from "sonner";
-import api from "@/lib/api";
+import { useState, Suspense } from "react";
 import { NavLink, Outlet, Link, useNavigate } from "react-router-dom";
 import {
   LayoutDashboard,
@@ -14,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { useAuth } from "@/lib/auth";
+import { PS5DataProvider } from "./ps5Utils";
 
 const links = [
   { to: "/ps5", end: true, label: "Overview", icon: LayoutDashboard },
@@ -23,161 +22,9 @@ const links = [
 ];
 
 export default function PS5Layout() {
-  const { user, logout, can } = useAuth();
+  const { user, logout } = useAuth();
   const navigate = useNavigate();
-  const audioRef = useRef(null);
   const [menuOpen, setMenuOpen] = useState(false);
-
-  useEffect(() => {
-    const unlock = async () => {
-      try {
-        const C = window.AudioContext || window.webkitAudioContext;
-        if (!C) return;
-        if (!audioRef.current || audioRef.current.state === "closed") {
-          audioRef.current = new C();
-        }
-        if (audioRef.current.state !== "running") {
-          await audioRef.current.resume();
-        }
-      } catch (e) {
-        console.warn("PS5 alert audio unlock failed", e);
-      }
-    };
-
-    window.addEventListener("cueops-unlock-timer-audio", unlock);
-    return () =>
-      window.removeEventListener("cueops-unlock-timer-audio", unlock);
-  }, []);
-
-  useEffect(() => {
-    if (!user?.id || !can("view_sessions")) return undefined;
-
-    let alive = true;
-    let running = false;
-
-    const sound = () => {
-      if (
-        localStorage.getItem("cueops_timer_alerts_enabled") === "false" ||
-        localStorage.getItem("cueops_timer_alert_sound") === "false"
-      ) return;
-
-      const C = window.AudioContext || window.webkitAudioContext;
-      if (!C) return;
-
-      try {
-        if (!audioRef.current || audioRef.current.state === "closed") {
-          audioRef.current = new C();
-        }
-
-        const ctx = audioRef.current;
-
-        if (ctx.state !== "running") {
-          ctx.resume().catch(() => {});
-          return;
-        }
-
-        const at = ctx.currentTime;
-
-        [0, 0.22, 0.44].forEach((offset) => {
-          const osc = ctx.createOscillator();
-          const gain = ctx.createGain();
-
-          osc.type = "sine";
-          osc.frequency.value = 880;
-
-          gain.gain.setValueAtTime(0.0001, at + offset);
-          gain.gain.exponentialRampToValueAtTime(0.18, at + offset + 0.02);
-          gain.gain.exponentialRampToValueAtTime(0.0001, at + offset + 0.17);
-
-          osc.connect(gain);
-          gain.connect(ctx.destination);
-          osc.start(at + offset);
-          osc.stop(at + offset + 0.18);
-        });
-      } catch (e) {
-        console.warn("PS5 timer alert sound failed", e);
-      }
-    };
-
-    const deliver = async () => {
-      if (
-        !alive ||
-        running ||
-        localStorage.getItem("cueops_timer_alerts_enabled") === "false"
-      ) return;
-
-      running = true;
-
-      try {
-        const { data } = await api.get("/timer-alerts/pending");
-
-        for (const candidate of data || []) {
-          if (
-            !alive ||
-            localStorage.getItem("cueops_timer_alerts_enabled") === "false"
-          ) break;
-
-          const claim = await api.post(
-            `/timer-alerts/${candidate.id}/claim`
-          );
-
-          if (!claim.data?.claimed || !claim.data?.alert) continue;
-
-          const a = claim.data.alert;
-          const title = `Timer Alert – ${a.remaining_display} remaining`;
-          const body = [
-            `Game: ${a.game_type}`,
-            `Station: ${a.table_number}`,
-            `Remaining: ${a.remaining_display}`,
-            "",
-            "Please inform the customer.",
-          ].join("\n");
-
-          toast.warning(title, {
-            description: body,
-            duration: 15000,
-          });
-
-          if (
-            localStorage.getItem("cueops_timer_alert_desktop") === "true" &&
-            "Notification" in window &&
-            Notification.permission === "granted"
-          ) {
-            try {
-              const n = new Notification(title, {
-                body,
-                tag: `cueops-timer-${a.timer_block_id}`,
-                renotify: false,
-                requireInteraction: true,
-              });
-
-              n.onclick = () => {
-                window.focus();
-                n.close();
-              };
-            } catch (e) {
-              console.warn("PS5 desktop alert failed", e);
-            }
-          }
-
-          sound();
-        }
-      } catch (e) {
-        // Keep PS5 pages usable while alerts retry.
-      } finally {
-        running = false;
-      }
-    };
-
-    deliver();
-
-    const timer = window.setInterval(deliver, 3000);
-
-    return () => {
-      alive = false;
-      window.clearInterval(timer);
-    };
-  }, [user?.id, can]);
 
   const closeMenu = () => setMenuOpen(false);
 
@@ -187,6 +34,7 @@ export default function PS5Layout() {
   };
 
   return (
+    <PS5DataProvider interval={30000}>
     <div className="h-dvh w-full flex bg-[#0A0A0A] text-white overflow-hidden">
 
       {/* Mobile overlay */}
@@ -304,5 +152,6 @@ export default function PS5Layout() {
         </main>
       </div>
     </div>
+    </PS5DataProvider>
   );
 }
