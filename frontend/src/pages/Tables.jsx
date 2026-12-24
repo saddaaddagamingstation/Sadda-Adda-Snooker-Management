@@ -16,6 +16,7 @@ import {
   QrCode,
   Copy,
   RefreshCw,
+  Printer,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useNavigate, useSearchParams } from "react-router-dom";
@@ -140,6 +141,7 @@ export default function Tables() {
   const [activeTab, setActiveTab] = useState("tables");
   const [qrBusyId, setQrBusyId] = useState(null);
   const [qrImages, setQrImages] = useState({});
+  const [pendingQrRecreate, setPendingQrRecreate] = useState(null);
   useTimer();
 
   // Dashboard shortcuts open this page with the relevant inventory pre-filtered.
@@ -321,6 +323,64 @@ export default function Tables() {
   };
 
   const tableQrUrl = (table) => `${window.location.origin}/table/${table.qr_token}`;
+
+  const printTableQr = (table) => {
+    const qrImage = qrImages[table.id];
+    if (!qrImage) {
+      toast.error("QR code is not ready to print yet");
+      return;
+    }
+    const isPS5 = table.game_type === "ps5" || table.table_size === "ps5";
+    const gameLabels = {
+      snooker: "Snooker",
+      mini_snooker: "Mini Snooker",
+      pool: "Pool",
+      ps5: "PS5",
+    };
+    const games = isPS5
+      ? ["PS5"]
+      : (Array.isArray(table.supported_games) && table.supported_games.length
+          ? table.supported_games.map((game) => gameLabels[game] || game).filter(Boolean)
+          : [table.table_size === "small" ? "Pool" : "Snooker"]);
+    const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+    })[char]);
+    const printWindow = window.open("", "_blank", "width=720,height=900");
+    if (!printWindow) {
+      toast.error("Allow pop-ups to print the QR code");
+      return;
+    }
+    const title = isPS5 ? "PS5 STATION" : "TABLE";
+    const name = table.table_name || `${title} ${table.table_number}`;
+    printWindow.document.open();
+    printWindow.document.write(`<!doctype html><html><head><title>${escapeHtml(title)} ${escapeHtml(table.table_number)}</title>
+      <style>
+        /* Zero page margins suppress Chrome's automatic URL/date/page headers and footers. */
+        @page { size: A5 portrait; margin: 0; }
+        * { box-sizing: border-box; }
+        html, body { margin: 0; padding: 0; width: 148mm; height: 210mm; background: #fff; color: #111; font-family: Arial, Helvetica, sans-serif; }
+        .sheet { width: 148mm; height: 210mm; padding: 13mm; display: flex; flex-direction: column; align-items: center; text-align: center; overflow: hidden; }
+        .heading { width: 100%; padding: 3mm 0 0; border: 0; }
+        .kind { font-size: 10pt; font-weight: 700; letter-spacing: 1.8px; margin-bottom: 3mm; }
+        .name { font-size: 21pt; font-weight: 800; line-height: 1.15; overflow-wrap: anywhere; }
+        .number { margin-top: 2mm; font-size: 12pt; font-weight: 600; }
+        .games { margin-top: 3mm; font-size: 10pt; }
+        .qr-wrap { flex: 1; width: 100%; display: flex; align-items: center; justify-content: center; padding: 4mm 0 8mm; }
+        .qr-frame { width: 112mm; height: 112mm; max-width: 100%; max-height: 112mm; padding: 6mm; border: 1.2mm solid #111; border-radius: 7mm; display: flex; align-items: center; justify-content: center; }
+        .qr { display: block; width: 100%; height: 100%; object-fit: contain; }
+        @media screen {
+          html, body { width: auto; height: auto; }
+          body { padding: 18px; background: #e5e7eb; }
+          .sheet { width: 148mm; height: 210mm; margin: 0 auto; background: #fff; box-shadow: 0 2px 18px rgba(0,0,0,.18); }
+        }
+      </style></head><body><main class="sheet">
+        <header class="heading"><div class="kind">${escapeHtml(title)}</div><div class="name">${escapeHtml(name)}</div>
+        <div class="number">${escapeHtml(isPS5 ? "PS5" : "Table")} No. ${escapeHtml(table.table_number)}</div>
+        <div class="games">Games: ${escapeHtml(games.join(" · "))}</div></header>
+        <div class="qr-wrap"><div class="qr-frame"><img class="qr" src="${qrImage}" alt="QR code"></div></div>
+      </main><script>const qr=document.querySelector('.qr'); let printed=false; const printOnce=()=>{if(printed)return;printed=true;setTimeout(()=>window.print(),150)}; qr.onload=printOnce; qr.onerror=()=>document.body.innerHTML='Unable to load QR code. Please close and try again.'; if(qr.complete&&qr.naturalWidth)printOnce();</script></body></html>`);
+    printWindow.document.close();
+  };
 
   const startSession = async (form) => {
     if (!canStartSession) return;
@@ -605,7 +665,11 @@ export default function Tables() {
               return <div key={table.id} className="rounded-2xl border border-[#292929] bg-[#141414] p-4 flex flex-col items-center text-center">
                 <div className="w-full flex items-center justify-between gap-2"><div className="text-left min-w-0"><div className="font-semibold text-white truncate">{table.table_name || `${isPS5 ? "PS5" : "Table"} ${table.table_number}`}</div><div className="text-xs text-gray-500">{isPS5 ? "PS5 Station" : "Table"} {table.table_number}</div></div><span className={`text-[10px] uppercase tracking-wider rounded-full px-2.5 py-1 border ${table.qr_token ? "text-green-300 border-green-700/40 bg-green-700/10" : "text-amber-300 border-amber-700/40 bg-amber-700/10"}`}>{table.qr_token ? "QR Ready" : "QR Missing"}</span></div>
                 {qrImages[table.id] ? <div className="bg-white rounded-xl p-2 my-4"><img src={qrImages[table.id]} alt={`QR code for ${table.table_name || table.table_number}`} className="w-48 h-48 object-contain" /></div> : <div className="w-48 h-48 my-4 rounded-xl bg-[#0d0d0d] border border-dashed border-[#444] flex items-center justify-center text-xs text-gray-500">{table.qr_token ? "Loading QR code…" : "QR code not generated"}</div>}
-                <div className="w-full grid grid-cols-2 gap-2 mt-auto"><button type="button" disabled={!canRecreate || qrBusyId === table.id} onClick={() => recreateTableQr(table)} className="h-10 rounded-lg bg-green-700 hover:bg-green-800 disabled:opacity-50 text-white text-xs font-semibold flex items-center justify-center gap-1.5"><RefreshCw className={`w-3.5 h-3.5 ${qrBusyId === table.id ? "animate-spin" : ""}`} /> {table.qr_token ? "Recreate" : "Generate QR"}</button><button type="button" disabled={!qrUrl} onClick={() => navigator.clipboard?.writeText(qrUrl).then(() => toast.success("Table link copied")).catch(() => toast.error("Could not copy link"))} className="h-10 rounded-lg border border-[#363636] bg-[#101010] text-gray-200 disabled:opacity-40 text-xs font-semibold flex items-center justify-center gap-1.5"><Copy className="w-3.5 h-3.5" /> Copy Link</button></div>
+                <div className="w-full grid grid-cols-3 gap-2 mt-auto">
+                  <button type="button" disabled={!canRecreate || qrBusyId === table.id} onClick={() => setPendingQrRecreate(table)} className="h-10 rounded-lg bg-green-700 hover:bg-green-800 disabled:opacity-50 text-white text-xs font-semibold flex items-center justify-center gap-1.5"><RefreshCw className={`w-3.5 h-3.5 ${qrBusyId === table.id ? "animate-spin" : ""}`} /> {table.qr_token ? "Recreate" : "Generate"}</button>
+                  <button type="button" disabled={!qrUrl} onClick={() => navigator.clipboard?.writeText(qrUrl).then(() => toast.success("Table link copied")).catch(() => toast.error("Could not copy link"))} className="h-10 rounded-lg border border-[#363636] bg-[#101010] text-gray-200 disabled:opacity-40 text-xs font-semibold flex items-center justify-center gap-1.5"><Copy className="w-3.5 h-3.5" /> Copy Link</button>
+                  <button type="button" disabled={!qrImages[table.id]} onClick={() => printTableQr(table)} className="h-10 rounded-lg border border-[#363636] bg-[#101010] text-gray-200 disabled:opacity-40 text-xs font-semibold flex items-center justify-center gap-1.5"><Printer className="w-3.5 h-3.5" /> Print</button>
+                </div>
               </div>;
             })}
           </div>
@@ -689,6 +753,21 @@ export default function Tables() {
       </>
       )}
 
+      {pendingQrRecreate && (
+        <Modal title={pendingQrRecreate.qr_token ? "Recreate QR code?" : "Generate QR code?"} onClose={() => setPendingQrRecreate(null)}>
+          <div className="space-y-4">
+            <div className="rounded-xl border border-amber-700/40 bg-amber-900/10 p-4">
+              <p className="font-semibold text-white">{pendingQrRecreate.table_name || `${pendingQrRecreate.game_type === "ps5" ? "PS5" : "Table"} ${pendingQrRecreate.table_number}`}</p>
+              <p className="mt-1 text-sm text-gray-400">{pendingQrRecreate.game_type === "ps5" ? "PS5 Station" : "Table"} {pendingQrRecreate.table_number}</p>
+            </div>
+            <p className="text-sm text-gray-300">{pendingQrRecreate.qr_token ? "Are you sure you want to recreate this QR? The current printed QR will stop working immediately and must be replaced." : "Generate a QR code for this station?"}</p>
+            <div className="grid grid-cols-2 gap-2">
+              <button type="button" onClick={() => setPendingQrRecreate(null)} className="h-11 rounded-xl border border-[#333] bg-[#1b1b1b] text-gray-200 font-semibold">No, cancel</button>
+              <button type="button" disabled={qrBusyId === pendingQrRecreate.id} onClick={async () => { const selected = pendingQrRecreate; setPendingQrRecreate(null); await recreateTableQr(selected); }} className="h-11 rounded-xl bg-green-700 hover:bg-green-600 disabled:opacity-50 text-white font-semibold">Yes, continue</button>
+            </div>
+          </div>
+        </Modal>
+      )}
       {modal && (modal.edit ? canEditTable : canCreateTable) && (
         <Modal
           title={modal.edit ? "Edit Table" : "Add Table"}
