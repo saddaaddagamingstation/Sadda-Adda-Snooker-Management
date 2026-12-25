@@ -116,6 +116,7 @@ export default function Tables() {
   const canCreateTable = can("tables_create");
   const canEditTable = can("tables_edit");
   const canDeleteTable = can("tables_delete");
+  const canRecreateQr = can("tables_recreate_qr");
   const canCreatePS5Station = can("ps5_stations_create");
   const canEditPS5Station = can("ps5_stations_edit");
   const canDeletePS5Station = can("ps5_stations_delete");
@@ -661,12 +662,12 @@ export default function Tables() {
             {tables.map((table) => {
               const qrUrl = table.qr_token ? tableQrUrl(table) : "";
               const isPS5 = table.game_type === "ps5" || table.table_size === "ps5";
-              const canRecreate = isPS5 ? canEditPS5Station : canEditTable;
+              const canRecreate = canRecreateQr;
               return <div key={table.id} className="rounded-2xl border border-[#292929] bg-[#141414] p-4 flex flex-col items-center text-center">
                 <div className="w-full flex items-center justify-between gap-2"><div className="text-left min-w-0"><div className="font-semibold text-white truncate">{table.table_name || `${isPS5 ? "PS5" : "Table"} ${table.table_number}`}</div><div className="text-xs text-gray-500">{isPS5 ? "PS5 Station" : "Table"} {table.table_number}</div></div><span className={`text-[10px] uppercase tracking-wider rounded-full px-2.5 py-1 border ${table.qr_token ? "text-green-300 border-green-700/40 bg-green-700/10" : "text-amber-300 border-amber-700/40 bg-amber-700/10"}`}>{table.qr_token ? "QR Ready" : "QR Missing"}</span></div>
                 {qrImages[table.id] ? <div className="bg-white rounded-xl p-2 my-4"><img src={qrImages[table.id]} alt={`QR code for ${table.table_name || table.table_number}`} className="w-48 h-48 object-contain" /></div> : <div className="w-48 h-48 my-4 rounded-xl bg-[#0d0d0d] border border-dashed border-[#444] flex items-center justify-center text-xs text-gray-500">{table.qr_token ? "Loading QR code…" : "QR code not generated"}</div>}
-                <div className="w-full grid grid-cols-3 gap-2 mt-auto">
-                  <button type="button" disabled={!canRecreate || qrBusyId === table.id} onClick={() => setPendingQrRecreate(table)} className="h-10 rounded-lg bg-green-700 hover:bg-green-800 disabled:opacity-50 text-white text-xs font-semibold flex items-center justify-center gap-1.5"><RefreshCw className={`w-3.5 h-3.5 ${qrBusyId === table.id ? "animate-spin" : ""}`} /> {table.qr_token ? "Recreate" : "Generate"}</button>
+                <div className={`w-full grid ${canRecreate ? "grid-cols-3" : "grid-cols-2"} gap-2 mt-auto`}>
+                  {canRecreate && <button type="button" disabled={qrBusyId === table.id} onClick={() => setPendingQrRecreate(table)} className="h-10 rounded-lg bg-green-700 hover:bg-green-800 disabled:opacity-50 text-white text-xs font-semibold flex items-center justify-center gap-1.5"><RefreshCw className={`w-3.5 h-3.5 ${qrBusyId === table.id ? "animate-spin" : ""}`} /> {table.qr_token ? "Recreate" : "Generate"}</button>}
                   <button type="button" disabled={!qrUrl} onClick={() => navigator.clipboard?.writeText(qrUrl).then(() => toast.success("Table link copied")).catch(() => toast.error("Could not copy link"))} className="h-10 rounded-lg border border-[#363636] bg-[#101010] text-gray-200 disabled:opacity-40 text-xs font-semibold flex items-center justify-center gap-1.5"><Copy className="w-3.5 h-3.5" /> Copy Link</button>
                   <button type="button" disabled={!qrImages[table.id]} onClick={() => printTableQr(table)} className="h-10 rounded-lg border border-[#363636] bg-[#101010] text-gray-200 disabled:opacity-40 text-xs font-semibold flex items-center justify-center gap-1.5"><Printer className="w-3.5 h-3.5" /> Print</button>
                 </div>

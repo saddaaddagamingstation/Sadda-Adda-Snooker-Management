@@ -10,6 +10,7 @@ const PERMISSION_CATEGORIES = [
     { key: "tables_create", label: "Create tables", desc: "Add a new table" },
     { key: "tables_edit", label: "Edit tables", desc: "Change table details" },
     { key: "tables_delete", label: "Delete tables", desc: "Remove a table" },
+    { key: "tables_recreate_qr", label: "Generate / recreate QR codes", desc: "Generate a new QR code or invalidate and replace an existing table or PS5 QR code" },
   ] },
   { key: "view_ps5", label: "PS5", desc: "Access PS5 bookings and stations", children: [
     { key: "ps5_create_booking", label: "Create bookings", desc: "Create a PS5 reservation" },
@@ -84,7 +85,6 @@ export default function Staff() {
   const [error, setError] = useState("");
   const [modal, setModal] = useState(false);
   const [permModal, setPermModal] = useState(null);
-  const [pwModal, setPwModal] = useState(null);
   const [nameModal, setNameModal] = useState(null);
   const [f, setF] = useState({ name: "", email: "", password: "", role: "staff" });
 
@@ -118,12 +118,13 @@ export default function Staff() {
       setPermModal(null); load(); refresh?.();
     } catch (e) { toast.error(formatApiErrorDetail(e.response?.data?.detail)); }
   };
-  const resetPassword = async (userId, newPassword) => {
+  const sendPasswordResetLink = async (email) => {
     try {
-      const { data } = await api.put(`/users/${userId}/password`, { password: newPassword });
-      toast.success(data.message || "Password reset");
-      setPwModal(null);
-    } catch (e) { toast.error(formatApiErrorDetail(e.response?.data?.detail)); }
+      const { data } = await api.post("/auth/forgot-password", { email });
+      toast.success(data.message || "If the account exists, a password reset link will be sent to its email address.");
+    } catch (e) {
+      toast.error(formatApiErrorDetail(e.response?.data?.detail) || "Unable to send the password reset link");
+    }
   };
 
   const updateDisplayName = async (userId, name) => {
@@ -247,11 +248,11 @@ export default function Staff() {
                   <>
                     <button
                       data-testid={`reset-password-${u.email}`}
-                      onClick={() => setPwModal(u)}
-                      title="Reset password"
+                      onClick={() => sendPasswordResetLink(u.email)}
+                      title="Send password reset link using the login recovery flow"
                       className="h-9 px-3 rounded-lg bg-[#202020] hover:bg-[#292929] border border-[#303030] text-gray-400 hover:text-amber-300 text-xs font-medium inline-flex items-center gap-1.5"
                     >
-                      <Lock className="w-3.5 h-3.5" /> Reset password
+                      <Lock className="w-3.5 h-3.5" /> Send reset link
                     </button>
                     <button
                       data-testid={`delete-user-${u.email}`}
@@ -300,7 +301,6 @@ export default function Staff() {
       )}
 
       {permModal && <PermissionsModal user={permModal} onClose={() => setPermModal(null)} onSave={(p) => savePermissions(permModal.id, p)} />}
-      {pwModal && <ResetPasswordModal target={pwModal} onClose={() => setPwModal(null)} onSave={(pw) => resetPassword(pwModal.id, pw)} />}
       {nameModal && <EditNameModal target={nameModal} onClose={() => setNameModal(null)} onSave={(name) => updateDisplayName(nameModal.id, name)} />}
     </div>
   );
@@ -427,57 +427,6 @@ function PermissionsModal({ user, onClose, onSave }) {
     </div>
   );
 }
-
-function ResetPasswordModal({ target, onClose, onSave }) {
-  const [pw, setPw] = useState("");
-  const [confirm, setConfirm] = useState("");
-  const submit = (e) => {
-    e.preventDefault();
-    if (pw.length < 4) return toast.error("Password must be at least 4 characters");
-    if (pw !== confirm) return toast.error("Passwords do not match");
-    onSave(pw);
-  };
-  const generate = () => {
-    const rand = Math.random().toString(36).slice(2, 10);
-    setPw(rand); setConfirm(rand);
-    navigator.clipboard?.writeText(rand);
-    toast.success("Generated & copied to clipboard");
-  };
-  return (
-    <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-4" onClick={onClose}>
-      <div onClick={(e) => e.stopPropagation()} className="w-full max-w-md bg-[#141414] border border-[#262626] rounded-2xl">
-        <div className="flex items-center justify-between p-5 border-b border-[#262626]">
-          <div>
-            <h3 className="text-lg font-bold flex items-center gap-2"><Lock className="w-4 h-4 text-amber-400" /> Reset Password</h3>
-            <p className="text-xs text-gray-500 mt-1">For <span className="text-gray-300 font-semibold">{target.email}</span></p>
-          </div>
-          <button onClick={onClose} className="w-8 h-8 rounded-lg hover:bg-[#1c1c1c] flex items-center justify-center"><X className="w-4 h-4" /></button>
-        </div>
-        <form onSubmit={submit} className="p-5 space-y-3" data-testid="reset-pw-form">
-          <div>
-            <div className="text-xs uppercase tracking-wider text-gray-400 font-semibold mb-1.5 flex items-center justify-between">
-              <span>New Password</span>
-              <button type="button" onClick={generate} className="text-green-500 hover:text-green-400 text-[10px] normal-case tracking-normal" data-testid="pw-generate">Generate strong</button>
-            </div>
-            <input required minLength={4} type="text" value={pw} onChange={(e) => setPw(e.target.value)} data-testid="new-pw" className="w-full h-11 px-3 rounded-lg bg-[#0f0f0f] border border-[#262626] text-white focus:outline-none focus:border-amber-500 font-mono" placeholder="At least 4 characters" />
-          </div>
-          <div>
-            <div className="text-xs uppercase tracking-wider text-gray-400 font-semibold mb-1.5">Confirm Password</div>
-            <input required type="text" value={confirm} onChange={(e) => setConfirm(e.target.value)} data-testid="confirm-pw" className="w-full h-11 px-3 rounded-lg bg-[#0f0f0f] border border-[#262626] text-white focus:outline-none focus:border-amber-500 font-mono" />
-          </div>
-          <div className="text-xs text-amber-300/80 bg-amber-500/10 border border-amber-500/20 p-3 rounded-lg">
-            The staff member will need to sign in again with this new password.
-          </div>
-          <div className="flex gap-3 pt-2">
-            <button type="button" onClick={onClose} className="flex-1 h-11 rounded-xl bg-[#1c1c1c] hover:bg-[#262626] border border-[#262626] text-gray-300 font-medium">Cancel</button>
-            <button type="submit" data-testid="save-pw" className="flex-1 h-11 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-semibold">Reset Password</button>
-          </div>
-        </form>
-      </div>
-    </div>
-  );
-}
-
 
 function EditNameModal({ target, onClose, onSave }) {
   const [name, setName] = useState(target.name || "");

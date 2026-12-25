@@ -990,6 +990,7 @@ DEFAULT_STAFF_PERMISSIONS = {
     "tables_create": False,
     "tables_edit": False,
     "tables_delete": False,
+    "tables_recreate_qr": False,
 
     # PS5 bookings and stations
     "ps5_create_booking": False,
@@ -1053,7 +1054,7 @@ DEFAULT_STAFF_PERMISSIONS = {
 ALL_PERMISSIONS = list(DEFAULT_STAFF_PERMISSIONS.keys())
 
 PERMISSION_PARENT = {
-    **{key: "view_tables" for key in ("tables_create", "tables_edit", "tables_delete")},
+    **{key: "view_tables" for key in ("tables_create", "tables_edit", "tables_delete", "tables_recreate_qr")},
     **{key: "view_ps5" for key in ("ps5_create_booking", "ps5_cancel_booking", "ps5_stations_create", "ps5_stations_edit", "ps5_stations_delete")},
     **{key: "view_memberships" for key in ("memberships_create_member", "memberships_edit_member", "memberships_delete_member", "memberships_manage_packages")},
     **{key: "view_packages" for key in ("packages_manage", "packages_sell")},
@@ -2189,7 +2190,7 @@ async def recreate_table_qr(table_id: str, user=Depends(get_current_user)):
     table = await db.tables.find_one({"id": table_id}, {"_id": 0, "id": 1, "game_type": 1})
     if not table:
         raise HTTPException(status_code=404, detail="Table or PS5 station not found")
-    required_permission = "ps5_stations_edit" if table.get("game_type") == "ps5" else "tables_edit"
+    required_permission = "tables_recreate_qr"
     if not has_permission(user, required_permission):
         raise HTTPException(status_code=403, detail=f"Permission denied: {required_permission}")
     token = secrets.token_urlsafe(32)
