@@ -366,7 +366,7 @@ export default function PublicTableQR() {
                   <div key={item.id} className="rounded-xl border border-[#29312b] bg-[#121713] p-3 flex items-center gap-3">
                     <div className="min-w-0 flex-1">
                       <div className="font-semibold text-sm">{item.name}</div>
-                      <div className="mt-1 text-xs text-gray-400">{inr(item.price)} · {item.stock_quantity} available</div>
+                      <div className="mt-1 text-xs text-gray-400">{inr(item.price)}</div>
                     </div>
                     {Number(cart[item.id] || 0) > 0 ? (
                       <div className="flex items-center gap-2">
@@ -375,7 +375,7 @@ export default function PublicTableQR() {
                         <button type="button" aria-label={`Add one ${item.name}`} onClick={() => changeQuantity(item.id, 1)} disabled={Number(cart[item.id] || 0) >= Number(item.stock_quantity || 0)} className="h-9 w-9 rounded-lg bg-green-700 flex items-center justify-center disabled:opacity-40"><Plus className="w-4 h-4" /></button>
                       </div>
                     ) : (
-                      <button type="button" onClick={() => changeQuantity(item.id, 1)} className="h-9 px-4 rounded-lg bg-green-700 hover:bg-green-600 text-sm font-semibold">Add</button>
+                      <button type="button" onClick={() => changeQuantity(item.id, 1)} disabled={Number(item.stock_quantity ?? 0) <= 0} className="h-9 px-4 rounded-lg bg-green-700 hover:bg-green-600 text-sm font-semibold disabled:opacity-40 disabled:cursor-not-allowed">Add</button>
                     )}
                   </div>
                 ))}
