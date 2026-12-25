@@ -1,3 +1,4 @@
+
 import {
   createContext,
   useCallback,
@@ -47,7 +48,6 @@ export const timeOptions = Array.from({ length: 96 }, (_, i) => {
   };
 });
 
-// Shared PS5 data context
 const PS5DataContext = createContext(null);
 
 const EMPTY_PS5_DATA = {
@@ -69,10 +69,11 @@ const EMPTY_PS5_DATA = {
       3: 299,
       4: 369,
     },
+    game_config: null,
+    duration_options: [],
   },
 };
 
-// Fetch shared PS5 data once for all PS5 pages.
 export function PS5DataProvider({
   children,
   interval = 30000,
@@ -86,7 +87,6 @@ export function PS5DataProvider({
   const mountedRef = useRef(true);
 
   const refresh = useCallback(async (quiet = false) => {
-    // Prevent duplicate simultaneous requests.
     if (requestRef.current) {
       return requestRef.current;
     }
@@ -124,6 +124,14 @@ export function PS5DataProvider({
             String(table.table_size || "").toLowerCase() === "ps5"
         );
 
+        const gameConfig =
+          pricingResponse.data?.game_configs?.ps5 || null;
+
+        const durationOptions =
+          pricingResponse.data?.duration_options?.ps5 ||
+          gameConfig?.fixed_duration?.durations ||
+          [];
+
         const nextData = {
           stations,
 
@@ -151,9 +159,14 @@ export function PS5DataProvider({
               Number(membership.remaining_total_seconds || 0) > 0
           ),
 
-          pricing:
-            pricingResponse.data?.ps5 ||
-            EMPTY_PS5_DATA.pricing,
+          pricing: {
+            ...(pricingResponse.data?.ps5 ||
+              EMPTY_PS5_DATA.pricing),
+
+            game_config: gameConfig,
+
+            duration_options: durationOptions,
+          },
 
           packages: Array.isArray(packagesResponse.data)
             ? packagesResponse.data
@@ -224,7 +237,6 @@ export function PS5DataProvider({
   );
 }
 
-// All PS5 pages consume the same shared data.
 export function usePS5Data() {
   const context = useContext(PS5DataContext);
 
@@ -237,7 +249,6 @@ export function usePS5Data() {
   return context;
 }
 
-// Booking conflict calculation
 export function conflictFor(
   station,
   start,
@@ -267,7 +278,6 @@ export function conflictFor(
 
     let availableAt = null;
 
-    // Membership session availability
     if (active.billing_type === "membership") {
       if (
         active.membership_exhausted &&
@@ -345,7 +355,6 @@ export function conflictFor(
         };
       }
     } else {
-      // Regular timed PS5 session
       if (active.game_timer_enabled) {
         const mode = active.timer_mode;
 
@@ -404,7 +413,6 @@ export function conflictFor(
     };
   }
 
-  // Check confirmed bookings.
   const booking = bookings.find(
     (b) =>
       b.table_id === station.id &&

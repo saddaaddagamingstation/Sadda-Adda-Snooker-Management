@@ -121,6 +121,7 @@ export default function Tables() {
   const canEditPS5Station = can("ps5_stations_edit");
   const canDeletePS5Station = can("ps5_stations_delete");
   const [tables, setTables] = useState([]);
+  const [clubName, setClubName] = useState("");
   const [sessions, setSessions] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
@@ -159,13 +160,15 @@ export default function Tables() {
     if (loadInFlightRef.current) return false;
     loadInFlightRef.current = true;
     try {
-      const [t, s, p] = await Promise.all([
+      const [t, s, p, club] = await Promise.all([
         api.get("/tables"),
         api.get("/sessions/active"),
         api.get("/settings/game-pricing").catch(() => ({ data: null })),
+        api.get("/club").catch(() => ({ data: null })),
       ]);
 
       setTables(Array.isArray(t.data) ? t.data : []);
+      setClubName(String(club.data?.name || "").trim());
       setSessions(Array.isArray(s.data) ? s.data : []);
       if (p.data) setPricing(p.data);
       hasLoadedRef.current = true;
@@ -332,17 +335,6 @@ export default function Tables() {
       return;
     }
     const isPS5 = table.game_type === "ps5" || table.table_size === "ps5";
-    const gameLabels = {
-      snooker: "Snooker",
-      mini_snooker: "Mini Snooker",
-      pool: "Pool",
-      ps5: "PS5",
-    };
-    const games = isPS5
-      ? ["PS5"]
-      : (Array.isArray(table.supported_games) && table.supported_games.length
-          ? table.supported_games.map((game) => gameLabels[game] || game).filter(Boolean)
-          : [table.table_size === "small" ? "Pool" : "Snooker"]);
     const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({
       "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
     })[char]);
@@ -351,33 +343,29 @@ export default function Tables() {
       toast.error("Allow pop-ups to print the QR code");
       return;
     }
-    const title = isPS5 ? "PS5 STATION" : "TABLE";
-    const name = table.table_name || `${title} ${table.table_number}`;
+    const name = table.table_name || `${isPS5 ? "PS5" : "Table"} ${table.table_number}`;
+    const printedClubName = clubName || "Club";
     printWindow.document.open();
-    printWindow.document.write(`<!doctype html><html><head><title>${escapeHtml(title)} ${escapeHtml(table.table_number)}</title>
+    printWindow.document.write(`<!doctype html><html><head><title>${escapeHtml(printedClubName)} - ${escapeHtml(name)}</title>
       <style>
         /* Zero page margins suppress Chrome's automatic URL/date/page headers and footers. */
-        @page { size: A5 portrait; margin: 0; }
+        @page { size: A6 portrait; margin: 0; }
         * { box-sizing: border-box; }
-        html, body { margin: 0; padding: 0; width: 148mm; height: 210mm; background: #fff; color: #111; font-family: Arial, Helvetica, sans-serif; }
-        .sheet { width: 148mm; height: 210mm; padding: 13mm; display: flex; flex-direction: column; align-items: center; text-align: center; overflow: hidden; }
-        .heading { width: 100%; padding: 3mm 0 0; border: 0; }
-        .kind { font-size: 10pt; font-weight: 700; letter-spacing: 1.8px; margin-bottom: 3mm; }
-        .name { font-size: 21pt; font-weight: 800; line-height: 1.15; overflow-wrap: anywhere; }
-        .number { margin-top: 2mm; font-size: 12pt; font-weight: 600; }
-        .games { margin-top: 3mm; font-size: 10pt; }
-        .qr-wrap { flex: 1; width: 100%; display: flex; align-items: center; justify-content: center; padding: 4mm 0 8mm; }
-        .qr-frame { width: 112mm; height: 112mm; max-width: 100%; max-height: 112mm; padding: 6mm; border: 1.2mm solid #111; border-radius: 7mm; display: flex; align-items: center; justify-content: center; }
+        html, body { margin: 0; padding: 0; width: 105mm; height: 148mm; background: #fff; color: #111; font-family: Arial, Helvetica, sans-serif; }
+        .sheet { width: 105mm; height: 148mm; padding: 8mm; display: flex; flex-direction: column; align-items: center; text-align: center; overflow: hidden; }
+        .heading { width: 100%; padding: 1mm 0 0; border: 0; }
+        .club-name { font-size: 13pt; font-weight: 800; letter-spacing: .3px; line-height: 1.15; margin-bottom: 4mm; overflow-wrap: anywhere; }
+        .name { font-size: 16pt; font-weight: 800; line-height: 1.12; overflow-wrap: anywhere; }
+        .qr-wrap { flex: 1; width: 100%; display: flex; align-items: center; justify-content: center; padding: 2mm 0 4mm; }
+        .qr-frame { width: 82mm; height: 82mm; max-width: 100%; max-height: 82mm; padding: 4mm; border: 1mm solid #111; border-radius: 5mm; display: flex; align-items: center; justify-content: center; }
         .qr { display: block; width: 100%; height: 100%; object-fit: contain; }
         @media screen {
           html, body { width: auto; height: auto; }
           body { padding: 18px; background: #e5e7eb; }
-          .sheet { width: 148mm; height: 210mm; margin: 0 auto; background: #fff; box-shadow: 0 2px 18px rgba(0,0,0,.18); }
+          .sheet { width: 105mm; height: 148mm; margin: 0 auto; background: #fff; box-shadow: 0 2px 18px rgba(0,0,0,.18); }
         }
       </style></head><body><main class="sheet">
-        <header class="heading"><div class="kind">${escapeHtml(title)}</div><div class="name">${escapeHtml(name)}</div>
-        <div class="number">${escapeHtml(isPS5 ? "PS5" : "Table")} No. ${escapeHtml(table.table_number)}</div>
-        <div class="games">Games: ${escapeHtml(games.join(" · "))}</div></header>
+        <header class="heading"><div class="club-name">${escapeHtml(printedClubName)}</div><div class="name">${escapeHtml(name)}</div></header>
         <div class="qr-wrap"><div class="qr-frame"><img class="qr" src="${qrImage}" alt="QR code"></div></div>
       </main><script>const qr=document.querySelector('.qr'); let printed=false; const printOnce=()=>{if(printed)return;printed=true;setTimeout(()=>window.print(),150)}; qr.onload=printOnce; qr.onerror=()=>document.body.innerHTML='Unable to load QR code. Please close and try again.'; if(qr.complete&&qr.naturalWidth)printOnce();</script></body></html>`);
     printWindow.document.close();
@@ -390,7 +378,12 @@ export default function Tables() {
       // exact game and current club-local time. Never infer time on the client.
       if (!form._happy_hour_checked && form.billing_type !== "membership" && !form.package_id) {
         const preview = await api.get("/sessions/happy-hour-preview", {
-          params: { game_type: form.game_type, duration_minutes: Number(form.duration_minutes || 30), player_count: Number(form.player_count || 2) },
+          params: {
+            game_type: form.game_type,
+            duration_minutes: Number(form.duration_minutes || 30),
+            player_count: Number(form.player_count || 2),
+            pricing_mode: form.pricing_mode || "time_based",
+          },
         });
         if (preview.data?.eligible && preview.data?.rule) {
           setPendingHappyHour({
@@ -418,6 +411,7 @@ export default function Tables() {
             apply_happy_hour: Boolean(form.apply_happy_hour),
             happy_hour_rule_id: form.happy_hour_rule_id || null,
             billing_type: form.billing_type || "normal",
+            pricing_mode: form.pricing_mode || "time_based",
             membership_id: form.billing_type === "membership" ? form.membership_id : null,
             package_id: form.billing_type === "package" ? form.package_id : null,
           },
@@ -433,6 +427,7 @@ export default function Tables() {
           phone: form.phone,
           game_type: form.game_type,
           billing_type: form.billing_type || "normal",
+          pricing_mode: form.pricing_mode || "time_based",
           membership_id: form.billing_type === "membership" ? form.membership_id : null,
           package_id: form.billing_type === "package" ? form.package_id : null,
           player_count: Number(form.player_count || (form.billing_type === "membership" ? 1 : 2)),
@@ -810,7 +805,7 @@ export default function Tables() {
           <div className="space-y-4">
             <div className="rounded-xl border border-green-700/40 bg-green-900/10 p-4">
               <div className="text-xs font-semibold uppercase tracking-wider text-green-300">
-                APR active · {pendingHappyHour.clubTime}
+                Promotion active · {pendingHappyHour.clubTime}
               </div>
               <div className="mt-2 text-lg font-bold text-white">
                 {pendingHappyHour.rule.name || "Happy Hours"}
@@ -844,7 +839,7 @@ export default function Tables() {
                 }}
                 className="h-11 rounded-xl bg-green-700 hover:bg-green-600 text-white font-semibold"
               >
-                Yes, apply APR
+                Yes, apply promotion
               </button>
               <button
                 type="button"
@@ -1031,6 +1026,10 @@ function PS5StationForm({ initial, onSubmit }) {
   );
 }
 
+function availablePricingModesSafe(modes, selected) {
+  return !Array.isArray(modes) || !modes.length || modes.includes(selected);
+}
+
 function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
   const isPS5 = table.game_type === "ps5";
   const supportedGames = isPS5 ? ["ps5"] : (table.supported_games || (table.table_size === "small" || ["pool", "mini_snooker"].includes(table.game_type) ? ["pool", "mini_snooker"] : ["snooker"]));
@@ -1039,6 +1038,7 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
     customer_name: "",
     phone: "",
     billing_type: "normal",
+    pricing_mode: "time_based",
     membership_id: "",
     package_id: "",
     player_count: 2,
@@ -1107,24 +1107,51 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
     return !allowed.length || allowed.includes(gameType);
   });
   const selectedPackage = gamePackages.find((pkg) => pkg.id === f.package_id);
-  const baseRates = currentPricing?.[gameType]?.players || (gameType === "mini_snooker"
-    ? { 2: 110, 3: 120, 4: 130, 5: 140, 6: 150 }
-    : { 2: 170, 3: 170, 4: 180, 5: 220, 6: 260 });
-  const extraMinuteRate = Number(currentPricing?.[gameType]?.extra_minute ?? 5);
-  const rdPrice = Number(currentPricing?.rd_price ?? 20);
-  const pool30 = Number(currentPricing?.pool?.package_30 ?? 130);
-  const pool60 = Number(currentPricing?.pool?.package_60 ?? 250);
-  const ps5Price30 = Number(currentPricing?.ps5?.package_30?.[String(f.player_count)] ?? ({ 1: 65, 2: 100, 3: 150, 4: 185 }[f.player_count]));
-  const ps5Price60 = Number(currentPricing?.ps5?.package_60?.[String(f.player_count)] ?? ({ 1: 129, 2: 199, 3: 299, 4: 369 }[f.player_count]));
+  const gameConfig = currentPricing?.game_configs?.[gameType] || {};
+  const enabledPricingModes = Array.isArray(gameConfig.enabled_modes) && gameConfig.enabled_modes.length
+    ? gameConfig.enabled_modes : ["time_based", "fixed_duration"];
+  const availableDurations = (gameConfig.fixed_duration?.durations || currentPricing?.duration_options?.[gameType] || []).map(Number).filter((n) => Number.isInteger(n) && n > 0).sort((a,b)=>a-b);
+  const availablePlayerCounts = Object.keys(gameConfig.time_based?.players || gameConfig.fixed_duration?.prices || {}).map(Number).filter(Number.isInteger).sort((a,b)=>a-b);
+  useEffect(() => {
+    if (!availablePricingModesSafe(gameConfig.enabled_modes, f.pricing_mode)) {
+      const modes = gameConfig.enabled_modes?.length ? gameConfig.enabled_modes : ["time_based", "fixed_duration"];
+      setF((old) => ({ ...old, pricing_mode: modes[0] }));
+    }
+    if (availableDurations.length && !availableDurations.includes(Number(f.duration_minutes))) {
+      setF((old) => ({ ...old, duration_minutes: availableDurations[0] }));
+    }
+    if (availablePlayerCounts.length && !availablePlayerCounts.includes(Number(f.player_count)) && f.billing_type !== "membership") {
+      setF((old) => ({ ...old, player_count: availablePlayerCounts[0] }));
+    }
+  }, [currentPricing, gameType]);
+  const selectedPlayerRates = gameConfig.time_based?.players?.[String(f.player_count)] || {};
+  const selectedFixedPrices = gameConfig.fixed_duration?.prices?.[String(f.player_count)] || {};
+  const timeRatePerMinute = selectedPlayerRates.billing_unit === "hour"
+    ? Number(selectedPlayerRates.per_hour || 0) / 60
+    : Number(selectedPlayerRates.per_minute ?? 0);
+  const fixedMatrixPrice = Number(selectedFixedPrices[String(f.duration_minutes)] ?? 0);
+  // Pricing previews must use the saved matrix only. Missing values are not
+  // replaced with historical defaults; otherwise cleared pricing reappears.
+  const baseRates = currentPricing?.[gameType]?.players || {};
+  const extraMinuteRate = Number(currentPricing?.[gameType]?.extra_minute ?? 0);
+  const rdPrice = Number(currentPricing?.rd_price ?? 0);
+  const pool30 = Number(currentPricing?.pool?.package_30 ?? 0);
+  const pool60 = Number(currentPricing?.pool?.package_60 ?? 0);
+  const ps5Price30 = Number(currentPricing?.ps5?.package_30?.[String(f.player_count)] ?? 0);
+  const ps5Price60 = Number(currentPricing?.ps5?.package_60?.[String(f.player_count)] ?? 0);
   const ps5FullHours = Math.floor(Number(f.duration_minutes) / 60);
   const ps5HasHalfHour = Number(f.duration_minutes) % 60 === 30;
   const previewAmount = selectedPackage && f.billing_type === "package"
     ? Number(selectedPackage.price || 0)
-    : isPS5
-    ? ps5FullHours * ps5Price60 + (ps5HasHalfHour ? ps5Price30 : 0)
-    : isPool
-      ? (f.duration_minutes === 60 ? pool60 : pool30)
-      : Number(baseRates[f.player_count]) + Math.max(0, f.duration_minutes - 30) * extraMinuteRate + (f.rd_selected ? rdPrice : 0);
+    : f.billing_type === "normal" && f.pricing_mode === "fixed_duration"
+      ? (Number.isFinite(fixedMatrixPrice) ? fixedMatrixPrice : 0)
+      : f.billing_type === "normal" && f.pricing_mode === "time_based"
+        ? Math.round(timeRatePerMinute * Number(f.duration_minutes || 0) * 100) / 100 + (f.rd_selected ? rdPrice : 0)
+        : isPS5
+          ? ps5FullHours * ps5Price60 + (ps5HasHalfHour ? ps5Price30 : 0)
+          : isPool
+            ? (f.duration_minutes === 60 ? pool60 : pool30)
+            : Number(baseRates[f.player_count]) + Math.max(0, f.duration_minutes - 30) * extraMinuteRate + (f.rd_selected ? rdPrice : 0);
   return (
     <form
       onSubmit={(e) => {
@@ -1137,18 +1164,26 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
     >
       {!isPS5 && (
         <Field label="Select Game">
-          <select value={f.game_type} onChange={(e) => { const nextGame = e.target.value; const hasPackages = customerPackages.some((pkg) => pkg.is_active !== false && (!(pkg.games || []).length || (pkg.games || []).includes(nextGame))); setF({ ...f, game_type: nextGame, billing_type: f.billing_type === "package" && !hasPackages ? "normal" : f.billing_type, package_id: "", player_count: 2, duration_minutes: 30, rd_selected: false }); }} className="form-input" data-testid="start-game-type">
+          <select value={f.game_type} onChange={(e) => { const nextGame = e.target.value; const hasPackages = customerPackages.some((pkg) => pkg.is_active !== false && (!(pkg.games || []).length || (pkg.games || []).includes(nextGame))); const nextConfig = currentPricing?.game_configs?.[nextGame]; const nextModes = nextConfig?.enabled_modes?.length ? nextConfig.enabled_modes : ["time_based", "fixed_duration"]; const nextDurations = nextConfig?.fixed_duration?.durations || currentPricing?.duration_options?.[nextGame] || []; const nextPlayers = Object.keys(nextConfig?.time_based?.players || nextConfig?.fixed_duration?.prices || {}).map(Number).sort((a,b)=>a-b); setF({ ...f, game_type: nextGame, billing_type: f.billing_type === "package" && !hasPackages ? "normal" : f.billing_type, pricing_mode: nextModes.includes(f.pricing_mode) ? f.pricing_mode : nextModes[0], package_id: "", player_count: nextPlayers[0] || 2, duration_minutes: Number(nextDurations[0] || 30), rd_selected: false }); }} className="form-input" data-testid="start-game-type">
             {supportedGames.map((g) => <option key={g} value={g}>{g.replaceAll("_", " ").replace(/\b\w/g, (c) => c.toUpperCase())}</option>)}
           </select>
         </Field>
       )}
       {!isPS5 && (
+        <>
         <Field label="Billing Type">
           <select value={f.billing_type} onChange={(e) => setF({ ...f, billing_type: e.target.value, package_id: "" })} className="form-input">
             <option value="normal">Timer-based billing</option>
             {gamePackages.length > 0 && <option value="package">Package</option>}
           </select>
         </Field>
+        {f.billing_type === "normal" && enabledPricingModes.length > 1 && <Field label="Timer-based pricing mode">
+          <select value={f.pricing_mode} onChange={(e)=>setF({...f,pricing_mode:e.target.value,duration_minutes:availableDurations[0] || 30})} className="form-input">
+            {enabledPricingModes.includes("time_based") && <option value="time_based">Continue normally · Per-minute / hourly rates</option>}
+            {enabledPricingModes.includes("fixed_duration") && <option value="fixed_duration">Fixed duration · Prepaid price</option>}
+          </select>
+        </Field>}
+        </>
       )}
       {isPS5 && (
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1163,7 +1198,12 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
               <option value="membership">Membership</option>
             </select>
           </Field>
-
+          {f.billing_type === "normal" && enabledPricingModes.length > 1 && <Field label="Timer-based pricing mode">
+            <select value={f.pricing_mode} onChange={(e)=>setF({...f,pricing_mode:e.target.value,duration_minutes:availableDurations[0] || 30})} className="form-input">
+              {enabledPricingModes.includes("time_based") && <option value="time_based">Continue normally · Per-minute / hourly rates</option>}
+              {enabledPricingModes.includes("fixed_duration") && <option value="fixed_duration">Fixed duration · Prepaid price</option>}
+            </select>
+          </Field>}
         </div>
       )}
       {!isPS5 || ["normal", "package"].includes(f.billing_type) ? (
@@ -1191,18 +1231,18 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
             <div className="text-xs uppercase tracking-wider text-gray-500">Game</div>
             <div className="text-xl font-bold text-green-400 mt-1 capitalize">{gameType.replaceAll("_", " ")}</div>
             {isPS5 ? (
-              <div className="text-xs text-gray-400 mt-1">30 min: ₹{ps5Price30} · 60 min: ₹{ps5Price60} · fixed 30-minute blocks</div>
+              <div className="text-xs text-gray-400 mt-1">Player-based rates · configured session durations</div>
             ) : isPool ? (
-              <div className="text-xs text-gray-400 mt-1">30 min ₹{pool30} · 60 min ₹{pool60}</div>
+              <div className="text-xs text-gray-400 mt-1">Player-based rates · configured session durations</div>
             ) : (
-              <div className="text-xs text-gray-400 mt-1">First 30-minute block by player count; additional time ₹{extraMinuteRate}/min</div>
+              <div className="text-xs text-gray-400 mt-1">Player-based rates · choose the configured billing mode and duration</div>
             )}
           </div>
           {isPS5 ? (
             <>
             {f.billing_type !== "package" && <Field label="Number of Players">
               <select value={f.player_count} onChange={(e) => setF({ ...f, player_count: Number(e.target.value) })} className="form-input">
-                {[1, 2, 3, 4].map((n) => <option key={n} value={n}>{n} {n === 1 ? "player" : "players"}</option>)}
+                {availablePlayerCounts.map((n) => <option key={n} value={n}>{n} {n === 1 ? "player" : "players"}</option>)}
               </select>
             </Field>}
             {f.billing_type !== "package" && <Field label="Initial Countdown Duration">
@@ -1211,7 +1251,7 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
                 onChange={(e) => setF({ ...f, duration_minutes: Number(e.target.value) })}
                 className="form-input"
               >
-                {[30, 60, 90, 120].map((n) => (
+                {availableDurations.map((n) => (
                   <option key={n} value={n}>
                     {n === 30 ? "30 minutes" : n % 60 === 0 ? `${n / 60} ${n === 60 ? "hour" : "hours"}` : `${Math.floor(n / 60)} hour 30 minutes`}
                   </option>
@@ -1220,16 +1260,18 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
             </Field>}
             </>
           ) : isPool ? (
-            f.billing_type !== "package" && <Field label="Initial Package">
+            <>
+            {f.billing_type !== "package" && <Field label="Number of Players"><select value={f.player_count} onChange={(e)=>setF({...f,player_count:Number(e.target.value)})} className="form-input">{availablePlayerCounts.map((n)=><option key={n} value={n}>{n} {n===1?"player":"players"}</option>)}</select></Field>}
+            {f.billing_type !== "package" && <Field label="Initial Package">
               <select
                 value={f.duration_minutes}
                 onChange={(e) => setF({ ...f, duration_minutes: Number(e.target.value) })}
                 className="form-input"
               >
-                <option value={30}>30 minutes — ₹{pool30}</option>
-                <option value={60}>60 minutes — ₹{pool60}</option>
+                {availableDurations.map((n) => <option key={n} value={n}>{n} minutes — ₹{f.pricing_mode === "fixed_duration" ? (selectedFixedPrices[String(n)] ?? 0) : Math.round(timeRatePerMinute * n * 100) / 100}</option>)}
               </select>
-            </Field>
+            </Field>}
+            </>
           ) : (
             <>
               {f.billing_type !== "package" && <Field label="Number of Players">
@@ -1238,7 +1280,7 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
                   onChange={(e) => setF({ ...f, player_count: Number(e.target.value) })}
                   className="form-input"
                 >
-                  {[2, 3, 4, 5, 6].map((n) => <option key={n} value={n}>{n} players</option>)}
+                  {availablePlayerCounts.map((n) => <option key={n} value={n}>{n} players</option>)}
                 </select>
               </Field>}
               {f.billing_type !== "package" && <Field label="Initial Timer Duration">
@@ -1247,9 +1289,7 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
                   onChange={(e) => setF({ ...f, duration_minutes: Number(e.target.value) })}
                   className="form-input"
                 >
-                  {[30, 60, 90, 120, 150, 180].map((n) => (
-                    <option key={n} value={n}>{n} minutes</option>
-                  ))}
+                  {availableDurations.map((n) => <option key={n} value={n}>{n} minutes</option>)}
                 </select>
               </Field>}
               <label className="flex items-center gap-3 p-3 rounded-xl bg-[#0f0f0f] border border-[#262626] text-sm">

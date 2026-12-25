@@ -31,6 +31,16 @@ const DEFAULTS = {
   rd_price: 20,
 };
 
+
+const GAME_MATRIX_DEFAULTS = {
+  snooker: { enabled_modes: ["time_based", "fixed_duration"], time_based: { players: { "2": { per_minute: 5, per_hour: 300, billing_unit: "hour" }, "3": { per_minute: 5, per_hour: 300, billing_unit: "hour" }, "4": { per_minute: 5, per_hour: 320, billing_unit: "hour" }, "5": { per_minute: 5, per_hour: 360, billing_unit: "hour" }, "6": { per_minute: 5, per_hour: 400, billing_unit: "hour" } } }, fixed_duration: { durations: [30, 60], prices: { "2": { "30": 170, "60": 320 }, "3": { "30": 170, "60": 320 }, "4": { "30": 180, "60": 340 }, "5": { "30": 220, "60": 420 }, "6": { "30": 260, "60": 500 } } } },
+  mini_snooker: { enabled_modes: ["time_based", "fixed_duration"], time_based: { players: { "2": { per_minute: 5, per_hour: 200, billing_unit: "hour" }, "3": { per_minute: 5, per_hour: 220, billing_unit: "hour" }, "4": { per_minute: 5, per_hour: 240, billing_unit: "hour" }, "5": { per_minute: 5, per_hour: 260, billing_unit: "hour" }, "6": { per_minute: 5, per_hour: 280, billing_unit: "hour" } } }, fixed_duration: { durations: [30, 60], prices: { "2": { "30": 110, "60": 210 }, "3": { "30": 120, "60": 230 }, "4": { "30": 130, "60": 250 }, "5": { "30": 140, "60": 270 }, "6": { "30": 150, "60": 290 } } } },
+  pool: { enabled_modes: ["time_based", "fixed_duration"], time_based: { players: { "1": { per_minute: 4, per_hour: 240, billing_unit: "hour" }, "2": { per_minute: 4, per_hour: 240, billing_unit: "hour" }, "3": { per_minute: 4, per_hour: 240, billing_unit: "hour" }, "4": { per_minute: 4, per_hour: 240, billing_unit: "hour" }, "5": { per_minute: 4, per_hour: 240, billing_unit: "hour" }, "6": { per_minute: 4, per_hour: 240, billing_unit: "hour" } } }, fixed_duration: { durations: [30, 60], prices: { "1": { "30": 130, "60": 250 }, "2": { "30": 130, "60": 250 }, "3": { "30": 130, "60": 250 }, "4": { "30": 130, "60": 250 }, "5": { "30": 130, "60": 250 }, "6": { "30": 130, "60": 250 } } } },
+  ps5: { enabled_modes: ["time_based", "fixed_duration"], time_based: { players: { "1": { per_minute: 3, per_hour: 129, billing_unit: "hour" }, "2": { per_minute: 4, per_hour: 199, billing_unit: "hour" }, "3": { per_minute: 5, per_hour: 299, billing_unit: "hour" }, "4": { per_minute: 6, per_hour: 369, billing_unit: "hour" } } }, fixed_duration: { durations: [30, 60, 90, 120, 180, 240, 300, 360], prices: { "1": { "30": 65, "60": 129, "90": 194, "120": 258, "180": 387, "240": 516, "300": 645, "360": 774 }, "2": { "30": 100, "60": 199, "90": 299, "120": 398, "180": 597, "240": 796, "300": 995, "360": 1194 }, "3": { "30": 150, "60": 299, "90": 449, "120": 598, "180": 897, "240": 1196, "300": 1495, "360": 1794 }, "4": { "30": 185, "60": 369, "90": 554, "120": 738, "180": 1107, "240": 1476, "300": 1845, "360": 2214 } } } },
+};
+const GAME_LABELS = { snooker: "Snooker", mini_snooker: "Mini Snooker", pool: "Pool", ps5: "PS5" };
+const clone = (value) => JSON.parse(JSON.stringify(value));
+
 const ALERTS_ENABLED_KEY = "cueops_timer_alerts_enabled";
 const ALERT_SOUND_KEY = "cueops_timer_alert_sound";
 const ALERT_DESKTOP_KEY = "cueops_timer_alert_desktop";
@@ -89,7 +99,7 @@ function SettingsSkeleton() {
 export default function GamePricing() {
   const { can } = useAuth();
 
-  const [pricing, setPricing] = useState(DEFAULTS);
+  const [pricing, setPricing] = useState({ ...DEFAULTS, game_configs: clone(GAME_MATRIX_DEFAULTS) });
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [loadAttempt, setLoadAttempt] = useState(0);
@@ -98,6 +108,9 @@ export default function GamePricing() {
   const [happyHours, setHappyHours] = useState([]);
   const [savedHappyHours, setSavedHappyHours] = useState("[]");
   const [savingHappyHours, setSavingHappyHours] = useState(false);
+  const [copySource, setCopySource] = useState("snooker");
+  const [copyTarget, setCopyTarget] = useState("mini_snooker");
+  const [selectedGame, setSelectedGame] = useState(null);
   const [happyHourForm, setHappyHourForm] = useState({
     id: "", name: "Happy Hours", start_time: "14:00", end_time: "17:00",
     days: [0, 1, 2, 3, 4, 5, 6],
@@ -146,12 +159,12 @@ export default function GamePricing() {
           snooker: {
             ...DEFAULTS.snooker,
             ...data.snooker,
-            players: { ...DEFAULTS.snooker.players, ...data.snooker?.players },
+            players: data.snooker?.players && typeof data.snooker.players === "object" ? { ...data.snooker.players } : { ...DEFAULTS.snooker.players },
           },
           mini_snooker: {
             ...DEFAULTS.mini_snooker,
             ...data.mini_snooker,
-            players: { ...DEFAULTS.mini_snooker.players, ...data.mini_snooker?.players },
+            players: data.mini_snooker?.players && typeof data.mini_snooker.players === "object" ? { ...data.mini_snooker.players } : { ...DEFAULTS.mini_snooker.players },
           },
           pool: { ...DEFAULTS.pool, ...data.pool },
           ps5: {
@@ -160,6 +173,17 @@ export default function GamePricing() {
             package_30: { ...DEFAULTS.ps5.package_30, ...data.ps5?.package_30 },
             package_60: { ...DEFAULTS.ps5.package_60, ...data.ps5?.package_60 },
           },
+          game_configs: Object.fromEntries(Object.keys(GAME_MATRIX_DEFAULTS).map((game) => {
+            const saved = data.game_configs?.[game] || {};
+            const fallback = GAME_MATRIX_DEFAULTS[game];
+            return [game, { ...fallback, ...saved,
+              enabled_modes: Array.isArray(saved.enabled_modes) ? saved.enabled_modes : fallback.enabled_modes,
+              time_based: { ...fallback.time_based, ...saved.time_based, players: saved.time_based?.players && typeof saved.time_based.players === "object" ? { ...saved.time_based.players } : { ...fallback.time_based.players } },
+              fixed_duration: { ...fallback.fixed_duration, ...saved.fixed_duration,
+                durations: Array.isArray(saved.fixed_duration?.durations) ? saved.fixed_duration.durations : fallback.fixed_duration.durations,
+                prices: saved.fixed_duration?.prices && typeof saved.fixed_duration.prices === "object" ? Object.fromEntries(Object.entries(saved.fixed_duration.prices).map(([player, row]) => [player, { ...(row || {}) }])) : clone(fallback.fixed_duration.prices) },
+            }];
+          })),
         };
         setPricing(merged);
         setSavedPricing(JSON.stringify(merged));
@@ -273,6 +297,163 @@ export default function GamePricing() {
       return next;
     });
 
+  const updateGameConfig = (game, updater) => setPricing((old) => {
+    const next = clone(old);
+    next.game_configs = next.game_configs || clone(GAME_MATRIX_DEFAULTS);
+    next.game_configs[game] = updater(next.game_configs[game] || clone(GAME_MATRIX_DEFAULTS[game]));
+    return next;
+  });
+
+  // Clear every configured price while preserving games, player counts, durations and modes.
+  const clearAllPrices = () => {
+    if (!canManageSettings) return toast.error("You do not have permission to change game pricing.");
+    const confirmed = window.confirm(
+      "Clear ALL prices for Snooker, Mini Snooker, Pool, PS5 and the R.D. add-on?\n\nThis will set every price to ₹0. The changes will remain unsaved until you click Save Pricing."
+    );
+    if (!confirmed) return;
+
+    setPricing((old) => {
+      const next = clone(old);
+      for (const game of ["snooker", "mini_snooker"]) {
+        Object.keys(next[game]?.players || {}).forEach((player) => {
+          next[game].players[player] = 0;
+        });
+      }
+      if (next.pool) {
+        next.pool.package_30 = 0;
+        next.pool.package_60 = 0;
+      }
+      if (next.ps5) {
+        for (const duration of ["package_30", "package_60"]) {
+          Object.keys(next.ps5[duration] || {}).forEach((player) => {
+            next.ps5[duration][player] = 0;
+          });
+        }
+      }
+      next.rd_price = 0;
+
+      for (const game of Object.keys(next.game_configs || {})) {
+        const config = next.game_configs[game];
+        for (const player of Object.keys(config?.time_based?.players || {})) {
+          config.time_based.players[player].per_minute = 0;
+          config.time_based.players[player].per_hour = 0;
+        }
+        for (const player of Object.keys(config?.fixed_duration?.prices || {})) {
+          for (const duration of Object.keys(config.fixed_duration.prices[player] || {})) {
+            config.fixed_duration.prices[player][duration] = 0;
+          }
+        }
+      }
+      return next;
+    });
+    toast.success("All prices cleared. Click Save Pricing to apply the changes.");
+  };
+  const addMatrixDuration = (game, raw) => {
+    const duration = Number(raw);
+    if (!Number.isInteger(duration) || duration <= 0 || duration > 1440) return toast.error("Enter a duration between 1 and 1440 minutes.");
+    if (game === "ps5" && duration % 30 !== 0) return toast.error("PS5 booking durations must be in 30-minute increments.");
+    updateGameConfig(game, (cfg) => {
+      if (cfg.fixed_duration.durations.includes(duration)) return cfg;
+      const durations = [...cfg.fixed_duration.durations, duration].sort((a,b)=>a-b);
+      const prices = { ...cfg.fixed_duration.prices };
+      Object.keys(prices).forEach((player) => { prices[player] = { ...prices[player], [String(duration)]: 0 }; });
+      return { ...cfg, fixed_duration: { ...cfg.fixed_duration, durations, prices } };
+    });
+  };
+  const removeMatrixDuration = (game, duration) => {
+    updateGameConfig(game, (cfg) => {
+      if ((cfg.fixed_duration.durations || []).length <= 1) {
+        toast.error("At least one fixed duration must remain configured.");
+        return cfg;
+      }
+      const key = String(duration);
+      const durations = cfg.fixed_duration.durations.filter((value) => Number(value) !== Number(duration));
+      const prices = Object.fromEntries(Object.entries(cfg.fixed_duration.prices || {}).map(([player, row]) => {
+        const next = { ...row };
+        delete next[key];
+        return [player, next];
+      }));
+      return { ...cfg, fixed_duration: { ...cfg.fixed_duration, durations, prices } };
+    });
+  };
+
+  const addMatrixPlayer = (game, raw) => {
+    const count = Number(raw);
+    if (!Number.isInteger(count) || count < 1 || count > 20) return toast.error("Enter a player count between 1 and 20.");
+    updateGameConfig(game, (cfg) => {
+      const key = String(count);
+      if (cfg.time_based.players[key]) return cfg;
+      const sourceKey = Object.keys(cfg.time_based.players)[0];
+      const source = cfg.time_based.players[sourceKey] || { per_minute: 0, per_hour: 0, billing_unit: "hour" };
+      const sourcePrices = cfg.fixed_duration.prices[sourceKey] || {};
+      return { ...cfg,
+        time_based: { ...cfg.time_based, players: { ...cfg.time_based.players, [key]: { ...source } } },
+        fixed_duration: { ...cfg.fixed_duration, prices: { ...cfg.fixed_duration.prices, [key]: Object.fromEntries(cfg.fixed_duration.durations.map((d) => [String(d), Number(sourcePrices[String(d)] || 0)])) } },
+      };
+    });
+  };
+  const removeMatrixPlayer = (game, player) => {
+    updateGameConfig(game, (cfg) => {
+      const remaining = Object.keys(cfg.time_based.players || {}).filter((key) => key !== String(player));
+      if (!remaining.length) {
+        toast.error("At least one player count must remain configured.");
+        return cfg;
+      }
+      const timePlayers = { ...cfg.time_based.players };
+      const fixedPrices = { ...cfg.fixed_duration.prices };
+      delete timePlayers[String(player)];
+      delete fixedPrices[String(player)];
+      return {
+        ...cfg,
+        time_based: { ...cfg.time_based, players: timePlayers },
+        fixed_duration: { ...cfg.fixed_duration, prices: fixedPrices },
+      };
+    });
+  };
+
+  const duplicateMatrixPlayer = (game, source, target) => {
+    if (!target || target === source) return toast.error("Choose a different destination player count.");
+    updateGameConfig(game, (cfg) => {
+      const sourceRate = cfg.time_based.players[String(source)];
+      if (!sourceRate) return cfg;
+      return { ...cfg,
+        time_based: { ...cfg.time_based, players: { ...cfg.time_based.players, [String(target)]: { ...sourceRate } } },
+        fixed_duration: { ...cfg.fixed_duration, prices: { ...cfg.fixed_duration.prices, [String(target)]: { ...(cfg.fixed_duration.prices[String(source)] || {}) } } },
+      };
+    });
+    toast.success("Player pricing copied. Save to apply.");
+  };
+  const copyGameConfiguration = () => {
+    if (!copySource || !copyTarget || copySource === copyTarget) return toast.error("Choose two different games.");
+    updateGameConfig(copyTarget, () => clone(pricing.game_configs?.[copySource] || GAME_MATRIX_DEFAULTS[copySource]));
+    toast.success(`${GAME_LABELS[copySource]} pricing copied to ${GAME_LABELS[copyTarget]}. Save to apply.`);
+  };
+  const applyFixedBulk = (game, mode, raw) => {
+    const amount = Number(raw);
+    if (!Number.isFinite(amount) || amount < 0) return toast.error("Enter a valid non-negative amount.");
+    updateGameConfig(game, (cfg) => {
+      const prices = {};
+      Object.entries(cfg.fixed_duration.prices || {}).forEach(([player, row]) => {
+        prices[player] = {};
+        Object.entries(row || {}).forEach(([duration, value]) => {
+          const current = Number(value || 0);
+          prices[player][duration] = mode === "set" ? amount
+            : mode === "percent" ? Math.round(current * (1 + amount / 100) * 100) / 100
+            : Math.round((current + amount) * 100) / 100;
+        });
+      });
+      return { ...cfg, fixed_duration: { ...cfg.fixed_duration, prices } };
+    });
+  };
+
+  const applyMatrixBulk = (game, field, raw) => {
+    const amount = Number(raw);
+    if (!Number.isFinite(amount) || amount < 0) return toast.error("Enter a valid non-negative rate.");
+    updateGameConfig(game, (cfg) => ({ ...cfg,
+      time_based: { ...cfg.time_based, players: Object.fromEntries(Object.entries(cfg.time_based.players).map(([player, row]) => [player, { ...row, [field]: amount }])) },
+    }));
+  };
+
   const save = async () => {
     if (!canManageSettings) {
       toast.error("You do not have permission to change game pricing.");
@@ -319,6 +500,7 @@ export default function GamePricing() {
         },
 
         rd_price: Number(pricing.rd_price),
+        game_configs: pricing.game_configs || clone(GAME_MATRIX_DEFAULTS),
       };
 
       await api.put("/settings/game-pricing", {
@@ -353,6 +535,7 @@ export default function GamePricing() {
           package_30: { ...DEFAULTS.ps5.package_30, ...data.ps5?.package_30 },
           package_60: { ...DEFAULTS.ps5.package_60, ...data.ps5?.package_60 },
         },
+        game_configs: data.game_configs && typeof data.game_configs === "object" ? data.game_configs : pricing.game_configs,
       };
 
       setPricing(merged);
@@ -423,8 +606,8 @@ export default function GamePricing() {
         {label}
       </span>
 
-      <div className="flex items-center rounded-lg border border-[#303030] bg-[#0d0d0d] px-3">
-        <span className="text-gray-500">₹</span>
+      <div className="flex min-w-0 items-center rounded-lg border border-[#303030] bg-[#0d0d0d] px-3 transition-colors focus-within:border-green-600/60 focus-within:ring-2 focus-within:ring-green-600/15">
+        <span className="shrink-0 select-none pr-2 text-gray-500">₹</span>
         {canManageSettings ? (
           <input
             type="number"
@@ -432,10 +615,11 @@ export default function GamePricing() {
             step="1"
             value={value ?? ""}
             onChange={(e) => setValue(path, e.target.value)}
-            className="w-full h-11 bg-transparent px-2 text-white outline-none"
+            className="!m-0 !h-11 !min-w-0 !w-full !border-0 !bg-transparent !px-1 !py-0 !text-white !shadow-none !outline-none focus:!border-0 focus:!bg-transparent focus:!shadow-none focus:!outline-none focus:!ring-0"
+            style={{ appearance: "textfield", WebkitAppearance: "none" }}
           />
         ) : (
-          <span className="w-full h-11 px-2 flex items-center text-gray-300">{value ?? "—"}</span>
+          <span className="flex h-11 min-w-0 w-full items-center px-1 text-gray-300">{value ?? "—"}</span>
         )}
       </div>
     </label>
@@ -446,6 +630,9 @@ export default function GamePricing() {
   if (loadError) {
     return (
       <div className="mx-auto flex min-h-[55vh] max-w-xl flex-col items-center justify-center px-5 text-center">
+
+
+
         <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl border border-red-500/20 bg-red-500/10">
           <Info className="h-6 w-6 text-red-400" />
         </div>
@@ -463,7 +650,61 @@ export default function GamePricing() {
   }
 
   return (
-    <div className="max-w-5xl mx-auto space-y-6 pb-28">
+    <div className="game-pricing-settings max-w-5xl mx-auto space-y-6 pb-28">
+      <style>{`
+        .game-pricing-settings input:not([type="checkbox"]):not([type="radio"]),
+        .game-pricing-settings select,
+        .game-pricing-settings textarea {
+          color-scheme: dark !important;
+          -webkit-appearance: none !important;
+          appearance: none !important;
+          background: #0d0d0d !important;
+          background-color: #0d0d0d !important;
+          color: #f3f4f6 !important;
+          -webkit-text-fill-color: #f3f4f6 !important;
+          border: 1px solid #303030 !important;
+          border-radius: 8px !important;
+          /* Keep text/numbers comfortably inset from the field edges. */
+          padding: 0.625rem 0.75rem !important;
+          text-align: left !important;
+          line-height: 1.25rem !important;
+          box-sizing: border-box !important;
+          box-shadow: none !important;
+        }
+        .game-pricing-settings input::placeholder,
+        .game-pricing-settings textarea::placeholder {
+          color: #737373 !important;
+          -webkit-text-fill-color: #737373 !important;
+          opacity: 1 !important;
+        }
+        .game-pricing-settings input:focus,
+        .game-pricing-settings select:focus,
+        .game-pricing-settings textarea:focus {
+          border-color: #16a34a !important;
+          outline: none !important;
+          box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.12) !important;
+        }
+        .game-pricing-settings input:disabled,
+        .game-pricing-settings select:disabled,
+        .game-pricing-settings textarea:disabled {
+          background: #171717 !important;
+          background-color: #171717 !important;
+          color: #737373 !important;
+          -webkit-text-fill-color: #737373 !important;
+          opacity: .7;
+        }
+        .game-pricing-settings select option {
+          background: #171717 !important;
+          color: #f3f4f6 !important;
+        }
+        .game-pricing-settings input:-webkit-autofill,
+        .game-pricing-settings input:-webkit-autofill:hover,
+        .game-pricing-settings input:-webkit-autofill:focus {
+          -webkit-box-shadow: 0 0 0 1000px #0d0d0d inset !important;
+          -webkit-text-fill-color: #f3f4f6 !important;
+          caret-color: #f3f4f6;
+        }
+      `}</style>
 
       {/* PAGE HEADER */}
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -476,7 +717,7 @@ export default function GamePricing() {
           </div>
 
           <p className="mt-2 text-sm text-gray-400">
-            Configure rates for Snooker, Mini Snooker, Pool, PS5 and add-ons.
+            Configure rates, player limits and durations for Snooker, Mini Snooker, Pool and PS5.
           </p>
         </div>
 
@@ -496,103 +737,98 @@ export default function GamePricing() {
         </span>
       </div>
 
-      {/* GAME PRICING */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-
-        {[
-          ["Snooker", "snooker"],
-          ["Mini Snooker", "mini_snooker"],
-        ].map(([title, key]) => (
-          <section
-            key={key}
-            className="rounded-2xl border border-[#292929] bg-[#141414] p-5 space-y-4"
-          >
-            <h2 className="font-bold text-lg">{title}</h2>
-
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-              {[2, 3, 4, 5, 6].map((n) =>
-                numberInput(
-                  `${n} players · first 30 min`,
-                  `${key}.players.${n}`,
-                  pricing[key].players[n]
-                )
-              )}
-            </div>
-
-            {numberInput(
-              "Each additional minute",
-              `${key}.extra_minute`,
-              pricing[key].extra_minute
-            )}
-          </section>
-        ))}
-
-        <section className="rounded-2xl border border-[#292929] bg-[#141414] p-5 space-y-4">
-          <h2 className="font-bold text-lg">Pool Packages</h2>
-
-          <div className="grid grid-cols-2 gap-3">
-            {numberInput(
-              "30-minute package",
-              "pool.package_30",
-              pricing.pool.package_30
-            )}
-
-            {numberInput(
-              "60-minute package",
-              "pool.package_60",
-              pricing.pool.package_60
-            )}
+      {!selectedGame ? (
+        <section className="space-y-4">
+          <div>
+            <h2 className="text-lg font-bold text-white">Choose a game</h2>
+            <p className="mt-1 text-sm text-gray-400">Select a game to manage its pricing, durations and player rates.</p>
+          </div>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            {Object.entries(GAME_LABELS).map(([game, title]) => {
+              const cfg = pricing.game_configs?.[game] || GAME_MATRIX_DEFAULTS[game];
+              const playerCount = Object.keys(cfg?.time_based?.players || {}).length;
+              const durationCount = (cfg?.fixed_duration?.durations || []).length;
+              return (
+                <button
+                  key={game}
+                  type="button"
+                  onClick={() => setSelectedGame(game)}
+                  className="group rounded-2xl border border-[#303030] bg-[#141414] p-5 text-left transition hover:border-green-700/70 hover:bg-[#191919] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green-500"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-xl border border-green-700/30 bg-green-700/10 text-xl">
+                        {game === "ps5" ? "🎮" : game === "pool" ? "🎱" : "🎱"}
+                      </div>
+                      <h3 className="text-lg font-bold text-white">{title}</h3>
+                      <p className="mt-1 text-xs text-gray-500">{playerCount} player configurations · {durationCount} fixed durations</p>
+                    </div>
+                    <span className="rounded-lg border border-[#383838] px-3 py-2 text-xs font-semibold text-green-300 transition group-hover:border-green-700/60">Edit pricing →</span>
+                  </div>
+                  <div className="mt-4 flex flex-wrap gap-2">
+                    {(cfg?.enabled_modes || []).map((mode) => (
+                      <span key={mode} className="rounded-full border border-green-700/25 bg-green-700/10 px-2.5 py-1 text-[11px] text-green-300">
+                        {mode === "time_based" ? "Continue normally" : "Fixed duration"}
+                      </span>
+                    ))}
+                  </div>
+                </button>
+              );
+            })}
           </div>
         </section>
-
-        <section className="rounded-2xl border border-[#292929] bg-[#141414] p-5 space-y-4">
-          <h2 className="font-bold text-lg">PS5 Pricing</h2>
-
-          <p className="text-xs text-gray-400">
-            Set separate fixed prices for each 30-minute and 60-minute block.
-            Longer sessions combine these blocks automatically.
-          </p>
-
-          <div className="grid grid-cols-2 gap-3">
-            {[1, 2, 3, 4].map((n) =>
-              numberInput(
-                `${n} ${n === 1 ? "Player" : "Players"} · 30 minutes`,
-                `ps5.package_30.${n}`,
-                pricing.ps5.package_30[n]
-              )
-            )}
-            {[1, 2, 3, 4].map((n) =>
-              numberInput(
-                `${n} ${n === 1 ? "Player" : "Players"} · 60 minutes`,
-                `ps5.package_60.${n}`,
-                pricing.ps5.package_60[n]
-              )
-            )}
+      ) : (
+        <div className="space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <button type="button" onClick={() => setSelectedGame(null)} className="inline-flex h-9 items-center gap-2 rounded-lg border border-[#383838] px-3 text-sm font-semibold text-gray-300 transition hover:border-green-700/60 hover:text-white">← Back to games</button>
+            <h2 className="text-xl font-bold text-white">{GAME_LABELS[selectedGame]} pricing</h2>
           </div>
-
-          <div className="rounded-xl border border-[#303030] bg-[#0d0d0d] p-3 space-y-2">
-            <p className="text-xs font-semibold text-gray-400">Current PS5 Rates</p>
-            {[1, 2, 3, 4].map((n) => (
-              <div key={n} className="flex items-center justify-between gap-3 text-sm">
-                <span className="text-gray-300">{n} {n === 1 ? "Player" : "Players"}</span>
-                <span className="text-right font-semibold text-green-400">
-                  ₹{pricing.ps5.package_30[n] || 0} / 30 min · ₹{pricing.ps5.package_60[n] || 0} / 60 min
-                </span>
+          <div className="flex flex-wrap items-end gap-2 rounded-xl border border-[#303030] bg-[#141414] p-3">
+            <div className="mr-auto"><h3 className="text-sm font-semibold text-white">Copy pricing between games</h3><p className="text-xs text-gray-500">Copies both pricing matrices and enabled modes.</p></div>
+            <label className="text-[11px] text-gray-500">Copy from<select value={copySource} onChange={(e)=>setCopySource(e.target.value)} className="form-input !mt-1 !h-9 !w-36">{Object.entries(GAME_LABELS).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label>
+            <label className="text-[11px] text-gray-500">Copy to<select value={copyTarget} onChange={(e)=>setCopyTarget(e.target.value)} className="form-input !mt-1 !h-9 !w-36">{Object.entries(GAME_LABELS).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label>
+            <button type="button" disabled={!canManageSettings} onClick={copyGameConfiguration} className="h-9 rounded-lg border border-blue-700/50 px-3 text-xs font-semibold text-blue-300">Copy configuration</button>
+          </div>
+          {/* CONFIGURABLE GAME PRICING MATRIX */}
+          <div className="space-y-5">
+            {[[selectedGame, GAME_LABELS[selectedGame]]].map(([game, title]) => {
+          const cfg = pricing.game_configs?.[game] || GAME_MATRIX_DEFAULTS[game];
+          const players = Object.keys(cfg.time_based.players || {}).sort((a,b)=>Number(a)-Number(b));
+          return <section key={game} className="rounded-2xl border border-[#292929] bg-[#141414] p-4 sm:p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div><h2 className="text-lg font-bold text-white">{title} pricing</h2><p className="text-xs text-gray-500">Enable either pricing model or both. Each player count has independent rates.</p></div>
+              <div className="flex flex-wrap gap-2">
+                {[['time_based','Continue normally'],['fixed_duration','Fixed duration']].map(([mode,label]) => <label key={mode} className={`inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-semibold ${cfg.enabled_modes.includes(mode) ? 'border-green-700/50 bg-green-700/10 text-green-300' : 'border-[#333] text-gray-400'}`}>
+                  <input type="checkbox" checked={cfg.enabled_modes.includes(mode)} disabled={!canManageSettings || (cfg.enabled_modes.length === 1 && cfg.enabled_modes.includes(mode))} onChange={(e)=>updateGameConfig(game,(old)=>({...old,enabled_modes:e.target.checked?[...old.enabled_modes,mode]:old.enabled_modes.filter(x=>x!==mode)}))} className="accent-green-500" />{label}
+                </label>)}
               </div>
-            ))}
+            </div>
+            <div className="rounded-xl border border-[#303030] bg-[#0e0e0e] p-3 sm:p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3"><div><h3 className="font-semibold text-white">Continue normally · Time-based rates</h3><p className="text-xs text-gray-500">Configure per-minute and per-hour rates independently for every player count.</p></div>
+                <div className="flex flex-wrap gap-2"><input id={`${game}-bulk-minute`} type="number" min="0" step="0.01" placeholder="Bulk per-minute ₹" className="form-input !h-9 !w-36"/><button type="button" disabled={!canManageSettings} onClick={()=>applyMatrixBulk(game,'per_minute',document.getElementById(`${game}-bulk-minute`)?.value)} className="rounded-lg border border-green-700/50 px-3 text-xs font-semibold text-green-300">Apply all</button><input id={`${game}-bulk-hour`} type="number" min="0" step="0.01" placeholder="Bulk hourly ₹" className="form-input !h-9 !w-32"/><button type="button" disabled={!canManageSettings} onClick={()=>applyMatrixBulk(game,'per_hour',document.getElementById(`${game}-bulk-hour`)?.value)} className="rounded-lg border border-green-700/50 px-3 text-xs font-semibold text-green-300">Apply all</button></div>
+              </div>
+              <div className="overflow-x-auto rounded-xl border border-[#292929]"><table className="w-full min-w-[680px] text-sm"><thead className="bg-[#191919] text-xs text-gray-500"><tr><th className="p-3 text-left">Players</th><th className="p-3 text-left">Per-minute rate (₹)</th><th className="p-3 text-left">Per-hour rate (₹)</th><th className="p-3 text-left">Active billing unit</th></tr></thead><tbody>{players.map((player)=><tr key={player} className="border-t border-[#292929]"><td className="p-2.5 font-semibold text-gray-200"><div className="flex items-center gap-2">{player} {player==='1'?'player':'players'}{canManageSettings && <button type="button" onClick={()=>removeMatrixPlayer(game,player)} disabled={players.length <= 1} className="ml-auto text-xs text-red-400 disabled:opacity-30" aria-label={`Remove ${player} player configuration`}>Remove</button>}</div></td>{['per_minute','per_hour'].map((field)=><td key={field} className="p-2"><input type="number" min="0" step="0.01" disabled={!canManageSettings || !cfg.enabled_modes.includes('time_based')} value={cfg.time_based.players[player]?.[field] ?? 0} onChange={(e)=>updateGameConfig(game,(old)=>({...old,time_based:{...old.time_based,players:{...old.time_based.players,[player]:{...old.time_based.players[player],[field]:e.target.value===''?'':Number(e.target.value)}}}}))} className="form-input !h-10"/></td>)}<td className="p-2"><select disabled={!canManageSettings || !cfg.enabled_modes.includes('time_based')} value={cfg.time_based.players[player]?.billing_unit || 'hour'} onChange={(e)=>updateGameConfig(game,(old)=>({...old,time_based:{...old.time_based,players:{...old.time_based.players,[player]:{...old.time_based.players[player],billing_unit:e.target.value}}}}))} className="form-input !h-10"><option value="minute">Per minute</option><option value="hour">Per hour</option></select></td></tr>)}</tbody></table></div>
+            </div>
+            <div className="rounded-xl border border-[#303030] bg-[#0e0e0e] p-3 sm:p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3"><div><h3 className="font-semibold text-white">Fixed duration packages</h3><p className="text-xs text-gray-500">Edit all duration prices in one matrix.</p></div><div className="flex items-end gap-2"><label className="text-[11px] text-gray-500">New duration (minutes)<input id={`${game}-new-duration`} type="number" min="1" max="1440" placeholder="e.g. 120" className="form-input !h-9 !w-32"/></label><button type="button" disabled={!canManageSettings} onClick={()=>{const el=document.getElementById(`${game}-new-duration`);addMatrixDuration(game,el?.value);if(el)el.value='';}} className="h-9 rounded-lg border border-green-700/50 px-3 text-xs font-semibold text-green-300">Add duration</button></div></div>
+              <div className="flex flex-wrap items-end gap-2 rounded-lg border border-[#292929] p-3"><p className="w-full text-xs text-gray-500">Only the player counts listed in this matrix will be allowed when starting or updating a session.</p><label className="text-[11px] text-gray-500">Add player count<input id={`${game}-new-player`} type="number" min="1" max="20" placeholder="e.g. 4" className="form-input !h-9 !w-28"/></label><button type="button" disabled={!canManageSettings} onClick={()=>{const el=document.getElementById(`${game}-new-player`);addMatrixPlayer(game,el?.value);if(el)el.value='';}} className="h-9 rounded-lg border border-green-700/50 px-3 text-xs font-semibold text-green-300">+ Add</button><label className="text-[11px] text-gray-500">Duplicate rates from<select id={`${game}-duplicate-source`} className="form-input !h-9 !w-32">{players.map((n)=><option key={n} value={n}>{n} player{n==='1'?'':'s'}</option>)}</select></label><label className="text-[11px] text-gray-500">New player count<input id={`${game}-duplicate-target`} type="number" min="1" max="20" placeholder="e.g. 7" className="form-input !h-9 !w-28"/></label><button type="button" disabled={!canManageSettings} onClick={()=>duplicateMatrixPlayer(game,document.getElementById(`${game}-duplicate-source`)?.value,document.getElementById(`${game}-duplicate-target`)?.value)} className="h-9 rounded-lg border border-blue-700/50 px-3 text-xs font-semibold text-blue-300">Duplicate rates</button></div>
+              <div className="flex flex-wrap items-end gap-2 rounded-lg border border-[#292929] p-3"><label className="text-[11px] text-gray-500">Bulk adjustment<select id={`${game}-fixed-bulk-mode`} className="form-input !h-9 !w-32"><option value="percent">Increase %</option><option value="amount">Add ₹</option><option value="set">Set price ₹</option></select></label><label className="text-[11px] text-gray-500">Value<input id={`${game}-fixed-bulk-value`} type="number" min="0" step="0.01" placeholder="e.g. 10" className="form-input !h-9 !w-28"/></label><button type="button" disabled={!canManageSettings} onClick={()=>applyFixedBulk(game,document.getElementById(`${game}-fixed-bulk-mode`)?.value,document.getElementById(`${game}-fixed-bulk-value`)?.value)} className="h-9 rounded-lg border border-green-700/50 px-3 text-xs font-semibold text-green-300">Apply to matrix</button></div>
+              <div className="overflow-x-auto rounded-xl border border-[#292929]"><table className="w-full min-w-[620px] text-sm"><thead className="bg-[#191919] text-xs text-gray-500"><tr><th className="p-3 text-left">Players</th>{cfg.fixed_duration.durations.map((duration)=><th key={duration} className="p-3 text-left"><div className="flex items-center justify-between gap-2">{duration} min (₹){canManageSettings && <button type="button" onClick={()=>removeMatrixDuration(game,duration)} className="text-gray-500 hover:text-red-400" aria-label={`Remove ${duration} minute duration`}>×</button>}</div></th>)}</tr></thead><tbody>{players.map((player)=><tr key={player} className="border-t border-[#292929]"><td className="p-3 font-semibold text-gray-200">{player} {player==='1'?'player':'players'}</td>{cfg.fixed_duration.durations.map((duration)=><td key={duration} className="p-2"><input type="number" min="0" step="0.01" disabled={!canManageSettings || !cfg.enabled_modes.includes('fixed_duration')} value={cfg.fixed_duration.prices?.[player]?.[String(duration)] ?? 0} onChange={(e)=>updateGameConfig(game,(old)=>({...old,fixed_duration:{...old.fixed_duration,prices:{...old.fixed_duration.prices,[player]:{...(old.fixed_duration.prices[player]||{}),[String(duration)]:e.target.value===''?'':Number(e.target.value)}}}}))} className="form-input !h-10"/></td>)}</tr>)}</tbody></table></div>
+            </div>
+          </section>;
+            })}
+            {(selectedGame === "snooker" || selectedGame === "mini_snooker") && (
+              <section className="rounded-2xl border border-[#292929] bg-[#141414] p-5">
+                <div className="mb-3">
+                  <h3 className="font-semibold text-white">R.D. add-on</h3>
+                  <p className="mt-1 text-xs text-gray-500">Charged once per session for Snooker and Mini Snooker only.</p>
+                </div>
+                {numberInput("R.D. add-on (once per session)", "rd_price", pricing.rd_price)}
+              </section>
+            )}
           </div>
-        </section>
-
-        <section className="rounded-2xl border border-[#292929] bg-[#141414] p-5 space-y-4">
-          <h2 className="font-bold text-lg">Add-ons</h2>
-
-          {numberInput(
-            "R.D. add-on (once per session)",
-            "rd_price",
-            pricing.rd_price
-          )}
-        </section>
-      </div>
+        </div>
+      )}
 
       {/* SAVE PRICING */}
       {canManageSettings && <div className="fixed inset-x-0 bottom-0 z-30 border-t border-[#292929] bg-[#0b0b0b]/95 px-4 py-3 shadow-[0_-12px_35px_rgba(0,0,0,0.45)] backdrop-blur-md lg:left-56 lg:px-8">
@@ -609,16 +845,26 @@ export default function GamePricing() {
             </p>
           </div>
 
-          <button
-            onClick={save}
-            disabled={saving || !hasChanges}
-            className="h-11 shrink-0 rounded-xl bg-green-700 px-6 text-sm font-semibold text-white transition-colors hover:bg-green-600 disabled:cursor-not-allowed disabled:opacity-45"
-          >
-            <span className="flex items-center gap-2">
-              <Save className="h-4 w-4" />
-              {saving ? "Saving…" : "Save Pricing"}
-            </span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={clearAllPrices}
+              disabled={saving}
+              className="h-11 shrink-0 rounded-xl border border-red-500/40 bg-red-500/10 px-4 text-sm font-semibold text-red-300 transition-colors hover:border-red-400/70 hover:bg-red-500/15 disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              Clear all prices
+            </button>
+            <button
+              onClick={save}
+              disabled={saving || !hasChanges}
+              className="h-11 shrink-0 rounded-xl bg-green-700 px-6 text-sm font-semibold text-white transition-colors hover:bg-green-600 disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <span className="flex items-center gap-2">
+                <Save className="h-4 w-4" />
+                {saving ? "Saving…" : "Save Pricing"}
+              </span>
+            </button>
+          </div>
         </div>
       </div>}
     </div>

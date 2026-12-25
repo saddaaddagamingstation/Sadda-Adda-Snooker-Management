@@ -161,39 +161,110 @@ DEFAULT_GAME_PRICING = {
     "rd_price": 20,
 }
 
+def _default_game_configs():
+    configs = {}
+    for game, player_rows in {
+        "snooker": {str(n): {"per_minute": 5, "per_hour": float(DEFAULT_GAME_PRICING["snooker"]["players"][str(n)]) * 2, "billing_unit": "hour"} for n in range(2, 7)},
+        "mini_snooker": {str(n): {"per_minute": 5, "per_hour": float(DEFAULT_GAME_PRICING["mini_snooker"]["players"][str(n)]) * 2, "billing_unit": "hour"} for n in range(2, 7)},
+        "pool": {str(n): {"per_minute": 4, "per_hour": 240, "billing_unit": "hour"} for n in range(1, 7)},
+        "ps5": {str(n): {"per_minute": round(float(DEFAULT_GAME_PRICING["ps5"]["package_60"][str(n)]) / 60, 2), "per_hour": float(DEFAULT_GAME_PRICING["ps5"]["package_60"][str(n)]), "billing_unit": "hour"} for n in range(1, 5)},
+    }.items():
+        if game in ("snooker", "mini_snooker"):
+            durations = [30, 60]
+            prices = {str(n): {"30": float(DEFAULT_GAME_PRICING[game]["players"][str(n)]), "60": float(DEFAULT_GAME_PRICING[game]["players"][str(n)]) + 30 * float(DEFAULT_GAME_PRICING[game]["extra_minute"])} for n in range(2, 7)}
+        elif game == "pool":
+            durations = [30, 60]
+            prices = {str(n): {"30": float(DEFAULT_GAME_PRICING["pool"]["package_30"]), "60": float(DEFAULT_GAME_PRICING["pool"]["package_60"])} for n in range(1, 7)}
+        else:
+            durations = [30, 60, 90, 120, 180, 240, 300, 360]
+            prices = {}
+            for n in range(1, 5):
+                p30 = float(DEFAULT_GAME_PRICING["ps5"]["package_30"][str(n)])
+                p60 = float(DEFAULT_GAME_PRICING["ps5"]["package_60"][str(n)])
+                prices[str(n)] = {str(duration): round((duration // 60) * p60 + (p30 if duration % 60 else 0), 2) for duration in durations}
+        configs[game] = {"enabled_modes": ["time_based", "fixed_duration"], "time_based": {"players": player_rows}, "fixed_duration": {"durations": durations, "prices": prices}}
+    return configs
+
+
+def _normalize_game_configs(raw):
+    defaults = _default_game_configs()
+    if not isinstance(raw, dict):
+        return defaults
+    normalized = {}
+    for game, fallback in defaults.items():
+        item = raw.get(game) if isinstance(raw.get(game), dict) else {}
+        modes = item.get("enabled_modes", fallback["enabled_modes"])
+        if not isinstance(modes, list) or not modes or any(mode not in ("time_based", "fixed_duration") for mode in modes):
+            raise HTTPException(status_code=400, detail=f"Select at least one valid pricing mode for {game}")
+        time_data = item.get("time_based") if isinstance(item.get("time_based"), dict) else {}
+        player_rows = time_data.get("players") if isinstance(time_data.get("players"), dict) else {}
+        normalized_rows = {}
+        # If a matrix was explicitly saved, its player rows are the source of truth.
+        # This allows owners to remove player counts instead of defaults silently restoring them.
+        source_rows = player_rows if isinstance(item.get("time_based"), dict) and isinstance(item.get("time_based", {}).get("players"), dict) else fallback["time_based"]["players"]
+        for player, row in source_rows.items():
+            try:
+                n = int(player)
+                per_minute = float(row.get("per_minute", 0))
+                per_hour = float(row.get("per_hour", 0))
+                unit = str(row.get("billing_unit", "hour"))
+            except (TypeError, ValueError, AttributeError):
+                raise HTTPException(status_code=400, detail=f"Invalid time-based rate for {game}, {player} players")
+            if n < 1 or n > 20 or per_minute < 0 or per_hour < 0 or unit not in ("minute", "hour"):
+                raise HTTPException(status_code=400, detail=f"Invalid time-based rate for {game}, {player} players")
+            normalized_rows[str(n)] = {"per_minute": per_minute, "per_hour": per_hour, "billing_unit": unit}
+        if not normalized_rows:
+            raise HTTPException(status_code=400, detail=f"Configure at least one player count for {game}")
+        fixed = item.get("fixed_duration") if isinstance(item.get("fixed_duration"), dict) else {}
+        durations = fixed.get("durations", fallback["fixed_duration"]["durations"])
+        try:
+            durations = sorted({int(x) for x in durations})
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail=f"Invalid fixed durations for {game}")
+        if not durations or any(x < 1 or x > 1440 for x in durations):
+            raise HTTPException(status_code=400, detail=f"Add at least one valid fixed duration for {game}")
+        raw_prices = fixed.get("prices") if isinstance(fixed.get("prices"), dict) else {}
+        prices = {}
+        for player in normalized_rows:
+            row = raw_prices.get(player, fallback["fixed_duration"]["prices"].get(player, {}))
+            if not isinstance(row, dict): row = {}
+            prices[player] = {}
+            for duration in durations:
+                try: amount = float(row.get(str(duration), 0))
+                except (TypeError, ValueError): raise HTTPException(status_code=400, detail=f"Invalid fixed price for {game}")
+                if amount < 0: raise HTTPException(status_code=400, detail=f"Invalid fixed price for {game}")
+                prices[player][str(duration)] = amount
+        normalized[game] = {"enabled_modes": list(dict.fromkeys(modes)), "time_based": {"players": normalized_rows}, "fixed_duration": {"durations": durations, "prices": prices}}
+    return normalized
+
+
 async def _get_game_pricing():
     saved = await db.settings.find_one({"key": "game_pricing"}, {"_id": 0})
     value = (saved or {}).get("value") or {}
-    # Merge defaults so newly introduced fields remain available on older configs.
-    result = {**DEFAULT_GAME_PRICING, **value}
-    for game in ("snooker", "mini_snooker"):
-        result[game] = {**DEFAULT_GAME_PRICING[game], **(value.get(game) or {})}
-        result[game]["players"] = {**DEFAULT_GAME_PRICING[game]["players"], **(value.get(game, {}).get("players") or {})}
-    result["pool"] = {**DEFAULT_GAME_PRICING["pool"], **(value.get("pool") or {})}
-    saved_ps5 = value.get("ps5") or {}
-    legacy_hourly = saved_ps5.get("players") or {}
-    result["ps5"] = {
-        "package_30": {
-            **DEFAULT_GAME_PRICING["ps5"]["package_30"],
-            **(saved_ps5.get("package_30") or {}),
-        },
-        "package_60": {
-            **DEFAULT_GAME_PRICING["ps5"]["package_60"],
-            **(saved_ps5.get("package_60") or {}),
-        },
+
+    # Defaults are only for a club that has never saved pricing. Once a pricing
+    # document exists, its values are authoritative: zero/empty values stay
+    # cleared and must never be repopulated from historical defaults.
+    if not saved:
+        result = dict(DEFAULT_GAME_PRICING)
+        result["game_configs"] = _default_game_configs()
+    else:
+        result = {
+            "snooker": value.get("snooker") or {"players": {}, "extra_minute": 0},
+            "mini_snooker": value.get("mini_snooker") or {"players": {}, "extra_minute": 0},
+            "pool": value.get("pool") or {"package_30": 0, "package_60": 0},
+            "ps5": value.get("ps5") or {"package_30": {}, "package_60": {}},
+            "rd_price": value.get("rd_price", 0),
+        }
+        raw_configs = value.get("game_configs")
+        result["game_configs"] = _normalize_game_configs(raw_configs) if isinstance(raw_configs, dict) else {}
+
+    result["duration_options"] = {
+        game: list((config.get("fixed_duration") or {}).get("durations", []))
+        for game, config in (result.get("game_configs") or {}).items()
     }
-    # Migrate older saved hourly player rates without changing their 60-minute price.
-    for player in range(1, 5):
-        key = str(player)
-        if key in legacy_hourly:
-            hourly = float(legacy_hourly[key])
-            if key not in (saved_ps5.get("package_60") or {}):
-                result["ps5"]["package_60"][key] = hourly
-            if key not in (saved_ps5.get("package_30") or {}):
-                result["ps5"]["package_30"][key] = round(hourly / 2, 2)
-    # Canonical duration choices are owned by the backend and consumed by the
-    # Happy Hours UI; this prevents the promotion form inventing its own list.
-    result["duration_options"] = {game: list(options) for game, options in GAME_DURATION_OPTIONS.items()}
+    # PS5 duration options are still the separate supported booking blocks.
+    result["duration_options"].setdefault("ps5", list(GAME_DURATION_OPTIONS["ps5"]))
     return result
 
 
@@ -205,6 +276,11 @@ def _game_type(session_or_table):
 
 def _fixed_block_price(game_type: str, player_count: int, duration_minutes: int, pricing=None) -> float:
     pricing = pricing or DEFAULT_GAME_PRICING
+    matrix = (pricing.get("game_configs") or {}).get(game_type) or {}
+    fixed_matrix = matrix.get("fixed_duration") or {}
+    matrix_price = ((fixed_matrix.get("prices") or {}).get(str(player_count)) or {}).get(str(int(duration_minutes)))
+    if matrix_price is not None:
+        return round(float(matrix_price), 2)
     if game_type == "pool":
         if duration_minutes == 30:
             return float(pricing["pool"]["package_30"])
@@ -391,9 +467,25 @@ async def _sync_game_timer(session, now=None):
     return session
 
 
-def _new_fixed_segment(game_type, player_count, duration_minutes, now, pricing=None):
+def _time_based_rate(game_type, player_count, pricing=None):
     pricing = pricing or DEFAULT_GAME_PRICING
-    amount = _fixed_block_price(game_type, player_count, duration_minutes, pricing)
+    row = (((pricing.get("game_configs") or {}).get(game_type) or {}).get("time_based") or {}).get("players", {}).get(str(player_count)) or {}
+    if row:
+        per_minute = float(row.get("per_minute", 0) or 0)
+        per_hour = float(row.get("per_hour", 0) or 0)
+        unit = row.get("billing_unit", "minute")
+        return per_minute if unit == "minute" else per_hour / 60.0
+    return float(pricing.get(game_type, {}).get("extra_minute", 5) or 0)
+
+
+def _new_fixed_segment(game_type, player_count, duration_minutes, now, pricing=None, pricing_mode="fixed_duration"):
+    pricing = pricing or DEFAULT_GAME_PRICING
+    if pricing_mode == "time_based":
+        rate_per_minute = _time_based_rate(game_type, player_count, pricing)
+        amount = round(rate_per_minute * int(duration_minutes), 2)
+    else:
+        amount = _fixed_block_price(game_type, player_count, duration_minutes, pricing)
+        rate_per_minute = _time_based_rate(game_type, player_count, pricing) if pricing_mode == "time_based" else float(pricing.get(game_type, {}).get("extra_minute", 5) or 0)
     return {
         "id": str(uuid.uuid4()),
         "kind": "fixed",
@@ -402,7 +494,7 @@ def _new_fixed_segment(game_type, player_count, duration_minutes, now, pricing=N
         "duration_seconds": int(duration_minutes) * 60,
         "played_seconds": 0,
         "amount": amount,
-        "rate_per_minute": float(pricing.get(game_type, {}).get("extra_minute", 5)),
+        "rate_per_minute": float(rate_per_minute),
         "started_at": iso(now),
         "status": "active",
     }
@@ -482,11 +574,12 @@ class SessionStart(BaseModel):
     phone: str = Field(default="", pattern=r"^(?:\d{10})?$")
     notes: Optional[str] = ""
     billing_type: Literal["normal", "membership", "package"] = "normal"
+    pricing_mode: Literal["time_based", "fixed_duration"] = "time_based"
     membership_id: Optional[str] = None
     package_id: Optional[str] = None
     package_sale_id: Optional[str] = None
     booking_id: Optional[str] = None
-    player_count: Optional[int] = Field(default=2, ge=1, le=6)
+    player_count: Optional[int] = Field(default=2, ge=1, le=20)
     rd_selected: bool = False
     duration_minutes: Optional[int] = Field(default=30, ge=1, le=1440)
     game_type: Optional[Literal["snooker", "mini_snooker", "pool", "ps5"]] = None
@@ -498,7 +591,7 @@ class TimerExtend(BaseModel):
     duration_minutes: int = Field(ge=1, le=1440)
 
 class SessionPlayerCountUpdate(BaseModel):
-    player_count: int = Field(ge=1, le=6)
+    player_count: int = Field(ge=1, le=20)
 
 class MembershipCreate(BaseModel):
     member_name: str
@@ -571,9 +664,10 @@ class FoodOrderAttach(BaseModel):
     game_type: Optional[Literal["snooker", "mini_snooker", "pool", "ps5"]] = None
     # Membership billing is supported only for PS5 and is validated by start_session.
     billing_type: Literal["normal", "membership"] = "normal"
+    pricing_mode: Literal["time_based", "fixed_duration"] = "time_based"
     membership_id: Optional[str] = None
     # PS5 supports 1-4 players; cue sports are validated by start_session.
-    player_count: Optional[int] = Field(default=2, ge=1, le=6)
+    player_count: Optional[int] = Field(default=2, ge=1, le=20)
     rd_selected: bool = False
     duration_minutes: Optional[int] = Field(default=30, ge=1, le=1440)
     pin_enabled: bool = False
@@ -1166,6 +1260,7 @@ async def update_game_pricing(body: GamePricingUpdate, user=Depends(require_perm
             "package_60": {str(n): float(ps5_60[str(n)]) for n in range(1, 5)},
         },
         "rd_price": float(p["rd_price"]),
+        "game_configs": _normalize_game_configs(p.get("game_configs")),
     }
     await db.settings.update_one(
         {"key": "game_pricing"},
@@ -1220,18 +1315,39 @@ def _normalize_happy_hours(items):
                 price = float(override.get("price", -1))
             except (TypeError, ValueError):
                 raise HTTPException(status_code=400, detail="Invalid game/player/duration promotional price")
-            max_players = 4 if game == "ps5" else 6
-            min_players = 1 if game == "ps5" else 2
+            max_players = 20
+            min_players = 1
             if (game not in game_types or not min_players <= players <= max_players
-                    or duration not in duration_options.get(game, set()) or price < 0):
+                    or not 1 <= duration <= 1440 or price < 0):
                 raise HTTPException(status_code=400, detail="Invalid game/player/duration promotional price")
             key = (game, players, duration)
             if key in seen_override_keys:
                 raise HTTPException(status_code=400, detail="Duplicate promotional price for the same game, player count and duration")
             seen_override_keys.add(key)
             overrides.append({"game_type": game, "player_count": players, "duration_minutes": duration, "price": price})
-        if mode == "fixed_price" and not overrides:
+        if mode == "fixed_price" and "fixed_duration" in (item.get("billing_modes") or ["time_based", "fixed_duration"]) and not overrides:
             raise HTTPException(status_code=400, detail="Add at least one game, player count and duration promotional price")
+        billing_modes = item.get("billing_modes", ["time_based", "fixed_duration"])
+        if not isinstance(billing_modes, list) or not billing_modes or any(x not in ("time_based", "fixed_duration") for x in billing_modes):
+            raise HTTPException(status_code=400, detail="Select at least one Happy Hours billing mode")
+        time_based_overrides = []
+        seen_time_keys = set()
+        for rate in item.get("time_based_overrides") or []:
+            if not isinstance(rate, dict):
+                raise HTTPException(status_code=400, detail="Invalid time-based promotional rate")
+            game = str(rate.get("game_type") or "")
+            try:
+                players = int(rate.get("player_count", 0)); per_minute = float(rate.get("per_minute", 0)); per_hour = float(rate.get("per_hour", 0)); unit = str(rate.get("billing_unit", "hour"))
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=400, detail="Invalid time-based promotional rate")
+            min_players, max_players = (1, 4) if game == "ps5" else (1, 20)
+            if game not in game_types or not min_players <= players <= max_players or per_minute < 0 or per_hour < 0 or unit not in ("minute", "hour"):
+                raise HTTPException(status_code=400, detail="Invalid time-based promotional rate")
+            key = (game, players)
+            if key in seen_time_keys:
+                raise HTTPException(status_code=400, detail="Duplicate time-based promotional player rate")
+            seen_time_keys.add(key)
+            time_based_overrides.append({"game_type": game, "player_count": players, "per_minute": per_minute, "per_hour": per_hour, "billing_unit": unit})
         normalized.append({
             "id": str(item.get("id") or uuid.uuid4()), "name": name,
             "start_time": start_time, "end_time": end_time, "days": days,
@@ -1240,6 +1356,8 @@ def _normalize_happy_hours(items):
             "discount_amount": flat_amount if mode == "flat" else 0,
             "fixed_price": fixed_price if mode == "fixed_price" else 0,
             "price_overrides": overrides,
+            "billing_modes": list(dict.fromkeys(billing_modes)),
+            "time_based_overrides": time_based_overrides,
             "active": bool(item.get("active", True)),
         })
     return normalized
@@ -1263,12 +1381,14 @@ async def update_happy_hours(body: dict, user=Depends(require_permission("settin
     return {"rules": (saved or {}).get("value", [])}
 
 
-async def _active_happy_hour(game_type: str, started_at: datetime, duration_minutes: int = None, player_count: int = None):
+async def _active_happy_hour(game_type: str, started_at: datetime, duration_minutes: int = None, player_count: int = None, pricing_mode: str = None):
     saved = await db.settings.find_one({"key": "happy_hours"}, {"_id": 0, "value": 1})
     local = started_at.astimezone(CLUB_TIMEZONE)
     weekday, minute = local.weekday(), local.hour * 60 + local.minute
     for rule in (saved or {}).get("value", []):
         if not rule.get("active", True) or game_type not in (rule.get("game_types") or []):
+            continue
+        if pricing_mode and pricing_mode not in (rule.get("billing_modes") or ["time_based", "fixed_duration"]):
             continue
         start = int(rule["start_time"][:2]) * 60 + int(rule["start_time"][3:])
         end = int(rule["end_time"][:2]) * 60 + int(rule["end_time"][3:])
@@ -1281,14 +1401,28 @@ async def _active_happy_hour(game_type: str, started_at: datetime, duration_minu
         if matches and rule_weekday in (rule.get("days") or []):
             # Fixed-price promotions are duration/player-specific. A rule must
             # have an exact override for the selected session or it is not eligible.
+            selected_mode = pricing_mode or "fixed_duration"
             if rule.get("pricing_mode") == "fixed_price":
-                overrides = rule.get("price_overrides") or []
-                exact_override = any(
-                    str(item.get("game_type")) == game_type
-                    and int(item.get("player_count") or 0) == int(player_count or 0)
-                    and int(item.get("duration_minutes") or 0) == int(duration_minutes or 0)
-                    for item in overrides
-                )
+                if selected_mode == "fixed_duration":
+                    overrides = rule.get("price_overrides") or []
+                    exact_override = any(
+                        str(item.get("game_type")) == game_type
+                        and int(item.get("player_count") or 0) == int(player_count or 0)
+                        and int(item.get("duration_minutes") or 0) == int(duration_minutes or 0)
+                        for item in overrides
+                    )
+                else:
+                    overrides = rule.get("time_based_overrides") or []
+                    exact_override = any(
+                        str(item.get("game_type")) == game_type
+                        and int(item.get("player_count") or 0) == int(player_count or 0)
+                        and (
+                            float(item.get("per_minute", 0) or 0) > 0
+                            if item.get("billing_unit") == "minute"
+                            else float(item.get("per_hour", 0) or 0) > 0
+                        )
+                        for item in overrides
+                    )
                 if not exact_override:
                     continue
             return {
@@ -1298,6 +1432,8 @@ async def _active_happy_hour(game_type: str, started_at: datetime, duration_minu
                 "discount_amount": float(rule.get("discount_amount", 0) or 0),
                 "fixed_price": float(rule.get("fixed_price", 0) or 0),
                 "price_overrides": list(rule.get("price_overrides") or []),
+                "billing_modes": list(rule.get("billing_modes") or ["time_based", "fixed_duration"]),
+                "time_based_overrides": list(rule.get("time_based_overrides") or []),
                 "applied_at": iso(started_at),
             }
     return None
@@ -1307,12 +1443,15 @@ async def _active_happy_hour(game_type: str, started_at: datetime, duration_minu
 async def preview_session_happy_hour(
     game_type: Literal["snooker", "mini_snooker", "pool", "ps5"],
     duration_minutes: int = Query(30, ge=1, le=1440),
-    player_count: int = Query(2, ge=1, le=6),
+    player_count: int = Query(2, ge=1, le=20),
+    pricing_mode: Literal["time_based", "fixed_duration"] = Query("time_based"),
     user=Depends(require_permission("sessions_start")),
 ):
     """Return a matching active promotion for the current club-local start time."""
     started_at = now_utc()
-    rule = await _active_happy_hour(game_type, started_at, duration_minutes, player_count)
+    rule = await _active_happy_hour(
+        game_type, started_at, duration_minutes, player_count, pricing_mode
+    )
     return {
         "eligible": bool(rule),
         "game_type": game_type,
@@ -1328,6 +1467,22 @@ def _happy_hour_table_adjustment(session, table_amount: float, rd_amount: float 
     mode = rule.get("pricing_mode", "percentage")
     discountable = max(0.0, float(table_amount) - (float(rd_amount) if session.get("game_timer_enabled") else 0.0))
     discount = 0.0
+    session_pricing_mode = session.get("pricing_mode", "fixed_duration")
+    if session_pricing_mode == "time_based":
+        player_count = int(session.get("player_count") or 0)
+        rate = next((x for x in (rule.get("time_based_overrides") or [])
+                     if x.get("game_type") == session.get("game_type")
+                     and int(x.get("player_count") or 0) == player_count), None)
+        if rate is not None:
+            segment = next((seg for seg in (session.get("game_billing_segments") or []) if seg.get("kind") == "fixed"), None)
+            duration = int((segment or {}).get("duration_minutes") or session.get("duration_minutes") or 0)
+            promo_per_minute = float(rate.get("per_minute", 0) or 0) if rate.get("billing_unit") == "minute" else float(rate.get("per_hour", 0) or 0) / 60.0
+            promo_price = round(promo_per_minute * duration, 2)
+            # The promotional time-based rate replaces only the initial prepaid
+            # block. Any later extension/count-up segments retain their own rates.
+            initial_amount = float((segment or {}).get("amount", 0) or 0)
+            discount = min(initial_amount, max(0.0, initial_amount - promo_price))
+            return min(discountable, round(discount, 2))
     if mode == "percentage":
         discount = round(discountable * float(rule.get("discount_percent", 0) or 0) / 100.0, 2)
     elif mode == "flat":
@@ -1860,8 +2015,8 @@ async def create_ps5_booking(body: PS5BookingCreate, user=Depends(require_permis
     if body.membership_id:
         if duration_seconds <= 0 or duration_seconds > 7200 or duration_seconds % 60 != 0:
             raise HTTPException(status_code=400, detail="Membership PS5 bookings must be between 1 and 120 minutes")
-    elif duration_seconds not in (1800, 3600, 5400, 7200, 10800, 14400, 18000, 21600):
-        raise HTTPException(status_code=400, detail="Regular PS5 bookings must be 30 minutes, 1 hour, 1.5 hours, or 2 to 6 hours")
+    elif duration_seconds <= 0 or duration_seconds % 60 != 0:
+        raise HTTPException(status_code=400, detail="Regular PS5 booking duration must be a positive whole number of minutes")
     if start < now_utc():
         raise HTTPException(status_code=400, detail="Cannot create a booking in the past")
 
@@ -1874,6 +2029,16 @@ async def create_ps5_booking(body: PS5BookingCreate, user=Depends(require_permis
     pricing = await _get_game_pricing()
     if not 1 <= int(body.player_count) <= 4:
         raise HTTPException(status_code=400, detail="PS5 supports 1 to 4 players")
+    if not body.membership_id and not body.package_id:
+        configured_durations = set(int(value) for value in (pricing.get("duration_options", {}).get("ps5") or []))
+        selected_minutes = int(duration_seconds // 60)
+        if selected_minutes not in configured_durations:
+            raise HTTPException(status_code=400, detail="Choose a configured PS5 booking duration")
+        configured_players = (pricing.get("game_configs", {}).get("ps5", {}).get("fixed_duration", {}).get("prices", {}) or {})
+        if str(body.player_count) not in configured_players:
+            raise HTTPException(status_code=400, detail="Choose a configured PS5 player count")
+        if str(selected_minutes) not in (configured_players.get(str(body.player_count)) or {}):
+            raise HTTPException(status_code=400, detail="No price is configured for this PS5 player count and duration")
 
     # Keep the legacy hourly_rate booking field populated from the configured
     # 60-minute PS5 package rate. Actual booking charges use fixed 30-minute blocks.
@@ -3305,6 +3470,7 @@ async def start_table_from_food_order(
             phone=body.phone,
             notes="",
             billing_type=body.billing_type,
+            pricing_mode=body.pricing_mode,
             membership_id=body.membership_id,
             player_count=body.player_count,
             rd_selected=body.rd_selected,
@@ -4587,6 +4753,11 @@ async def start_session(body: SessionStart, user=Depends(require_permission("ses
             # Early starts are allowed. Starting the booked session consumes
             # membership only from this actual start timestamp.
             body.duration_minutes = int(linked_booking.get("duration_minutes") or body.duration_minutes or 60)
+            # PS5 reservations are quoted and stored using the fixed-duration
+            # matrix. Carry that same mode into the live session so the final
+            # bill cannot silently switch to time-based rates.
+            if not linked_booking.get("membership_id") and not linked_booking.get("package_id"):
+                body.pricing_mode = "fixed_duration"
             if linked_booking.get("package_id"):
                 body.billing_type = "package"
                 body.package_id = linked_booking["package_id"]
@@ -4614,7 +4785,7 @@ async def start_session(body: SessionStart, user=Depends(require_permission("ses
     pricing = await _get_game_pricing()
     session_started_at = now_utc()
     eligible_happy_hour = (
-        await _active_happy_hour(game_type, session_started_at, int(body.duration_minutes or 30), int(body.player_count or 2))
+        await _active_happy_hour(game_type, session_started_at, int(body.duration_minutes or 30), int(body.player_count or 2), body.pricing_mode)
         if body.billing_type == "normal" and body.apply_happy_hour
         else None
     )
@@ -4632,17 +4803,23 @@ async def start_session(body: SessionStart, user=Depends(require_permission("ses
             detail="The Happy Hours promotion is no longer active. Check the current promotion and try again.",
         )
     game_timer_enabled = body.billing_type in ("normal", "package") and game_type in ("snooker", "mini_snooker", "pool", "ps5")
+    game_config = (pricing.get("game_configs") or {}).get(game_type) or {}
+    if body.billing_type == "normal":
+        enabled_modes = game_config.get("enabled_modes") or ["time_based", "fixed_duration"]
+        if body.pricing_mode not in enabled_modes:
+            raise HTTPException(status_code=400, detail="This pricing mode is disabled for the selected game")
     if game_timer_enabled:
         duration = int(body.duration_minutes or 30)
-        if game_type == "pool" and duration not in (30, 60):
-            raise HTTPException(status_code=400, detail="Pool packages are 30 or 60 minutes")
-        if game_type in ("snooker", "mini_snooker") and not 2 <= int(body.player_count or 0) <= 6:
-            raise HTTPException(status_code=400, detail="Choose 2 to 6 players")
+        if body.billing_type == "normal":
+            allowed_durations = ((game_config.get("fixed_duration") or {}).get("durations") or [])
+            if duration not in allowed_durations:
+                raise HTTPException(status_code=400, detail="Choose a configured session duration for this game")
+        configured_players = set(str(key) for key in (((game_config.get("time_based") or {}).get("players") or {})))
         if game_type == "ps5":
-            if duration not in (30, 60, 90, 120):
-                raise HTTPException(status_code=400, detail="PS5 sessions must be 30, 60, 90, or 120 minutes")
             if not 1 <= int(body.player_count or 1) <= 4:
                 raise HTTPException(status_code=400, detail="PS5 supports 1 to 4 players")
+        elif str(int(body.player_count or 2)) not in configured_players:
+            raise HTTPException(status_code=400, detail="Choose a configured player count for this game")
     membership = None
     if body.billing_type == "membership":
         if game_type != "ps5":
@@ -4671,16 +4848,18 @@ async def start_session(body: SessionStart, user=Depends(require_permission("ses
             available_seconds = max(1, int((ps5_auto_end_at - session_started_at).total_seconds()))
             effective_timer_seconds = min(effective_timer_seconds, available_seconds)
             effective_minutes = max(1, math.ceil(effective_timer_seconds / 60))
-            segment = _new_fixed_segment(game_type, int(body.player_count or 1), effective_minutes, session_started_at, pricing)
+            segment = _new_fixed_segment(game_type, int(body.player_count or 1), effective_minutes, session_started_at, pricing, body.pricing_mode if body.billing_type == "normal" else "fixed_duration")
             segment["duration_seconds"] = effective_timer_seconds
             segment["duration_minutes"] = effective_minutes
-            segment["amount"] = _fixed_block_price(
-                "ps5", int(body.player_count or 1), int(math.ceil(effective_timer_seconds / 1800) * 30), pricing
+            segment["amount"] = (
+                round(_time_based_rate("ps5", int(body.player_count or 1), pricing) * effective_minutes, 2)
+                if body.billing_type == "normal" and body.pricing_mode == "time_based"
+                else _fixed_block_price("ps5", int(body.player_count or 1), int(math.ceil(effective_timer_seconds / 1800) * 30), pricing)
             )
             initial_billing_segments = [segment]
             duration = effective_minutes
         else:
-            initial_billing_segments = [_new_fixed_segment(game_type, int(body.player_count or 2), duration, session_started_at, pricing)]
+            initial_billing_segments = [_new_fixed_segment(game_type, int(body.player_count or 2), duration, session_started_at, pricing, body.pricing_mode if body.billing_type == "normal" else "fixed_duration")]
         if selected_package:
             initial_billing_segments[0]["amount"] = float(selected_package.get("price", 0))
             initial_billing_segments[0]["package_id"] = selected_package["id"]
@@ -4696,6 +4875,7 @@ async def start_session(body: SessionStart, user=Depends(require_permission("ses
         "phone": body.phone,
         "notes": body.notes or "",
         "billing_type": body.billing_type,
+        "pricing_mode": body.pricing_mode if body.billing_type == "normal" else ("package" if body.billing_type == "package" else "membership"),
         "membership_id": body.membership_id if body.billing_type == "membership" else None,
         "package_id": selected_package["id"] if selected_package else None,
         "package_name": selected_package.get("name") if selected_package else None,
@@ -4848,7 +5028,10 @@ async def continue_game_timer(session_id: str, user=Depends(require_permission("
     now = now_utc()
     segments = list(s.get("game_billing_segments", []))
     pricing = s.get("pricing_snapshot") or await _get_game_pricing()
-    segments.append({"id": str(uuid.uuid4()), "kind": "countup", "elapsed_seconds": 0, "started_at": iso(now), "status": "active", "rate_per_minute": float(pricing.get(_game_type(s), {}).get("extra_minute", 5))})
+    continue_rate = (_time_based_rate(_game_type(s), int(s.get("player_count") or 2), pricing)
+                     if s.get("pricing_mode") == "time_based"
+                     else float(pricing.get(_game_type(s), {}).get("extra_minute", 5) or 0))
+    segments.append({"id": str(uuid.uuid4()), "kind": "countup", "elapsed_seconds": 0, "started_at": iso(now), "status": "active", "rate_per_minute": continue_rate})
     result = await db.sessions.update_one(
         {"id": session_id, "status": "active", "timer_mode": "awaiting_decision"},
         {
@@ -4888,15 +5071,18 @@ async def extend_game_timer(session_id: str, body: TimerExtend, user=Depends(req
             raise HTTPException(status_code=409, detail="The next reservation start time has been reached. This session will end automatically.")
         extension_seconds = min(extension_seconds, remaining_to_cutoff)
         extension_minutes = max(1, math.ceil(extension_seconds / 60))
-        segment = _new_fixed_segment(game_type, int(s.get("player_count") or 1), extension_minutes, now, pricing)
+        session_pricing_mode = s.get("pricing_mode", "fixed_duration")
+        segment = _new_fixed_segment(game_type, int(s.get("player_count") or 1), extension_minutes, now, pricing, session_pricing_mode)
         segment["duration_seconds"] = extension_seconds
         segment["duration_minutes"] = extension_minutes
-        segment["amount"] = _fixed_block_price(
-            "ps5", int(s.get("player_count") or 1), int(math.ceil(extension_seconds / 1800) * 30), pricing
+        segment["amount"] = (
+            round(_time_based_rate("ps5", int(s.get("player_count") or 1), pricing) * extension_minutes, 2)
+            if session_pricing_mode == "time_based"
+            else _fixed_block_price("ps5", int(s.get("player_count") or 1), int(math.ceil(extension_seconds / 1800) * 30), pricing)
         )
         segments.append(segment)
     else:
-        segments.append(_new_fixed_segment(game_type, int(s.get("player_count") or 2), duration, now, pricing))
+        segments.append(_new_fixed_segment(game_type, int(s.get("player_count") or 2), duration, now, pricing, s.get("pricing_mode", "fixed_duration")))
     # Append atomically so a simultaneous timer sync/alert request cannot replace
     # earlier completed billing blocks with only the newest extension.
     new_segment = segments[-1]
@@ -4929,11 +5115,15 @@ async def update_session_player_count(
 
     game_type = _game_type(session)
     player_count = int(body.player_count)
-    if game_type in ("snooker", "mini_snooker") and not 2 <= player_count <= 6:
-        raise HTTPException(status_code=400, detail="Choose 2 to 6 players")
-    if game_type == "ps5" and not 1 <= player_count <= 4:
-        raise HTTPException(status_code=400, detail="PS5 supports 1 to 4 players")
-    if game_type not in ("snooker", "mini_snooker", "pool", "ps5"):
+    if game_type == "ps5":
+        if not 1 <= player_count <= 4:
+            raise HTTPException(status_code=400, detail="PS5 supports 1 to 4 players")
+    elif game_type in ("snooker", "mini_snooker", "pool"):
+        pricing = session.get("pricing_snapshot") or await _get_game_pricing()
+        configured = set(str(key) for key in (((pricing.get("game_configs") or {}).get(game_type, {}).get("time_based") or {}).get("players") or {}))
+        if str(player_count) not in configured:
+            raise HTTPException(status_code=400, detail="Choose a player count configured for this game")
+    else:
         raise HTTPException(status_code=400, detail="Player count cannot be changed for this session")
 
     updates = {"player_count": player_count}

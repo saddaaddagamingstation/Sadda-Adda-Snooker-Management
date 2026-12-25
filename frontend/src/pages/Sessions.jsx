@@ -858,11 +858,24 @@ export default function Sessions() {
                   {s.happy_hour.name || "Happy Hours"} · {s.happy_hour.pricing_mode === "flat" ? `₹${s.happy_hour.discount_amount} off table charges` : s.happy_hour.pricing_mode === "fixed_price" ? "Fixed promotional price for the complete session" : `${s.happy_hour.discount_percent}% off table charges`} · Saving {inr(happyHourDiscount)}
                 </div>
               )}
-              {s.game_timer_enabled && (
-                <div className="px-6 pt-3 text-xs text-gray-400">
-                  {s.game_type === "pool" ? `Pool fixed packages · 30 min ₹${s.pricing_snapshot?.pool?.package_30 ?? 130} / 60 min ₹${s.pricing_snapshot?.pool?.package_60 ?? 250}` : `₹${s.pricing_snapshot?.[s.game_type]?.extra_minute ?? 5}/min after each initial 30-minute block · R.D. ${s.rd_selected ? `₹${s.rd_amount ?? s.pricing_snapshot?.rd_price ?? 20} included once` : "not selected"}`}
-                </div>
-              )}
+              {s.game_timer_enabled && (() => {
+                const pool30 = s.pricing_snapshot?.pool?.package_30;
+                const pool60 = s.pricing_snapshot?.pool?.package_60;
+                const extraRate = s.pricing_snapshot?.[s.game_type]?.extra_minute;
+                const rdRate = s.rd_amount ?? s.pricing_snapshot?.rd_price;
+                const hasPoolPricing = pool30 != null || pool60 != null;
+                const hasExtraPricing = extraRate != null;
+                const hasRdPricing = s.rd_selected && rdRate != null;
+                if (s.game_type === "pool" && !hasPoolPricing) return null;
+                if (s.game_type !== "pool" && !hasExtraPricing && !hasRdPricing) return null;
+                return (
+                  <div className="px-6 pt-3 text-xs text-gray-400">
+                    {s.game_type === "pool"
+                      ? `Pool fixed packages${pool30 != null ? ` · 30 min ₹${pool30}` : ""}${pool60 != null ? ` · 60 min ₹${pool60}` : ""}`
+                      : `${hasExtraPricing ? `₹${extraRate}/min after each initial 30-minute block` : ""}${hasRdPricing ? `${hasExtraPricing ? " · " : ""}R.D. ₹${rdRate} included once` : s.rd_selected ? "" : " · R.D. not selected"}`}
+                  </div>
+                );
+              })()}
               {s.billing_type === "membership" && (
                 <div className="px-6 pt-4 text-sm text-gray-300">
                   <span className="text-green-400 font-semibold">Membership play</span>
@@ -1071,7 +1084,12 @@ export default function Sessions() {
                 onChange={(e) => setNewPlayerCount(Number(e.target.value))}
                 className="w-full h-12 rounded-xl bg-[#0f0f0f] border border-[#303030] px-3 text-white"
               >
-                {(playerCountTarget.game_type === "ps5" ? [1, 2, 3, 4] : playerCountTarget.game_type === "pool" ? [1, 2, 3, 4, 5, 6] : [2, 3, 4, 5, 6]).map((count) => (
+                {(
+                  playerCountTarget.game_type === "ps5"
+                    ? [1, 2, 3, 4]
+                    : Object.keys(playerCountTarget.pricing_snapshot?.game_configs?.[playerCountTarget.game_type]?.time_based?.players || {})
+                        .map(Number).filter(Number.isInteger).sort((a, b) => a - b)
+                ).map((count) => (
                   <option key={count} value={count}>{count} {count === 1 ? "player" : "players"}</option>
                 ))}
               </select>
