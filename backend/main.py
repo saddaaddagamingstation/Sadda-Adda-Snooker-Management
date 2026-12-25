@@ -453,11 +453,20 @@ async def _sync_game_timer(session, now=None):
                 seg["played_seconds"] = float(seg.get("played_seconds", 0)) + float(session.get("timer_remaining_seconds", 0))
                 seg["started_at"] = None
                 seg["status"] = "completed"
+            # Preserve the actual scheduled expiry timestamp. The sync loop may
+            # notice expiry several seconds later; that polling delay must count
+            # as elapsed play time when staff adds another fixed-duration block.
+            timer_started_at = datetime.fromisoformat(session["timer_started_at"])
+            if timer_started_at.tzinfo is None:
+                timer_started_at = timer_started_at.replace(tzinfo=timezone.utc)
+            scheduled_expiry = timer_started_at + timedelta(
+                seconds=float(session.get("timer_remaining_seconds", 0) or 0)
+            )
             updates = {
                 "timer_mode": "awaiting_decision",
                 "timer_remaining_seconds": 0,
                 "timer_started_at": None,
-                "timer_expired_at": iso(now),
+                "timer_expired_at": iso(scheduled_expiry),
                 "game_billing_segments": segments,
             }
             await db.sessions.update_one({"id": session["id"], "status": "active"}, {"$set": updates})
@@ -1269,6 +1278,35 @@ async def update_game_pricing(body: GamePricingUpdate, user=Depends(require_perm
     )
     # Read the document back so the API only reports success after persistence.
     return await _get_game_pricing()
+
+
+# ---- Timer extension game selection ----
+TIMER_EXTENSION_GAMES = ("snooker", "mini_snooker", "pool", "ps5")
+
+def _normalize_timer_extension_games(raw):
+    if raw is None:
+        return list(TIMER_EXTENSION_GAMES)
+    if not isinstance(raw, list):
+        raise HTTPException(status_code=400, detail="Timer extension games must be a list")
+    games = list(dict.fromkeys(str(game).strip().lower() for game in raw))
+    if any(game not in TIMER_EXTENSION_GAMES for game in games):
+        raise HTTPException(status_code=400, detail="Select valid games for timer extension")
+    return games
+
+@api.get("/settings/timer-extension")
+async def get_timer_extension_settings(user=Depends(require_permission("view_settings"))):
+    saved = await db.settings.find_one({"key": "timer_extension_games"}, {"_id": 0, "value": 1})
+    return {"games": _normalize_timer_extension_games((saved or {}).get("value"))}
+
+@api.put("/settings/timer-extension")
+async def update_timer_extension_settings(body: dict, user=Depends(require_permission("settings_update"))):
+    games = _normalize_timer_extension_games(body.get("games"))
+    await db.settings.update_one(
+        {"key": "timer_extension_games"},
+        {"$set": {"key": "timer_extension_games", "value": games, "updated_at": iso(now_utc()), "updated_by": user["id"]}},
+        upsert=True,
+    )
+    return {"games": games}
 
 
 def _normalize_happy_hours(items):
@@ -4338,6 +4376,21 @@ async def _send_session_ended_alert(session: dict):
     await staff_alert_connections.broadcast(payload)
 
 
+async def _send_session_time_expired_alert(session: dict, segment: dict):
+    """Notify staff that a fixed timer expired; never ends or bills the session."""
+    game_type = session.get("game_type") or "snooker"
+    alert = {
+        "id": f"session-time-expired-{session.get('id')}-{segment.get('id')}",
+        "session_id": session.get("id"),
+        "game_type": "PS5" if game_type.lower() == "ps5" else game_type.replace("_", " ").title(),
+        "table_number": session.get("table_number") or "Unknown",
+        "customer_name": session.get("customer_name") or "Customer",
+        "expired_at": session.get("timer_expired_at") or iso(now_utc()),
+        "message": "Scheduled session time has expired. Please attend to the customer.",
+    }
+    await staff_alert_connections.broadcast({"type": "session_time_expired", "alert": alert})
+
+
 @api.websocket("/ws/alerts")
 async def staff_alerts_websocket(websocket: WebSocket):
     # Browsers cannot attach Authorization headers to WebSocket handshakes.
@@ -4392,6 +4445,27 @@ async def staff_alerts_websocket(websocket: WebSocket):
                 },
             })
 
+        recent_expired_sessions = await db.sessions.find(
+            {"status": "active", "timer_mode": "awaiting_decision", "timer_expiry_alert_sent": True, "timer_expired_at": {"$gte": cutoff}},
+            {"_id": 0, "id": 1, "game_type": 1, "table_number": 1, "customer_name": 1, "timer_expired_at": 1, "game_billing_segments": 1},
+        ).sort("timer_expired_at", -1).to_list(100)
+        for session in reversed(recent_expired_sessions):
+            segment = next((x for x in reversed(session.get("game_billing_segments") or []) if x.get("kind") == "fixed"), None)
+            if segment:
+                game_type = session.get("game_type") or "snooker"
+                await websocket.send_json({
+                    "type": "session_time_expired",
+                    "alert": {
+                        "id": f"session-time-expired-{session.get('id')}-{segment.get('id')}",
+                        "session_id": session.get("id"),
+                        "game_type": "PS5" if game_type.lower() == "ps5" else game_type.replace("_", " ").title(),
+                        "table_number": session.get("table_number") or "Unknown",
+                        "customer_name": session.get("customer_name") or "Customer",
+                        "expired_at": session.get("timer_expired_at"),
+                        "message": "Scheduled session time has expired. Please attend to the customer.",
+                    },
+                })
+
         pending_qr_orders = await db.qr_snack_orders.find({"status": "pending"}, {"_id": 0}).sort("created_at", 1).to_list(100)
         for order in pending_qr_orders:
             await websocket.send_json({"type": "qr_snack_order", "alert": order})
@@ -4423,13 +4497,31 @@ async def _scan_timer_alerts_once():
     now = now_utc()
     cursor = db.sessions.find(
         {"status": "active", "game_timer_enabled": True, "timer_mode": {"$in": ["countdown", "awaiting_decision"]}},
-        {"_id": 0, "id": 1, "game_type": 1, "table_number": 1, "is_paused": 1, "game_billing_segments": 1}
+        {"_id": 0, "id": 1, "game_type": 1, "table_number": 1, "customer_name": 1, "is_paused": 1, "game_timer_enabled": 1, "timer_mode": 1, "timer_started_at": 1, "timer_remaining_seconds": 1, "timer_expired_at": 1, "timer_expiry_alert_sent": 1, "game_billing_segments": 1}
     )
     async for session in cursor:
+        # Persist expiry using the existing timer worker. This does not end the
+        # session, create a bill, or alter its active status.
+        if session.get("timer_mode") == "countdown" and not session.get("is_paused"):
+            session = await _sync_game_timer(session, now)
+
         segments = session.get("game_billing_segments") or []
         segment = next((x for x in reversed(segments) if x.get("kind") == "fixed"), None)
         if not segment or not segment.get("id"):
             continue
+
+        # A separate one-time event tells staff the fixed block has expired.
+        # Atomic marker prevents duplicate broadcasts if multiple workers race.
+        if session.get("timer_mode") == "awaiting_decision" and not session.get("timer_expiry_alert_sent"):
+            marker = await db.sessions.update_one(
+                {"id": session["id"], "status": "active", "timer_mode": "awaiting_decision", "timer_expiry_alert_sent": {"$ne": True}},
+                {"$set": {"timer_expiry_alert_sent": True}},
+            )
+            if marker.modified_count:
+                session["timer_expiry_alert_sent"] = True
+                await _send_session_time_expired_alert(session, segment)
+
+        # Existing near-expiry warnings remain unchanged.
         remaining, threshold = _timer_alert_remaining(session, segment, now)
         if remaining is None or remaining > threshold:
             continue
@@ -5054,6 +5146,11 @@ async def extend_game_timer(session_id: str, body: TimerExtend, user=Depends(req
         raise HTTPException(status_code=409, detail="The current timer has not expired")
     duration = int(body.duration_minutes)
     game_type = _game_type(s)
+    extension_settings = await db.settings.find_one({"key": "timer_extension_games"}, {"_id": 0, "value": 1})
+    enabled_extension_games = _normalize_timer_extension_games((extension_settings or {}).get("value"))
+    # This setting controls whether the late-extension formula is applied.
+    # It must never block the basic ability to extend a timer.
+    apply_extension_formula = game_type in enabled_extension_games
     if game_type == "pool" and duration not in (30, 60):
         raise HTTPException(status_code=400, detail="Pool packages are 30 or 60 minutes")
     if game_type == "ps5" and duration not in (30, 60, 90, 120):
@@ -5064,17 +5161,47 @@ async def extend_game_timer(session_id: str, body: TimerExtend, user=Depends(req
     segments = list(s.get("game_billing_segments", []))
     pricing = s.get("pricing_snapshot") or await _get_game_pricing()
     extension_seconds = duration * 60
-    if game_type == "ps5" and s.get("ps5_auto_end_at"):
+
+    # Only fixed-duration pricing gets late-extension deduction. The exact
+    # scheduled expiry is stored by _sync_game_timer; use it rather than the
+    # time the polling loop happened to notice expiry.
+    session_pricing_mode = s.get("pricing_mode", "fixed_duration")
+    elapsed_after_expiry = 0
+    if session_pricing_mode == "fixed_duration" and apply_extension_formula:
+        expired_at = s.get("timer_expired_at")
+        if expired_at:
+            expiry_time = datetime.fromisoformat(expired_at)
+            if expiry_time.tzinfo is None:
+                expiry_time = expiry_time.replace(tzinfo=timezone.utc)
+            elapsed_after_expiry = max(0, int((now - expiry_time).total_seconds()))
+        extension_seconds = max(0, extension_seconds - elapsed_after_expiry)
+
+    if session_pricing_mode == "fixed_duration" and extension_seconds <= 0:
+        # The entire requested block elapsed before staff entered the extension.
+        # Record the consumed fixed block, but do not start a fresh countdown.
+        segment = _new_fixed_segment(
+            game_type,
+            int(s.get("player_count") or (1 if game_type == "ps5" else 2)),
+            duration,
+            now,
+            pricing,
+            session_pricing_mode,
+        )
+        segment["played_seconds"] = duration * 60
+        segment["started_at"] = None
+        segment["status"] = "completed"
+        segments.append(segment)
+    elif game_type == "ps5" and s.get("ps5_auto_end_at"):
         cutoff = _ps5_parse_datetime(s["ps5_auto_end_at"])
         remaining_to_cutoff = int((cutoff - now).total_seconds())
         if remaining_to_cutoff <= 0:
             raise HTTPException(status_code=409, detail="The next reservation start time has been reached. This session will end automatically.")
         extension_seconds = min(extension_seconds, remaining_to_cutoff)
         extension_minutes = max(1, math.ceil(extension_seconds / 60))
-        session_pricing_mode = s.get("pricing_mode", "fixed_duration")
         segment = _new_fixed_segment(game_type, int(s.get("player_count") or 1), extension_minutes, now, pricing, session_pricing_mode)
         segment["duration_seconds"] = extension_seconds
         segment["duration_minutes"] = extension_minutes
+        segment["played_seconds"] = elapsed_after_expiry if session_pricing_mode == "fixed_duration" else 0
         segment["amount"] = (
             round(_time_based_rate("ps5", int(s.get("player_count") or 1), pricing) * extension_minutes, 2)
             if session_pricing_mode == "time_based"
@@ -5082,7 +5209,20 @@ async def extend_game_timer(session_id: str, body: TimerExtend, user=Depends(req
         )
         segments.append(segment)
     else:
-        segments.append(_new_fixed_segment(game_type, int(s.get("player_count") or 2), duration, now, pricing, s.get("pricing_mode", "fixed_duration")))
+        segment = _new_fixed_segment(
+            game_type,
+            int(s.get("player_count") or 2),
+            duration,
+            now,
+            pricing,
+            session_pricing_mode,
+        )
+        if session_pricing_mode == "fixed_duration":
+            segment["played_seconds"] = min(duration * 60, elapsed_after_expiry)
+            if extension_seconds <= 0:
+                segment["started_at"] = None
+                segment["status"] = "completed"
+        segments.append(segment)
     # Append atomically so a simultaneous timer sync/alert request cannot replace
     # earlier completed billing blocks with only the newest extension.
     new_segment = segments[-1]
@@ -5091,10 +5231,10 @@ async def extend_game_timer(session_id: str, body: TimerExtend, user=Depends(req
         {
             "$push": {"game_billing_segments": new_segment},
             "$set": {
-                "timer_mode": "countdown",
+                "timer_mode": "countdown" if extension_seconds > 0 else "awaiting_decision",
                 "timer_remaining_seconds": extension_seconds,
-                "timer_started_at": iso(now),
-                "timer_expired_at": None,
+                "timer_started_at": iso(now) if extension_seconds > 0 else None,
+                "timer_expired_at": None if extension_seconds > 0 else iso(now),
             },
         },
     )

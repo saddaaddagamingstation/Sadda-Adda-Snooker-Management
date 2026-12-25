@@ -144,6 +144,7 @@ export default function Tables() {
   const [qrBusyId, setQrBusyId] = useState(null);
   const [qrImages, setQrImages] = useState({});
   const [pendingQrRecreate, setPendingQrRecreate] = useState(null);
+  const [qrDownloadTable, setQrDownloadTable] = useState(null);
   useTimer();
 
   // Dashboard shortcuts open this page with the relevant inventory pre-filtered.
@@ -348,27 +349,98 @@ export default function Tables() {
     printWindow.document.open();
     printWindow.document.write(`<!doctype html><html><head><title>${escapeHtml(printedClubName)} - ${escapeHtml(name)}</title>
       <style>
-        /* Zero page margins suppress Chrome's automatic URL/date/page headers and footers. */
         @page { size: A6 portrait; margin: 0; }
         * { box-sizing: border-box; }
         html, body { margin: 0; padding: 0; width: 105mm; height: 148mm; background: #fff; color: #111; font-family: Arial, Helvetica, sans-serif; }
         .sheet { width: 105mm; height: 148mm; padding: 8mm; display: flex; flex-direction: column; align-items: center; text-align: center; overflow: hidden; }
-        .heading { width: 100%; padding: 1mm 0 0; border: 0; }
-        .club-name { font-size: 13pt; font-weight: 800; letter-spacing: .3px; line-height: 1.15; margin-bottom: 4mm; overflow-wrap: anywhere; }
+        .club-name { font-size: 13pt; font-weight: 800; line-height: 1.15; margin-bottom: 4mm; overflow-wrap: anywhere; }
         .name { font-size: 16pt; font-weight: 800; line-height: 1.12; overflow-wrap: anywhere; }
         .qr-wrap { flex: 1; width: 100%; display: flex; align-items: center; justify-content: center; padding: 2mm 0 4mm; }
         .qr-frame { width: 82mm; height: 82mm; max-width: 100%; max-height: 82mm; padding: 4mm; border: 1mm solid #111; border-radius: 5mm; display: flex; align-items: center; justify-content: center; }
         .qr { display: block; width: 100%; height: 100%; object-fit: contain; }
-        @media screen {
-          html, body { width: auto; height: auto; }
-          body { padding: 18px; background: #e5e7eb; }
-          .sheet { width: 105mm; height: 148mm; margin: 0 auto; background: #fff; box-shadow: 0 2px 18px rgba(0,0,0,.18); }
-        }
       </style></head><body><main class="sheet">
-        <header class="heading"><div class="club-name">${escapeHtml(printedClubName)}</div><div class="name">${escapeHtml(name)}</div></header>
+        <header><div class="club-name">${escapeHtml(printedClubName)}</div><div class="name">${escapeHtml(name)}</div></header>
         <div class="qr-wrap"><div class="qr-frame"><img class="qr" src="${qrImage}" alt="QR code"></div></div>
-      </main><script>const qr=document.querySelector('.qr'); let printed=false; const printOnce=()=>{if(printed)return;printed=true;setTimeout(()=>window.print(),150)}; qr.onload=printOnce; qr.onerror=()=>document.body.innerHTML='Unable to load QR code. Please close and try again.'; if(qr.complete&&qr.naturalWidth)printOnce();</script></body></html>`);
+      </main><script>const qr=document.querySelector('.qr');let printed=false;const printOnce=()=>{if(printed)return;printed=true;setTimeout(()=>window.print(),150)};qr.onload=printOnce;qr.onerror=()=>document.body.innerHTML='Unable to load QR code. Please close and try again.';if(qr.complete&&qr.naturalWidth)printOnce();</script></body></html>`);
     printWindow.document.close();
+  };
+
+  const downloadTableQrPng = async (table, paperSize) => {
+    const qrImage = qrImages[table.id];
+    if (!qrImage) {
+      toast.error("QR code is not ready to download yet");
+      return;
+    }
+
+    const sizes = {
+      A4: { width: 210, height: 297 },
+      A5: { width: 148, height: 210 },
+      A6: { width: 105, height: 148 },
+    };
+    const page = sizes[paperSize];
+    if (!page) return;
+
+    try {
+      const isPS5 = table.game_type === "ps5" || table.table_size === "ps5";
+      const name = table.table_name || `${isPS5 ? "PS5" : "Table"} ${table.table_number}`;
+      const printedClubName = clubName || "Club";
+      // Render at 300 DPI so the PNG has enough pixels for high-quality printing.
+      const mmToPx = 300 / 25.4;
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.round(page.width * mmToPx);
+      canvas.height = Math.round(page.height * mmToPx);
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw new Error("Canvas is unavailable");
+
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = "#111";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "top";
+      const centerX = canvas.width / 2;
+      const margin = canvas.width * 0.08;
+      const clubFont = Math.max(22, Math.round(canvas.width * 0.035));
+      const nameFont = Math.max(26, Math.round(canvas.width * 0.043));
+      ctx.font = `800 ${clubFont}px Arial`;
+      ctx.fillText(printedClubName, centerX, margin, canvas.width - margin * 2);
+      ctx.font = `800 ${nameFont}px Arial`;
+      ctx.fillText(name, centerX, margin + clubFont * 1.8, canvas.width - margin * 2);
+
+      const qr = new Image();
+      qr.src = qrImage;
+      await new Promise((resolve, reject) => {
+        qr.onload = resolve;
+        qr.onerror = () => reject(new Error("QR image could not be loaded"));
+      });
+
+      const frameSize = Math.min(canvas.width * 0.78, canvas.height * 0.58);
+      const frameX = (canvas.width - frameSize) / 2;
+      const frameY = Math.max(
+        margin + clubFont * 1.8 + nameFont * 1.8,
+        (canvas.height - frameSize) / 2 + canvas.height * 0.04,
+      );
+      const radius = frameSize * 0.055;
+      const padding = frameSize * 0.055;
+      ctx.lineWidth = Math.max(3, canvas.width * 0.004);
+      ctx.strokeStyle = "#111";
+      ctx.beginPath();
+      ctx.roundRect(frameX, frameY, frameSize, frameSize, radius);
+      ctx.stroke();
+      ctx.drawImage(qr, frameX + padding, frameY + padding, frameSize - padding * 2, frameSize - padding * 2);
+
+      const pngUrl = canvas.toDataURL("image/png");
+      const link = document.createElement("a");
+      link.href = pngUrl;
+      link.download = `${String(printedClubName).replace(/[^a-z0-9-_]+/gi, "_")}_${String(name).replace(/[^a-z0-9-_]+/gi, "_")}_${paperSize}.png`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setQrDownloadTable(null);
+      toast.success(`${paperSize} PNG downloaded`);
+    } catch (error) {
+      console.error("QR PNG download failed:", error);
+      toast.error("Could not generate the PNG. Please try again.");
+    }
   };
 
   const startSession = async (form) => {
@@ -661,10 +733,11 @@ export default function Tables() {
               return <div key={table.id} className="rounded-2xl border border-[#292929] bg-[#141414] p-4 flex flex-col items-center text-center">
                 <div className="w-full flex items-center justify-between gap-2"><div className="text-left min-w-0"><div className="font-semibold text-white truncate">{table.table_name || `${isPS5 ? "PS5" : "Table"} ${table.table_number}`}</div><div className="text-xs text-gray-500">{isPS5 ? "PS5 Station" : "Table"} {table.table_number}</div></div><span className={`text-[10px] uppercase tracking-wider rounded-full px-2.5 py-1 border ${table.qr_token ? "text-green-300 border-green-700/40 bg-green-700/10" : "text-amber-300 border-amber-700/40 bg-amber-700/10"}`}>{table.qr_token ? "QR Ready" : "QR Missing"}</span></div>
                 {qrImages[table.id] ? <div className="bg-white rounded-xl p-2 my-4"><img src={qrImages[table.id]} alt={`QR code for ${table.table_name || table.table_number}`} className="w-48 h-48 object-contain" /></div> : <div className="w-48 h-48 my-4 rounded-xl bg-[#0d0d0d] border border-dashed border-[#444] flex items-center justify-center text-xs text-gray-500">{table.qr_token ? "Loading QR code…" : "QR code not generated"}</div>}
-                <div className={`w-full grid ${canRecreate ? "grid-cols-3" : "grid-cols-2"} gap-2 mt-auto`}>
-                  {canRecreate && <button type="button" disabled={qrBusyId === table.id} onClick={() => setPendingQrRecreate(table)} className="h-10 rounded-lg bg-green-700 hover:bg-green-800 disabled:opacity-50 text-white text-xs font-semibold flex items-center justify-center gap-1.5"><RefreshCw className={`w-3.5 h-3.5 ${qrBusyId === table.id ? "animate-spin" : ""}`} /> {table.qr_token ? "Recreate" : "Generate"}</button>}
-                  <button type="button" disabled={!qrUrl} onClick={() => navigator.clipboard?.writeText(qrUrl).then(() => toast.success("Table link copied")).catch(() => toast.error("Could not copy link"))} className="h-10 rounded-lg border border-[#363636] bg-[#101010] text-gray-200 disabled:opacity-40 text-xs font-semibold flex items-center justify-center gap-1.5"><Copy className="w-3.5 h-3.5" /> Copy Link</button>
-                  <button type="button" disabled={!qrImages[table.id]} onClick={() => printTableQr(table)} className="h-10 rounded-lg border border-[#363636] bg-[#101010] text-gray-200 disabled:opacity-40 text-xs font-semibold flex items-center justify-center gap-1.5"><Printer className="w-3.5 h-3.5" /> Print</button>
+                <div className="mt-auto grid w-full grid-cols-2 gap-2">
+                  {canRecreate && <button type="button" disabled={qrBusyId === table.id} onClick={() => setPendingQrRecreate(table)} className="flex h-10 min-w-0 items-center justify-center gap-1.5 rounded-lg bg-green-700 px-2 text-xs font-semibold text-white hover:bg-green-800 disabled:opacity-50"><RefreshCw className={`h-3.5 w-3.5 shrink-0 ${qrBusyId === table.id ? "animate-spin" : ""}`} /> <span>{table.qr_token ? "Recreate" : "Generate"}</span></button>}
+                  <button type="button" disabled={!qrUrl} onClick={() => navigator.clipboard?.writeText(qrUrl).then(() => toast.success("Table link copied")).catch(() => toast.error("Could not copy link"))} className="flex h-10 min-w-0 items-center justify-center gap-1.5 rounded-lg border border-[#363636] bg-[#101010] px-2 text-xs font-semibold text-gray-200 disabled:opacity-40"><Copy className="h-3.5 w-3.5 shrink-0" /> <span>Copy Link</span></button>
+                  <button type="button" disabled={!qrImages[table.id]} onClick={() => setQrDownloadTable(table)} className="flex h-10 min-w-0 items-center justify-center gap-1.5 rounded-lg border border-[#363636] bg-[#101010] px-2 text-xs font-semibold text-gray-200 disabled:opacity-40"><QrCode className="h-3.5 w-3.5 shrink-0" /> <span>Download</span></button>
+                  <button type="button" disabled={!qrImages[table.id]} onClick={() => printTableQr(table)} className="flex h-10 min-w-0 items-center justify-center gap-1.5 rounded-lg border border-[#363636] bg-[#101010] px-2 text-xs font-semibold text-gray-200 disabled:opacity-40"><Printer className="h-3.5 w-3.5 shrink-0" /> <span>Print</span></button>
                 </div>
               </div>;
             })}
@@ -749,6 +822,48 @@ export default function Tables() {
       </>
       )}
 
+      {qrDownloadTable && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+          onClick={() => setQrDownloadTable(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="qr-download-title"
+            onClick={(event) => event.stopPropagation()}
+            className="w-full max-w-sm rounded-2xl border border-[#333] bg-[#171717] p-5 shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 id="qr-download-title" className="text-lg font-bold text-white">Choose image size</h3>
+                <p className="mt-1 text-sm text-gray-400">Select the page size for your QR PNG.</p>
+              </div>
+              <button type="button" onClick={() => setQrDownloadTable(null)} aria-label="Close" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-gray-400 hover:bg-[#252525] hover:text-white">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="mt-5 grid grid-cols-3 gap-2">
+              {[
+                { size: "A4", dimensions: "210 × 297 mm" },
+                { size: "A5", dimensions: "148 × 210 mm" },
+                { size: "A6", dimensions: "105 × 148 mm" },
+              ].map(({ size, dimensions }) => (
+                <button
+                  key={size}
+                  type="button"
+                  onClick={() => downloadTableQrPng(qrDownloadTable, size)}
+                  className="rounded-xl border border-[#383838] bg-[#101010] px-2 py-4 text-center transition-colors hover:border-green-600 hover:bg-green-900/20"
+                >
+                  <span className="block text-lg font-bold text-white">{size}</span>
+                  <span className="mt-1 block text-[10px] text-gray-400">{dimensions}</span>
+                </button>
+              ))}
+            </div>
+            <button type="button" onClick={() => setQrDownloadTable(null)} className="mt-4 h-10 w-full rounded-xl border border-[#333] text-sm font-semibold text-gray-300 hover:bg-[#222]">Cancel</button>
+          </div>
+        </div>
+      )}
       {pendingQrRecreate && (
         <Modal title={pendingQrRecreate.qr_token ? "Recreate QR code?" : "Generate QR code?"} onClose={() => setPendingQrRecreate(null)}>
           <div className="space-y-4">

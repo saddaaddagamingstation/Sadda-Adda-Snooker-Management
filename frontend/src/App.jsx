@@ -27,6 +27,7 @@ const SettingsOverview = lazy(() => import("@/pages/settings/SettingsOverview"))
 const TimerAlerts = lazy(() => import("@/pages/settings/TimerAlerts"));
 const HappyHours = lazy(() => import("@/pages/settings/HappyHours"));
 const GamePricing = lazy(() => import("@/pages/settings/GamePricing"));
+const TimerExtension = lazy(() => import("@/pages/settings/TimerExtension"));
 const CreditLayout = lazy(() => import("@/pages/credit/CreditLayout"));
 const CreditOverview = lazy(() => import("@/pages/credit/CreditOverview"));
 const Customers = lazy(() => import("@/pages/credit/Customers"));
@@ -135,6 +136,7 @@ export default function App() {
       <Route path="timer-alerts" element={<TimerAlerts />} />
       <Route path="happy-hours" element={<HappyHours />} />
       <Route path="game-pricing" element={<GamePricing />} />
+      <Route path="timer-extension" element={<TimerExtension />} />
     </Route>
     <Route path="/credit" element={<Protected perm="view_credit"><CreditLayout /></Protected>}>
       <Route index element={<CreditOverview />} />

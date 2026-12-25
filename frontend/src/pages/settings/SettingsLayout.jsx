@@ -6,6 +6,7 @@ import { useState } from "react";
 const links = [
   { to: "/settings", end: true, label: "Overview", icon: Settings },
   { to: "/settings/timer-alerts", label: "Timer Alerts", icon: Timer },
+  { to: "/settings/timer-extension", label: "Timer Extension", icon: Clock3 },
   { to: "/settings/happy-hours", label: "Happy Hours", icon: Clock3 },
   { to: "/settings/game-pricing", label: "Game Pricing", icon: Gamepad2 },
 ];
@@ -16,6 +17,7 @@ export default function SettingsLayout() {
   const [menuOpen, setMenuOpen] = useState(false);
   const closeMenu = () => setMenuOpen(false);
   const handleLogout = () => { logout(); navigate("/login"); };
+
   return <div className="h-dvh w-full flex bg-[#0A0A0A] text-white overflow-hidden">
     {menuOpen && <button type="button" aria-label="Close navigation" onClick={closeMenu} className="fixed inset-0 z-40 bg-black/70 backdrop-blur-sm lg:hidden"/>}
     <aside id="settings-navigation" className={`fixed inset-y-0 left-0 z-50 w-72 max-w-[85vw] bg-[#0d0d0d] border-r border-[#1c1c1c] flex flex-col transition-transform duration-300 ease-in-out ${menuOpen ? "translate-x-0" : "-translate-x-full"} lg:fixed lg:inset-y-0 lg:left-0 lg:translate-x-0 lg:w-56 lg:max-w-none lg:shrink-0 lg:h-dvh lg:min-h-0`}>

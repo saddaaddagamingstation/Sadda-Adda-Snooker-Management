@@ -204,6 +204,24 @@ export default function GlobalNotifications() {
         return;
       }
 
+      if (message.type === "session_time_expired") {
+        const stableId = alert.id || `session-time-expired-${alert.session_id}`;
+        const seenKey = `cueops_seen_session_time_expired_${stableId}`;
+        if (stableId && localStorage.getItem(seenKey) === "true") return;
+        if (stableId) localStorage.setItem(seenKey, "true");
+
+        const title = `Session Time Expired – ${alert.game_type || "Game"}`;
+        const body = [
+          `Table: ${alert.table_number || "Unknown"}`,
+          `Customer: ${alert.customer_name || "Customer"}`,
+          "Scheduled time has ended. Please attend to the customer.",
+        ].join("\n");
+        toast.warning(title, { description: body, duration: 20000 });
+        showDesktopNotification(title, body, `cueops-session-time-expired-${stableId}`);
+        playTimerAlertSound();
+        return;
+      }
+
       if (message.type === "session_ended") {
         const stableId = alert.session_id || alert.id;
         const seenKey = `cueops_seen_session_end_${stableId}`;
