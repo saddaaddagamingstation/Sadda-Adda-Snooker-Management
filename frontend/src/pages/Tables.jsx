@@ -1148,9 +1148,11 @@ function availablePricingModesSafe(modes, selected) {
 function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
   const isPS5 = table.game_type === "ps5";
   const supportedGames = isPS5 ? ["ps5"] : (table.supported_games || (table.table_size === "small" || ["pool", "mini_snooker"].includes(table.game_type) ? ["pool", "mini_snooker"] : ["snooker"]));
+  const [step, setStep] = useState(1);
   const [f, setF] = useState({
     game_type: isPS5 ? "ps5" : (supportedGames.includes("snooker") ? "snooker" : "pool"),
     customer_name: "",
+    player_names: [],
     phone: "",
     billing_type: "normal",
     pricing_mode: "time_based",
@@ -1271,12 +1273,18 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
     <form
       onSubmit={(e) => {
         e.preventDefault();
-        const customerName = f.customer_name.trim();
-        onSubmit({ ...f, customer_name: customerName, phone: f.phone, game_type: gameType });
+        if (step !== 2) {
+          setStep(2);
+          return;
+        }
+        const playerNames = (f.player_names || []).map((name) => String(name || "").trim()).filter(Boolean);
+        const customerName = playerNames.join(", ");
+        onSubmit({ ...f, customer_name: customerName, player_names: playerNames, phone: f.phone, game_type: gameType });
       }}
       className="space-y-2.5"
       data-testid="start-session-form"
     >
+      {step === 1 && <>
       {!isPS5 && (
         <Field label="Select Game">
           <select value={f.game_type} onChange={(e) => { const nextGame = e.target.value; const hasPackages = customerPackages.some((pkg) => pkg.is_active !== false && (!(pkg.games || []).length || (pkg.games || []).includes(nextGame))); const nextConfig = currentPricing?.game_configs?.[nextGame]; const nextModes = nextConfig?.enabled_modes?.length ? nextConfig.enabled_modes : ["time_based", "fixed_duration"]; const nextDurations = nextConfig?.fixed_duration?.durations || currentPricing?.duration_options?.[nextGame] || []; const nextPlayers = Object.keys(nextConfig?.time_based?.players || nextConfig?.fixed_duration?.prices || {}).map(Number).sort((a,b)=>a-b); setF({ ...f, game_type: nextGame, billing_type: f.billing_type === "package" && !hasPackages ? "normal" : f.billing_type, pricing_mode: nextModes.includes(f.pricing_mode) ? f.pricing_mode : nextModes[0], package_id: "", player_count: nextPlayers[0] || 2, duration_minutes: Number(nextDurations[0] || 30), rd_selected: false }); }} className="form-input" data-testid="start-game-type">
@@ -1478,7 +1486,6 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
                             setF({
                               ...f,
                               membership_id: memberId,
-                              customer_name: m.member_name || "",
                               phone: String(m.phone || "").replace(/\D/g, "").slice(0, 10),
                             });
                             setMembershipSearch("");
@@ -1529,7 +1536,7 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
                   <button
                     type="button"
                     onClick={() => {
-                      setF({ ...f, membership_id: "", customer_name: "", phone: "" });
+                      setF({ ...f, membership_id: "", phone: "" });
                       setMembershipSearch("");
                       setShowMembershipResults(false);
                     }}
@@ -1588,43 +1595,77 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
           {memberships.length === 0 && <p className="text-sm text-amber-400">No active memberships found. Add a member first.</p>}
         </div>
       )}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <Field label="Customer Name *">
-          <input
-            value={f.customer_name}
-            onChange={(e) => setF({ ...f, customer_name: e.target.value })}
-            data-testid="start-customer-name"
-            className="form-input"
-            placeholder="Enter customer name"
-            autoComplete="name"
-          />
-        </Field>
-        <Field label="Phone Number *">
+      </>}
+      {step === 2 && <>
+      <div className="space-y-3">
+        <div className="text-sm font-semibold text-white">Player Names (optional)</div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {Array.from({ length: Number(f.player_count || 1) }, (_, index) => (
+            <Field key={index} label={`Player ${index + 1} Name (optional)`}>
+              <input
+                value={f.player_names?.[index] || ""}
+                onChange={(e) => setF((old) => {
+                  const names = [...(old.player_names || [])];
+                  names[index] = e.target.value;
+                  return { ...old, player_names: names };
+                })}
+                data-testid={`start-player-name-${index + 1}`}
+                className="form-input"
+                placeholder={`Enter player ${index + 1} name`}
+                autoComplete="off"
+              />
+            </Field>
+          ))}
+        </div>
+        <Field label="Phone Number (optional)">
           <input
             type="tel"
             value={f.phone}
-            onChange={(e) => setF({ ...f, phone: e.target.value.replace(/\D/g, "").slice(0, 10) })}
+            onChange={(e) => setF((old) => ({ ...old, phone: e.target.value.replace(/\D/g, "").slice(0, 10) }))}
             data-testid="start-customer-phone"
             className="form-input"
-            placeholder="10-digit phone number"
+            placeholder="10-digit mobile number"
             inputMode="numeric"
             maxLength={10}
-            pattern="[0-9]{10}"
+            pattern="[6-9][0-9]{9}"
+            title="Enter a valid 10-digit Indian mobile number, or leave this field blank."
             autoComplete="tel-national"
           />
+          <p className="mt-1 text-[11px] text-gray-500">Optional. Enter a valid 10-digit Indian mobile number if you want to save a contact number.</p>
         </Field>
       </div>
       <div className="rounded-lg border border-green-700/30 bg-green-700/10 px-3 py-2 text-xs text-green-200">A 4-digit customer PIN is generated automatically for every session. Staff can view it in Sessions.</div>
-      <button
-        type="submit"
-        disabled={isPS5 && f.billing_type === "membership" && !f.membership_id}
-        data-testid="confirm-start-session"
-        className="sticky bottom-0 z-10 w-full h-11 rounded-xl bg-green-700 hover:bg-green-800 disabled:opacity-40 text-white font-semibold shadow-[0_-8px_18px_rgba(20,20,20,0.9)]"
-      >
-        {isPS5 && f.billing_type === "membership"
-          ? "Start PS5 with Membership"
-          : `Start ${gameType.replaceAll("_", " ")} Timer`}
-      </button>
+      <div className="grid grid-cols-2 gap-3">
+        <button
+          type="button"
+          onClick={() => setStep(1)}
+          className="h-11 rounded-xl border border-[#333] bg-[#1b1b1b] hover:bg-[#242424] text-gray-200 font-semibold"
+          data-testid="start-session-previous"
+        >
+          Previous
+        </button>
+        <button
+          type="submit"
+          disabled={isPS5 && f.billing_type === "membership" && !f.membership_id}
+          data-testid="confirm-start-session"
+          className="sticky bottom-0 z-10 w-full h-11 rounded-xl bg-green-700 hover:bg-green-800 disabled:opacity-40 text-white font-semibold shadow-[0_-8px_18px_rgba(20,20,20,0.9)]"
+        >
+          {isPS5 && f.billing_type === "membership"
+            ? "Start PS5 with Membership"
+            : `Start ${gameType.replaceAll("_", " ")} Timer`}
+        </button>
+      </div>
+      </>}
+      {step === 1 && (
+        <button
+          type="button"
+          onClick={() => setStep(2)}
+          className="w-full h-11 rounded-xl bg-green-700 hover:bg-green-800 text-white font-semibold"
+          data-testid="start-session-next"
+        >
+          Next
+        </button>
+      )}
       <style>{`.form-input{width:100%;height:40px;padding:7px 12px;border-radius:10px;background:#0f0f0f;border:1px solid #262626;color:#fff;outline:none}.form-input:focus{border-color:#15803d}`}</style>
     </form>
   );
