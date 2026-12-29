@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { ArrowUpRight, ArrowDownLeft, Users, Wallet, RefreshCw, Plus } from "lucide-react";
 import { inr } from "@/lib/api";
@@ -18,11 +18,31 @@ function Metric({ label, value, note, icon: Icon, tone = "green" }) {
 }
 
 export default function CreditOverview() {
+  const requestSequence = useRef(0);
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
-  const load = async (force = false) => { try { setLoading(true); setLoadError(""); const result = await loadCreditOverview(force); setData(result); } catch (e) { const message = e.response?.data?.detail || "Unable to load credit overview"; setLoadError(message); toast.error(message); } finally { setLoading(false); } };
-  useEffect(() => { load(); }, []);
+  const load = async (force = false) => {
+    const requestId = ++requestSequence.current;
+    try {
+      setLoading(true);
+      setLoadError("");
+      const result = await loadCreditOverview(force);
+      if (requestId !== requestSequence.current) return;
+      setData(result);
+    } catch (e) {
+      if (requestId !== requestSequence.current) return;
+      const message = e.response?.data?.detail || "Unable to load credit overview";
+      setLoadError(message);
+      toast.error(message);
+    } finally {
+      if (requestId === requestSequence.current) setLoading(false);
+    }
+  };
+  useEffect(() => {
+    load();
+    return () => { requestSequence.current += 1; };
+  }, []);
   if (loading && !data) return <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">{[1,2,3,4].map(x => <div key={x} className="h-32 rounded-2xl bg-[#141414] border border-[#262626] animate-pulse" />)}</div>;
   if (!data) return <div className="rounded-xl border border-red-900/40 bg-[#141414] p-8 text-center" role="alert"><div className="font-semibold text-red-300">Unable to load credit overview</div><p className="mt-2 text-sm text-gray-400">{loadError || "No overview data available."}</p><button onClick={load} className="mt-4 rounded-lg bg-green-700 px-4 py-2 text-sm font-semibold text-white hover:bg-green-600">Retry</button></div>;
   const grossOutstanding = Number(data.gross_outstanding ?? (Number(data.total_outstanding || 0) + Number(data.total_advance || 0)));

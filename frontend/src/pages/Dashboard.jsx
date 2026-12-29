@@ -409,10 +409,9 @@ export default function Dashboard() {
             icon={Trophy}
             label="Game Revenue"
             showFinancialValues={showFinancialValues}
-            value={inr(
-              (stats?.today_revenue || 0) -
-              (stats?.snacks_revenue || 0)
-            )}
+            value={inr(stats?.game_revenue ?? (
+              (stats?.today_revenue || 0) - (stats?.snacks_revenue || 0)
+            ))}
             accent="green"
             hint="Today's Game Revenue"
             className="xl:col-start-5 xl:row-start-1"

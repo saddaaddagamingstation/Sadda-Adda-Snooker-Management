@@ -123,7 +123,7 @@ export default function HappyHours() {
       .then(([happyHoursData, pricingData]) => {
         if (!active) return;
         const rules = Array.isArray(happyHoursData?.rules)
-          ? happyHoursResponse.data.rules
+          ? happyHoursData.rules
           : [];
         const options = pricingData?.duration_options || {};
         const configs = pricingData?.game_configs || {};

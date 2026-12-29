@@ -1448,7 +1448,7 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
                 {availablePlayerCounts.map((n) => <option key={n} value={n}>{n} {n === 1 ? "player" : "players"}</option>)}
               </select>
             </Field>}
-            {f.billing_type !== "package" && <Field label="Initial Countdown Duration">
+            {f.billing_type !== "package" && f.pricing_mode === "fixed_duration" && <Field label="Initial Countdown Duration">
               <select
                 value={f.duration_minutes}
                 onChange={(e) => setF({ ...f, duration_minutes: Number(e.target.value) })}
@@ -1465,7 +1465,7 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
           ) : isPool ? (
             <>
             {f.billing_type !== "package" && <Field label="Number of Players"><select value={f.player_count} onChange={(e)=>setF({...f,player_count:Number(e.target.value)})} className="form-input">{availablePlayerCounts.map((n)=><option key={n} value={n}>{n} {n===1?"player":"players"}</option>)}</select></Field>}
-            {f.billing_type !== "package" && <Field label="Initial Package">
+            {f.billing_type !== "package" && f.pricing_mode === "fixed_duration" && <Field label="Initial Package">
               <select
                 value={f.duration_minutes}
                 onChange={(e) => setF({ ...f, duration_minutes: Number(e.target.value) })}
@@ -1486,7 +1486,7 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
                   {availablePlayerCounts.map((n) => <option key={n} value={n}>{n} players</option>)}
                 </select>
               </Field>}
-              {f.billing_type !== "package" && <Field label="Initial Timer Duration">
+              {f.billing_type !== "package" && f.pricing_mode === "fixed_duration" && <Field label="Initial Timer Duration">
                 <select
                   value={f.duration_minutes}
                   onChange={(e) => setF({ ...f, duration_minutes: Number(e.target.value) })}
@@ -1508,7 +1508,7 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
             </>
           )}
           <div className="p-2.5 rounded-xl bg-green-900/10 border border-green-700/30 flex items-center justify-between">
-            <span className="text-sm text-gray-300">Initial block charge</span>
+            <span className="text-sm text-gray-300">{f.pricing_mode === "fixed_duration" ? "Initial block charge" : "Estimated charge (30 min)"}</span>
             <span className="text-lg font-bold text-green-400">{inr(previewAmount)}</span>
           </div>
         </div>

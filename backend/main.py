@@ -2,6 +2,7 @@ import asyncio
 import json
 import time
 import hashlib
+import hmac
 import re
 import requests
 import secrets
@@ -96,6 +97,134 @@ async def close_redis() -> None:
             redis_client = None
     redis_status = "disabled" if not REDIS_URL else "unavailable"
 
+
+async def get_dashboard_cache(cache_name: str):
+    """Read a dashboard response from Redis; return None on miss/unavailability."""
+    if redis_client is None:
+        return None
+    try:
+        raw = await redis_client.get(f"sadda_adda:dashboard:{db.name}:{cache_name}")
+        return json.loads(raw) if raw else None
+    except Exception:
+        logger.warning("Dashboard cache read failed for %s; using MongoDB", cache_name, exc_info=True)
+        return None
+
+
+async def set_dashboard_cache(cache_name: str, payload: dict, ttl_seconds: int) -> None:
+    """Cache a dashboard response without making Redis a request dependency."""
+    if redis_client is None:
+        return
+    try:
+        await redis_client.setex(
+            f"sadda_adda:dashboard:{db.name}:{cache_name}",
+            ttl_seconds,
+            json.dumps(payload, default=str, separators=(",", ":")),
+        )
+    except Exception:
+        logger.warning("Dashboard cache write failed for %s", cache_name, exc_info=True)
+
+
+# Shared short-lived cache for stable application reference data. MongoDB remains
+# authoritative; callers must handle a miss or Redis failure by reading MongoDB.
+def _app_cache_key(namespace: str, cache_name: str = "default") -> str:
+    safe_namespace = str(namespace).strip().lower().replace(" ", "_")
+    safe_name = str(cache_name).strip().lower().replace(" ", "_")
+    return f"sadda_adda:app:{db.name}:{safe_namespace}:{safe_name}"
+
+
+# Financial report cache entries use a namespace generation. A single Lua call
+# reads/writes the generation-specific key, keeping cache access to one Redis
+# round trip while allowing invalidation with one INCR (no keyspace scan).
+_FINANCIAL_CACHE_GET_LUA = """
+local generation = redis.call('GET', KEYS[1]) or '0'
+return redis.call('GET', ARGV[1] .. generation .. ':' .. ARGV[2])
+"""
+_FINANCIAL_CACHE_SET_LUA = """
+local generation = redis.call('GET', KEYS[1]) or '0'
+return redis.call('SET', ARGV[1] .. generation .. ':' .. ARGV[2], ARGV[3], 'EX', ARGV[4])
+"""
+
+
+def _financial_cache_generation_key() -> str:
+    return f"sadda_adda:app:{db.name}:financial_reports:generation"
+
+
+def _financial_cache_prefix() -> str:
+    return f"sadda_adda:app:{db.name}:financial_reports:"
+
+
+async def get_app_cache(namespace: str, cache_name: str = "default"):
+    if redis_client is None:
+        return None
+    try:
+        if namespace == "financial_reports":
+            raw = await redis_client.eval(
+                _FINANCIAL_CACHE_GET_LUA, 1, _financial_cache_generation_key(),
+                _financial_cache_prefix(), str(cache_name),
+            )
+        else:
+            raw = await redis_client.get(_app_cache_key(namespace, cache_name))
+        return json.loads(raw) if raw is not None else None
+    except Exception:
+        logger.warning("Application cache read failed for %s/%s; using MongoDB", namespace, cache_name, exc_info=True)
+        return None
+
+
+async def set_app_cache(namespace: str, payload, ttl_seconds: int, cache_name: str = "default") -> None:
+    if redis_client is None:
+        return
+    try:
+        serialized = json.dumps(payload, default=str, separators=(",", ":"))
+        ttl = max(1, int(ttl_seconds))
+        if namespace == "financial_reports":
+            await redis_client.eval(
+                _FINANCIAL_CACHE_SET_LUA, 1, _financial_cache_generation_key(),
+                _financial_cache_prefix(), str(cache_name), serialized, ttl,
+            )
+        else:
+            await redis_client.setex(_app_cache_key(namespace, cache_name), ttl, serialized)
+    except Exception:
+        logger.warning("Application cache write failed for %s/%s", namespace, cache_name, exc_info=True)
+
+
+async def invalidate_app_cache(namespace: str, cache_name: str = "default") -> None:
+    if redis_client is None:
+        return
+    try:
+        await redis_client.delete(_app_cache_key(namespace, cache_name))
+    except Exception:
+        logger.warning("Application cache invalidation failed for %s/%s", namespace, cache_name, exc_info=True)
+
+
+async def invalidate_app_cache_namespace(namespace: str) -> None:
+    """Invalidate a namespace without scanning Redis keys."""
+    if redis_client is None:
+        return
+    started = time.perf_counter()
+    try:
+        if namespace == "financial_reports":
+            # Existing entries become unreachable immediately. Their TTLs clean
+            # them up naturally; other namespaces and clubs are untouched.
+            await redis_client.incr(_financial_cache_generation_key())
+        else:
+            # Preserve existing semantics for namespaces not yet migrated.
+            pattern = _app_cache_key(namespace, "*")
+            keys = [key async for key in redis_client.scan_iter(match=pattern, count=200)]
+            if keys:
+                await redis_client.delete(*keys)
+    except Exception:
+        logger.warning("Application cache namespace invalidation failed for %s", namespace, exc_info=True)
+    finally:
+        if namespace == "financial_reports":
+            logger.info(
+                "SESSION_END_SUBTIMING operation=financial_cache namespace=%s strategy=generation_bump total_ms=%.2f",
+                namespace, (time.perf_counter() - started) * 1000,
+            )
+
+def _credit_cache_name(*parts) -> str:
+    raw = json.dumps(parts, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
 JWT_SECRET = os.environ['JWT_SECRET']
 JWT_ALG = "HS256"
 CLUB_NAME = os.environ.get('CLUB_NAME', 'Sadda Adda Snooker')
@@ -177,6 +306,46 @@ async def ensure_performance_indexes():
     # The bookings screen filters by status and minimum end time.
     await db.ps5_bookings.create_index(
         [("status", 1), ("end_at", 1)]
+    )
+
+    # Credit ledger pages repeatedly filter by customer and sort newest-first.
+    # Separate indexes support customer ledgers, filtered transaction lists,
+    # and the global recent-receipts/overview queries.
+    await db.customer_ledger.create_index(
+        [("customer_id", 1), ("created_at", -1)],
+        name="idx_customer_ledger_customer_date",
+    )
+    await db.customer_ledger.create_index(
+        [("type", 1), ("created_at", -1)],
+        name="idx_customer_ledger_type_date",
+    )
+    await db.customer_ledger.create_index(
+        [("created_at", -1)],
+        name="idx_customer_ledger_created",
+    )
+
+    # Customer invoice history is always scoped to one customer and sorted
+    # newest-first on the customer detail page.
+    await db.customer_credit_invoices.create_index(
+        [("customer_id", 1), ("created_at", -1)],
+        name="idx_credit_invoices_customer_created",
+    )
+
+    # Expense reports filter by date range; recurring-expense screens filter
+    # active rules. These indexes avoid full collection scans as records grow.
+    # Reuse MongoDB's existing default date_1 index instead of creating
+    # an equivalent index under a conflicting custom name.
+    await db.expenses.create_index("date")
+    await db.recurring_expenses.create_index(
+        [("active", 1)],
+        name="idx_recurring_expenses_active",
+    )
+
+    # Membership listing and admin overview filter active memberships and
+    # present the newest records first.
+    await db.memberships.create_index(
+        [("status", 1), ("created_at", -1)],
+        name="idx_memberships_status_created",
     )
 
 @app.middleware("http")
@@ -1356,7 +1525,12 @@ def require_permission(perm: str):
 # ---- Game pricing settings (admin only) ----
 @api.get("/settings/game-pricing")
 async def get_game_pricing(user=Depends(require_permission("view_settings"))):
-    return await _get_game_pricing()
+    cached = await get_app_cache("settings", "game_pricing")
+    if cached is not None:
+        return cached
+    pricing = await _get_game_pricing()
+    await set_app_cache("settings", pricing, 30, "game_pricing")
+    return pricing
 
 @api.put("/settings/game-pricing")
 async def update_game_pricing(body: GamePricingUpdate, user=Depends(require_permission("settings_update"))):
@@ -1392,6 +1566,7 @@ async def update_game_pricing(body: GamePricingUpdate, user=Depends(require_perm
         upsert=True,
     )
     # Read the document back so the API only reports success after persistence.
+    await invalidate_app_cache("settings", "game_pricing")
     return await _get_game_pricing()
 
 
@@ -1410,8 +1585,13 @@ def _normalize_timer_extension_games(raw):
 
 @api.get("/settings/timer-extension")
 async def get_timer_extension_settings(user=Depends(require_permission("view_settings"))):
+    cached = await get_app_cache("settings", "timer_extension_games")
+    if cached is not None:
+        return cached
     saved = await db.settings.find_one({"key": "timer_extension_games"}, {"_id": 0, "value": 1})
-    return {"games": _normalize_timer_extension_games((saved or {}).get("value"))}
+    result = {"games": _normalize_timer_extension_games((saved or {}).get("value"))}
+    await set_app_cache("settings", result, 60, "timer_extension_games")
+    return result
 
 @api.put("/settings/timer-extension")
 async def update_timer_extension_settings(body: dict, user=Depends(require_permission("settings_update"))):
@@ -1421,7 +1601,9 @@ async def update_timer_extension_settings(body: dict, user=Depends(require_permi
         {"$set": {"key": "timer_extension_games", "value": games, "updated_at": iso(now_utc()), "updated_by": user["id"]}},
         upsert=True,
     )
-    return {"games": games}
+    result = {"games": games}
+    await invalidate_app_cache("settings", "timer_extension_games")
+    return result
 
 
 def _normalize_happy_hours(items):
@@ -1518,8 +1700,13 @@ def _normalize_happy_hours(items):
 
 @api.get("/settings/happy-hours")
 async def get_happy_hours(user=Depends(require_permission("view_settings"))):
+    cached = await get_app_cache("settings", "happy_hours")
+    if cached is not None:
+        return cached
     saved = await db.settings.find_one({"key": "happy_hours"}, {"_id": 0, "value": 1})
-    return {"rules": (saved or {}).get("value", [])}
+    result = {"rules": (saved or {}).get("value", [])}
+    await set_app_cache("settings", result, 100, "happy_hours")
+    return result
 
 
 @api.put("/settings/happy-hours")
@@ -1531,7 +1718,9 @@ async def update_happy_hours(body: dict, user=Depends(require_permission("settin
         upsert=True,
     )
     saved = await db.settings.find_one({"key": "happy_hours"}, {"_id": 0, "value": 1})
-    return {"rules": (saved or {}).get("value", [])}
+    result = {"rules": (saved or {}).get("value", [])}
+    await invalidate_app_cache("settings", "happy_hours")
+    return result
 
 
 async def _active_happy_hour(game_type: str, started_at: datetime, duration_minutes: int = None, player_count: int = None, pricing_mode: str = None):
@@ -2615,7 +2804,11 @@ async def delete_table(table_id: str, user=Depends(get_current_user)):
 
 @api.get("/categories")
 async def list_categories(user=Depends(require_permission("view_snacks"))):
+    cached = await get_app_cache("catalogue", "categories")
+    if cached is not None:
+        return cached
     categories = await db.categories.find({}, {"_id": 0}).sort("name", 1).to_list(100)
+    await set_app_cache("catalogue", categories, 60, "categories")
     return categories
 
 @api.post("/categories")
@@ -2639,7 +2832,7 @@ async def create_category(body: CategoryIn, user=Depends(require_permission("sna
     }
 
     await db.categories.insert_one(category.copy())
-
+    await invalidate_app_cache("catalogue", "categories")
     return category
 
 
@@ -2678,6 +2871,8 @@ async def update_category(
             {"$set": {"category": name}}
         )
 
+    await invalidate_app_cache("catalogue", "categories")
+    await invalidate_app_cache("catalogue", "snacks")
     return await db.categories.find_one({"id": category_id}, {"_id": 0})
 
 
@@ -2698,23 +2893,29 @@ async def delete_category(
         )
 
     result = await db.categories.delete_one({"id": category_id})
+    if result.deleted_count:
+        await invalidate_app_cache("catalogue", "categories")
     return {"deleted": result.deleted_count}
 
 # ---- Snacks ----
 
 @api.get("/snacks")
 async def list_snacks(user=Depends(require_permission("view_snacks"))):
+    cached = await get_app_cache("catalogue", "snacks")
+    if cached is not None:
+        return cached
     snacks = await db.snacks.find(
         {},
         {"_id": 0}
     ).sort("name", 1).to_list(1000)
-
+    await set_app_cache("catalogue", snacks, 60, "snacks")
     return snacks
 
 @api.post("/snacks")
 async def create_snack(body: SnackIn, user=Depends(require_permission("snacks_create"))):
     s = {"id": str(uuid.uuid4()), **body.model_dump(), "created_at": iso(now_utc())}
     await db.snacks.insert_one(s.copy())
+    await invalidate_app_cache("catalogue", "snacks")
     return {k: v for k, v in s.items() if k != "_id"}
 
 @api.put("/snacks/{snack_id}")
@@ -2725,21 +2926,61 @@ async def update_snack(snack_id: str, body: SnackUpdate, user=Depends(require_pe
     res = await db.snacks.update_one({"id": snack_id}, {"$set": update})
     if res.matched_count == 0:
         raise HTTPException(status_code=404, detail="Snack not found")
+    await invalidate_app_cache("catalogue", "snacks")
     s = await db.snacks.find_one({"id": snack_id}, {"_id": 0})
     return s
 
 @api.delete("/snacks/{snack_id}")
 async def delete_snack(snack_id: str, user=Depends(require_permission("snacks_delete"))):
     res = await db.snacks.delete_one({"id": snack_id})
+    if res.deleted_count:
+        await invalidate_app_cache("catalogue", "snacks")
     return {"deleted": res.deleted_count}
 
 # ---- Public table QR customer experience ----
+def _qr_customer_pin_key(session_id: str) -> str:
+    return f"sadda_adda:qr_pin:{db.name}:{session_id}"
+
+
+def _qr_customer_pin_hash(pin: str) -> str:
+    # HMAC prevents a leaked PIN hash from being useful as a plain fast hash.
+    return hmac.new(JWT_SECRET.encode("utf-8"), pin.encode("ascii"), hashlib.sha256).hexdigest()
+
+
+async def _cache_qr_customer_pin(session_id: str, pin: str) -> None:
+    """Cache only a keyed PIN hash. MongoDB remains the recovery source."""
+    if redis_client is None:
+        return
+    try:
+        await redis_client.set(_qr_customer_pin_key(session_id), _qr_customer_pin_hash(pin))
+    except Exception:
+        logger.warning("QR PIN hash cache write failed for session %s", session_id, exc_info=True)
+
+
+async def _clear_qr_customer_pin(session_id: str) -> None:
+    if redis_client is None:
+        return
+    started = time.perf_counter()
+    try:
+        await redis_client.delete(_qr_customer_pin_key(session_id))
+    except Exception:
+        logger.warning("QR PIN cache cleanup failed for session %s", session_id, exc_info=True)
+    finally:
+        logger.info(
+            "SESSION_END_SUBTIMING operation=qr_pin_cleanup session_id=%s redis_delete_ms=%.2f",
+            session_id, (time.perf_counter() - started) * 1000,
+        )
+
+
 def _qr_customer_token(session_id: str, table_id: str) -> str:
+    # No fixed expiry: the active MongoDB session is the authority. Every
+    # protected request rechecks status and session ID, so ending the session
+    # revokes this credential immediately while extensions preserve it.
     return jwt.encode({
         "sub": session_id,
         "table_id": table_id,
         "type": "table_qr_customer",
-        "exp": now_utc() + timedelta(hours=8),
+        "iat": now_utc(),
     }, JWT_SECRET, algorithm=JWT_ALG)
 
 def _decode_qr_customer_token(token: Optional[str], table_id: str):
@@ -2831,6 +3072,8 @@ async def public_table_qr_info(token: str):
         )
         active["session_pin"] = generated_pin
         active["pin_enabled"] = True
+    if active and active.get("pin_enabled") and active.get("session_pin"):
+        await _cache_qr_customer_pin(active["id"], str(active["session_pin"]))
     return {
         "table": {"table_name": table.get("table_name"), "table_number": table.get("table_number"), "game_type": (active or {}).get("game_type") or table.get("game_type") or (table.get("supported_games") or ["snooker"])[0]},
         "status": "running" if active else table.get("status", "available"),
@@ -2881,13 +3124,39 @@ async def public_table_qr_verify(token: str, body: TableQrPinVerify):
         raise HTTPException(status_code=409, detail="There is no active session on this table")
     if not session.get("pin_enabled") or not session.get("session_pin"):
         raise HTTPException(status_code=400, detail="This session does not use PIN verification")
-    # Slow the PIN guessing path and persist failed attempts for this session.
-    if int(session.get("qr_pin_failed_attempts", 0)) >= 8:
+    # Atomically consume one attempt in MongoDB. This remains shared across
+    # backend replicas and durable when Redis is unavailable or restarts.
+    attempt = await db.sessions.find_one_and_update(
+        {
+            "id": session["id"],
+            "status": "active",
+            "$or": [
+                {"qr_pin_failed_attempts": {"$lt": 8}},
+                {"qr_pin_failed_attempts": {"$exists": False}},
+            ],
+        },
+        {"$inc": {"qr_pin_failed_attempts": 1}},
+        projection={"_id": 0, "qr_pin_failed_attempts": 1},
+        return_document=ReturnDocument.AFTER,
+    )
+    if not attempt:
         raise HTTPException(status_code=429, detail="Too many incorrect attempts. Please ask club staff for help.")
-    if not secrets.compare_digest(str(session.get("session_pin")), body.pin):
-        await db.sessions.update_one({"id": session["id"], "status": "active"}, {"$inc": {"qr_pin_failed_attempts": 1}})
+
+    expected_hash = None
+    if redis_client is not None:
+        try:
+            expected_hash = await redis_client.get(_qr_customer_pin_key(session["id"]))
+        except Exception:
+            logger.warning("QR PIN hash cache read failed; using MongoDB fallback", exc_info=True)
+    supplied_hash = _qr_customer_pin_hash(body.pin)
+    valid_pin = secrets.compare_digest(expected_hash, supplied_hash) if expected_hash else secrets.compare_digest(str(session.get("session_pin") or ""), body.pin)
+    if not valid_pin:
         raise HTTPException(status_code=401, detail="Incorrect PIN. Please try again.")
-    await db.sessions.update_one({"id": session["id"]}, {"$set": {"qr_pin_failed_attempts": 0, "qr_pin_verified_at": iso(now_utc())}})
+    await db.sessions.update_one(
+        {"id": session["id"], "status": "active"},
+        {"$set": {"qr_pin_verified_at": iso(now_utc())}},
+    )
+    await _cache_qr_customer_pin(session["id"], body.pin)
     access_token = _qr_customer_token(session["id"], table["id"])
     session = await db.sessions.find_one({"id": session["id"]}, {"_id": 0})
     if session.get("game_timer_enabled"):
@@ -2904,7 +3173,7 @@ async def public_table_qr_session(token: str, request: Request):
     if session.get("game_timer_enabled"):
         session = await _sync_game_timer(session, now_utc())
     if session.get("billing_type") == "membership" and not session.get("is_paused"):
-        session = await _settle_membership_usage(session, now_utc())
+        session = await _settle_membership_usage(session, now_utc(), persist=False)
     return _qr_customer_live_payload(table, session)
 
 @api.get("/public/table-qr/{token}/menu")
@@ -3238,6 +3507,7 @@ async def create_food_order(
                 await db.food_orders.insert_one(order.copy(), session=mongo_session)
         order["credit_added"] = _paise_to_money(bill_paise)
         order["credit_remaining"] = _paise_to_money(remaining_paise)
+        await invalidate_app_cache_namespace("credit")
         return order
 
     await db.food_orders.insert_one(order.copy())
@@ -3430,6 +3700,8 @@ async def complete_food_order(
                 if result.modified_count == 0:
                     raise HTTPException(status_code=409, detail="Order was already completed or changed")
 
+        await invalidate_app_cache_namespace("credit")
+        await invalidate_app_cache_namespace("financial_reports")
         return await db.food_orders.find_one({"id": order_id}, {"_id": 0})
 
     payment_method = body.get("payment_method") or "Cash"
@@ -3450,6 +3722,7 @@ async def complete_food_order(
     if result.modified_count == 0:
         raise HTTPException(status_code=409, detail="Order was already completed or changed")
 
+    await invalidate_app_cache_namespace("financial_reports")
     return await db.food_orders.find_one({"id": order_id}, {"_id": 0})
 
 
@@ -3788,6 +4061,7 @@ async def list_sessions(
                 r,
                 request_now,
                 membership=membership,
+                persist=False,
             )
             if membership:
                 r["membership_state"] = await _membership_status(membership, request_now)
@@ -3827,7 +4101,7 @@ def _membership_plan(plan):
     return plans[plan]
 
 
-async def _settle_membership_usage(session, until=None, membership=None):
+async def _settle_membership_usage(session, until=None, membership=None, persist=True):
     """Accrue only unpaused membership play time, split at club-local midnight."""
     if session.get("billing_type") != "membership" or session.get("status") != "active":
         return session
@@ -3849,12 +4123,15 @@ async def _settle_membership_usage(session, until=None, membership=None):
             session.update({"membership_exhausted": True, "pause_reason": "MEMBERSHIP_EXPIRED"})
         return session
     if cursor >= expiry:
-        await db.sessions.update_one({"id": session["id"]}, {"$set": {
+        expiry_update = {
             "is_paused": True, "pause_started_at": iso(expiry),
             "pause_reason": "MEMBERSHIP_EXPIRED", "membership_exhausted": True,
             "membership_usage_cursor": iso(expiry),
-        }})
-        session.update({"is_paused": True, "pause_started_at": iso(expiry), "pause_reason": "MEMBERSHIP_EXPIRED", "membership_exhausted": True, "membership_usage_cursor": iso(expiry)})
+        }
+        # Expiry is a terminal membership state, so persist it even when this
+        # invocation came from a read-only live projection.
+        await db.sessions.update_one({"id": session["id"]}, {"$set": expiry_update})
+        session.update(expiry_update)
         return session
     end = min(end, expiry)
     if end <= cursor:
@@ -3894,13 +4171,19 @@ async def _settle_membership_usage(session, until=None, membership=None):
         if float(usage.get(final_key, 0)) >= daily_cap:
             exhausted_at = end
     cursor_to_store = exhausted_at or end
-    await db.memberships.update_one({"id": membership_id}, {"$set": {"daily_usage": usage}})
+    # Read endpoints can project live usage without writing on every poll.
+    # Persist only when explicitly requested or when a cap/expiry is reached,
+    # because exhaustion must become a durable paused state.
+    should_persist = persist or exhausted_at is not None
+    if should_persist:
+        await db.memberships.update_one({"id": membership_id}, {"$set": {"daily_usage": usage}})
     membership["daily_usage"] = usage
     session_update = {"membership_usage_cursor": iso(cursor_to_store)}
     if exhausted_at:
         reason = "MEMBERSHIP_EXPIRED" if exhausted_at == expiry else "MEMBERSHIP_EXHAUSTED"
         session_update.update({"is_paused": True, "pause_started_at": iso(exhausted_at), "pause_reason": reason, "membership_exhausted": True})
-    await db.sessions.update_one({"id": session["id"]}, {"$set": session_update})
+    if should_persist:
+        await db.sessions.update_one({"id": session["id"]}, {"$set": session_update})
     session.update(session_update)
     return session
 
@@ -3960,6 +4243,7 @@ async def create_membership(body: MembershipCreate, user=Depends(require_permiss
         "daily_usage": {}, "created_at": iso(now_utc()), "created_by": user["id"],
     }
     await db.memberships.insert_one(membership.copy())
+    await invalidate_app_cache("membership_admin", "overview")
     membership.pop("_id", None)
     return {**membership, **(await _membership_status(membership))}
 
@@ -4012,6 +4296,10 @@ async def _ensure_membership_packages():
 
 @api.get("/membership-admin/overview")
 async def membership_admin_overview(user=Depends(require_permission("view_memberships"))):
+    cached = await get_app_cache("membership_admin", "overview")
+    if cached is not None:
+        return cached
+
     members = await db.memberships.find({}, {"_id": 0}).to_list(5000)
     now = now_utc()
     active = [m for m in members if m.get("status") == "active" and datetime.fromisoformat(m["expires_at"]) >= now]
@@ -4020,18 +4308,25 @@ async def membership_admin_overview(user=Depends(require_permission("view_member
     collected = sum(float(m.get("monthly_fee", 0)) for m in members if str(m.get("activated_at", "")).startswith(month_prefix))
     recent = sorted(members, key=lambda m: m.get("created_at", ""), reverse=True)[:6]
     expiring = sorted([m for m in active if (datetime.fromisoformat(m["expires_at"]) - now).days <= 7], key=lambda m: m.get("expires_at", ""))[:6]
-    return {"total_members": len(members), "active_members": len(active), "expired_members": len(expired),
-            "monthly_collection": round(collected, 2), "recent_members": recent, "expiring_soon": expiring}
+    result = {"total_members": len(members), "active_members": len(active), "expired_members": len(expired),
+              "monthly_collection": round(collected, 2), "recent_members": recent, "expiring_soon": expiring}
+    # Short TTL also bounds changes caused solely by memberships crossing expiry.
+    await set_app_cache("membership_admin", result, 60, "overview")
+    return result
 
 # ---- Packages (separate from Memberships) ----
 @api.get("/packages")
 async def list_packages(user=Depends(require_permission("view_packages"))):
+    cached = await get_app_cache("catalogue", "packages")
+    if cached is not None:
+        return cached
     rows = await db.packages.find({}, {"_id": 0}).sort("created_at", -1).to_list(1000)
     for row in rows:
         row.pop("package_type", None)
         row.pop("play_credits", None)
         row.pop("usage_limit", None)
         row.pop("validity_days", None)
+    await set_app_cache("catalogue", rows, 60, "packages")
     return rows
 
 @api.post("/packages")
@@ -4043,6 +4338,7 @@ async def create_package(body: PackageIn, user=Depends(require_permission("packa
         raise HTTPException(status_code=400, detail="Packages must define an included duration")
     await db.packages.insert_one(item.copy())
     item.pop("_id", None)
+    await invalidate_app_cache("catalogue", "packages")
     return item
 
 @api.put("/packages/{package_id}")
@@ -4054,12 +4350,14 @@ async def update_package(package_id: str, body: PackageIn, user=Depends(require_
         raise HTTPException(status_code=400, detail="Packages must define an included duration")
     values["updated_at"] = iso(now_utc())
     await db.packages.update_one({"id": package_id}, {"$set": values})
+    await invalidate_app_cache("catalogue", "packages")
     return await db.packages.find_one({"id": package_id}, {"_id": 0})
 
 @api.delete("/packages/{package_id}")
 async def delete_package(package_id: str, user=Depends(require_permission("packages_manage"))):
     if not await db.packages.find_one({"id": package_id}): raise HTTPException(status_code=404, detail="Package not found")
     await db.packages.delete_one({"id": package_id})
+    await invalidate_app_cache("catalogue", "packages")
     return {"ok": True}
 
 @api.post("/packages/{package_id}/status")
@@ -4067,11 +4365,17 @@ async def set_package_status(package_id: str, body: dict, user=Depends(require_p
     active = bool(body.get("is_active"))
     result = await db.packages.update_one({"id": package_id}, {"$set": {"is_active": active, "updated_at": iso(now_utc())}})
     if not result.matched_count: raise HTTPException(status_code=404, detail="Package not found")
+    await invalidate_app_cache("catalogue", "packages")
     return {"ok": True, "is_active": active}
 
 @api.get("/package-sales")
 async def list_package_sales(user=Depends(require_permission("view_packages"))):
-    return await db.package_sales.find({}, {"_id": 0}).sort("sold_at", -1).to_list(3000)
+    cached = await get_app_cache("catalogue", "package_sales")
+    if cached is not None:
+        return cached
+    rows = await db.package_sales.find({}, {"_id": 0}).sort("sold_at", -1).to_list(3000)
+    await set_app_cache("catalogue", rows, 60, "package_sales")
+    return rows
 
 @api.post("/package-sales")
 async def sell_package(body: PackageSaleIn, user=Depends(require_permission("packages_sell"))):
@@ -4089,6 +4393,7 @@ async def sell_package(body: PackageSaleIn, user=Depends(require_permission("pac
         "usage_count": 0, "usage_limit": package.get("usage_limit"), "duration_minutes": package.get("duration_minutes"), "validity_days": package.get("validity_days", 30),
         "sold_at": now, "expires_at": iso(expires), "status": "active", "sold_by": user.get("id"), "sold_by_name": user.get("name", "")}
     await db.package_sales.insert_one(sale.copy())
+    await invalidate_app_cache("catalogue", "package_sales")
     sale.pop("_id", None)
     return sale
 
@@ -4096,10 +4401,15 @@ async def sell_package(body: PackageSaleIn, user=Depends(require_permission("pac
 async def membership_packages(
     user=Depends(require_permission("view_memberships"))
 ):
-    return await db.membership_packages.find(
+    cached = await get_app_cache("catalogue", "membership_packages")
+    if cached is not None:
+        return cached
+    rows = await db.membership_packages.find(
         {},
         {"_id": 0}
     ).sort("created_at", -1).to_list(500)
+    await set_app_cache("catalogue", rows, 60, "membership_packages")
+    return rows
 
 
 @api.post("/membership-admin/packages")
@@ -4112,6 +4422,7 @@ async def create_membership_package(body: MembershipPackageIn, user=Depends(requ
     now = iso(now_utc())
     item = {"id": str(uuid.uuid4()), **body.dict(), "name": name, "created_at": now, "updated_at": now}
     await db.membership_packages.insert_one(item.copy())
+    await invalidate_app_cache("catalogue", "membership_packages")
     item.pop("_id", None)
     return item
 
@@ -4124,6 +4435,7 @@ async def update_membership_package(package_id: str, body: MembershipPackageIn, 
     values["name"] = values["name"].strip()
     values["updated_at"] = iso(now_utc())
     await db.membership_packages.update_one({"id": package_id}, {"$set": values})
+    await invalidate_app_cache("catalogue", "membership_packages")
     return await db.membership_packages.find_one({"id": package_id}, {"_id": 0})
 
 @api.post("/membership-admin/packages/{package_id}/activate")
@@ -4144,6 +4456,7 @@ async def activate_membership_package(
     if not result.matched_count:
         raise HTTPException(status_code=404, detail="Package not found")
 
+    await invalidate_app_cache("catalogue", "membership_packages")
     return {
         "ok": True,
         "message": "Package activated"
@@ -4171,6 +4484,7 @@ async def deactivate_membership_package(
             detail="Package not found"
         )
 
+    await invalidate_app_cache("catalogue", "membership_packages")
     return {
         "ok": True,
         "message": "Package deactivated"
@@ -4201,6 +4515,7 @@ async def delete_membership_package(
         )
 
     await db.membership_packages.delete_one({"id": package_id})
+    await invalidate_app_cache("catalogue", "membership_packages")
 
     return {
         "ok": True,
@@ -4314,6 +4629,7 @@ async def create_managed_member(
                 status_code=500,
                 detail="Membership was not created because its payment could not be recorded. Please try again."
             )
+        await invalidate_app_cache_namespace("financial_reports")
         await db.memberships.update_one(
             {"id": member["id"]},
             {"$set": {
@@ -4328,6 +4644,7 @@ async def create_managed_member(
             "paid_at": payment_doc["created_at"],
         })
 
+    await invalidate_app_cache("membership_admin", "overview")
     member.pop("_id", None)
 
     return {
@@ -4399,6 +4716,7 @@ async def update_managed_member(
         {"id": member_id},
         {"_id": 0}
     )
+    await invalidate_app_cache("membership_admin", "overview")
 
     return {
         **member,
@@ -4424,6 +4742,7 @@ async def delete_managed_member(
     if not result.matched_count:
         raise HTTPException(status_code=404, detail="Member not found")
 
+    await invalidate_app_cache("membership_admin", "overview")
     return {"message": "Member deactivated successfully"}
 
 
@@ -4533,16 +4852,26 @@ class StaffAlertConnections:
     async def broadcast(self, payload: dict):
         # Deliver immediately to clients connected to this instance, then fan
         # out to other instances. The origin marker prevents an echo duplicate.
+        local_started = time.perf_counter()
         await self.broadcast_local(payload)
-        if redis_client is None:
-            return
-        try:
-            message = {"origin": STAFF_ALERT_INSTANCE_ID, "payload": payload}
-            await redis_client.publish(STAFF_ALERT_REDIS_CHANNEL, json.dumps(message, default=str))
-        except Exception:
-            # Local delivery has already happened. Redis is an enhancement for
-            # cross-instance delivery, not a dependency for the live request.
-            logger.exception("Could not publish staff alert to Redis")
+        local_ms = (time.perf_counter() - local_started) * 1000
+        publish_ms = 0.0
+        if redis_client is not None:
+            publish_started = time.perf_counter()
+            try:
+                message = {"origin": STAFF_ALERT_INSTANCE_ID, "payload": payload}
+                await redis_client.publish(STAFF_ALERT_REDIS_CHANNEL, json.dumps(message, default=str))
+            except Exception:
+                # Local delivery has already happened. Redis is an enhancement for
+                # cross-instance delivery, not a dependency for the live request.
+                logger.exception("Could not publish staff alert to Redis")
+            finally:
+                publish_ms = (time.perf_counter() - publish_started) * 1000
+        if payload.get("type") == "session_ended":
+            logger.info(
+                "SESSION_END_SUBTIMING operation=ended_alert_broadcast local_websocket_ms=%.2f redis_publish_ms=%.2f connections=%s",
+                local_ms, publish_ms, len(self.connections),
+            )
 
 
 async def _staff_alert_redis_subscriber():
@@ -4916,7 +5245,7 @@ async def active_sessions(user=Depends(require_permission("view_sessions"))):
             r = await _sync_game_timer(r, now_utc())
         membership = membership_map.get(r.get("membership_id")) if r.get("billing_type") == "membership" else None
         if r.get("billing_type") == "membership" and not r.get("is_paused"):
-            r = await _settle_membership_usage(r, now_utc(), membership=membership)
+            r = await _settle_membership_usage(r, now_utc(), membership=membership, persist=False)
         if membership:
             r["membership_state"] = await _membership_status(membership)
         r["table"] = table_map.get(r.get("table_id"))
@@ -4958,7 +5287,7 @@ async def get_session(session_id: str, user=Depends(require_permission("view_ses
     # Settle membership usage before returning an active invoice/preview so the
     # invoice reads the same persisted credit ledger as the membership module.
     if s.get("billing_type") == "membership" and s.get("status") == "active" and not s.get("is_paused"):
-        s = await _settle_membership_usage(s, now_utc())
+        s = await _settle_membership_usage(s, now_utc(), persist=False)
 
     await _session_with_details(s)
 
@@ -5306,6 +5635,7 @@ async def start_session(body: SessionStart, user=Depends(require_permission("ses
         )
     try:
         await db.sessions.insert_one(session.copy())
+        await _cache_qr_customer_pin(session["id"], session_pin)
     except Exception:
         await db.tables.update_one(
             {
@@ -5957,7 +6287,22 @@ async def finalize_preview(session_id: str, user=Depends(require_permission("ses
 
 @api.post("/sessions/{session_id}/end")
 async def end_session(session_id: str, body: SessionEnd, user=Depends(require_permission("sessions_end"))):
+    # Temporary diagnostics: measure each awaited stage without changing business logic.
+    _end_timing_started = time.perf_counter()
+    _end_timing_last = _end_timing_started
+    def _log_end_stage(stage: str):
+        nonlocal _end_timing_last
+        _end_timing_now = time.perf_counter()
+        logger.info(
+            "SESSION_END_TIMING session_id=%s stage=%s stage_ms=%.2f total_ms=%.2f",
+            session_id,
+            stage,
+            (_end_timing_now - _end_timing_last) * 1000,
+            (_end_timing_now - _end_timing_started) * 1000,
+        )
+        _end_timing_last = _end_timing_now
     s = await db.sessions.find_one({"id": session_id}, {"_id": 0})
+    _log_end_stage("load_session")
     if not s or s["status"] != "active":
         raise HTTPException(status_code=400, detail="Session is not active")
     automatic_end = bool(body.automatic_end and s.get("game_type") == "ps5" and s.get("ps5_auto_end_at"))
@@ -5968,6 +6313,7 @@ async def end_session(session_id: str, body: SessionEnd, user=Depends(require_pe
         s = await _sync_game_timer(s, end)
     if s.get("billing_type") == "membership" and not s.get("is_paused"):
         s = await _settle_membership_usage(s, end)
+    _log_end_stage("timer_and_membership_settlement")
 
     # Use the exact reservation cutoff timestamp even if the worker wakes late.
     start_dt = datetime.fromisoformat(s["start_time"])
@@ -6059,6 +6405,7 @@ async def end_session(session_id: str, body: SessionEnd, user=Depends(require_pe
     grand_total_exact = round(subtotal + tax_amount, 2)
     grand_total = int(round(grand_total_exact))  # nearest whole rupee — frozen
     invoice_no = await _next_session_invoice_number()
+    _log_end_stage("billing_and_invoice_number")
 
     # Auto-ended sessions are invoiced as credit/outstanding, never as collected cash.
     split_payments = []
@@ -6128,6 +6475,8 @@ async def end_session(session_id: str, body: SessionEnd, user=Depends(require_pe
         package_result = await db.package_sales.update_one(package_filter, package_update)
         if package_result.modified_count == 0:
             raise HTTPException(status_code=409, detail="Package balance changed or expired. Please review this bill before closing the session.")
+        await invalidate_app_cache("catalogue", "package_sales")
+    _log_end_stage("package_update")
 
     await asyncio.gather(
         db.sessions.update_one(
@@ -6143,15 +6492,22 @@ async def end_session(session_id: str, body: SessionEnd, user=Depends(require_pe
             for payment in payment_docs
         ],
     )
+    _log_end_stage("session_table_and_payment_writes")
+    await invalidate_app_cache_namespace("financial_reports")
+    _log_end_stage("financial_cache_invalidation")
+    await _clear_qr_customer_pin(session_id)
+    _log_end_stage("qr_pin_cleanup")
     if s.get("ps5_booking_id"):
         await db.ps5_bookings.update_one(
             {"id": s["ps5_booking_id"], "status": "started"},
             {"$set": {"status": "completed", "completed_at": iso(end)}}
         )
+    _log_end_stage("ps5_booking_update")
     s = await db.sessions.find_one(
         {"id": session_id},
         {"_id": 0}
     )
+    _log_end_stage("reload_completed_session")
     # Atomic marker guarantees the realtime event is broadcast once even if
     # the end request is retried or two staff devices submit close together.
     alert_marker = await db.sessions.update_one(
@@ -6161,7 +6517,10 @@ async def end_session(session_id: str, body: SessionEnd, user=Depends(require_pe
     if alert_marker.modified_count:
         s["session_ended_alert_sent"] = True
         await _send_session_ended_alert(s)
+    _log_end_stage("ended_alert_marker_and_broadcast")
     await _session_with_details(s)
+    _log_end_stage("session_details_enrichment")
+    logger.info("SESSION_END_TIMING session_id=%s stage=complete total_ms=%.2f", session_id, (time.perf_counter() - _end_timing_started) * 1000)
     return s
 
 # ---- Digital Khata / Customer Credit Management ----
@@ -6213,7 +6572,7 @@ async def _khata_customer_or_404(customer_id, mongo_session=None):
     return customer
 
 
-async def _khata_refresh_account(customer_id, mongo_session=None):
+async def _khata_refresh_account(customer_id, mongo_session=None, persist=True):
     invoices = db.customer_credit_invoices.find({"customer_id": customer_id}, {"_id": 0}, session=mongo_session)
     outstanding_paise = 0
     lifetime_credit_paise = 0
@@ -6252,7 +6611,10 @@ async def _khata_refresh_account(customer_id, mongo_session=None):
         "last_transaction_at": last_transaction_at,
         "updated_at": iso(now_utc()),
     }
-    await db.customers.update_one({"id": customer_id}, {"$set": update}, session=mongo_session)
+    # GET endpoints can calculate a fresh summary without writing to MongoDB.
+    # Mutation flows keep the default persist=True behaviour.
+    if persist:
+        await db.customers.update_one({"id": customer_id}, {"$set": update}, session=mongo_session)
     return update
 
 
@@ -6410,6 +6772,9 @@ async def _khata_apply_payment(customer_id, amount_paise, method, notes, user, m
 
 @api.get("/credit/overview")
 async def khata_overview(user=Depends(require_permission("view_credit"))):
+    cached = await get_app_cache("credit", "overview")
+    if cached is not None:
+        return cached
     customers = db.customers.find({"status": {"$ne": "deleted"}}, {"_id": 0})
     total_outstanding = total_advance = outstanding_customers = 0
     async for customer in customers:
@@ -6455,7 +6820,7 @@ async def khata_overview(user=Depends(require_permission("view_credit"))):
             applied_paise = int(entry.get("applied_paise", int(entry.get("amount_paise", 0) or 0) - advance_added_paise) or 0)
             entry["applied_amount"] = _paise_to_money(applied_paise)
             entry["advance_added"] = _paise_to_money(advance_added_paise)
-    return {
+    payload = {
         # The overview's Total Outstanding is the net receivable after
         # offsetting unused customer advances. Keep gross debt separately
         # available for reconciliation and customer-level account views.
@@ -6471,10 +6836,16 @@ async def khata_overview(user=Depends(require_permission("view_credit"))):
         "payments_received_month": _paise_to_money((month_payments[0] if month_payments else {}).get("total", 0)),
         "recent_transactions": recent,
     }
+    await set_app_cache("credit", payload, 60, "overview")
+    return payload
 
 
 @api.get("/credit/customers")
 async def khata_list_customers(search: str = Query(default="", max_length=100), limit: int = Query(default=100, ge=1, le=250), skip: int = Query(default=0, ge=0), user=Depends(require_permission("view_credit"))):
+    cache_name = _credit_cache_name("customers", search.strip().lower(), limit, skip)
+    cached = await get_app_cache("credit", cache_name)
+    if cached is not None:
+        return cached
     query = {"status": {"$ne": "deleted"}}
     if search.strip():
         import re
@@ -6486,6 +6857,7 @@ async def khata_list_customers(search: str = Query(default="", max_length=100), 
         row["advance"] = _paise_to_money(row.get("advance_paise", 0))
         row["lifetime_credit"] = _paise_to_money(row.get("lifetime_credit_paise", 0))
         row["lifetime_payments"] = _paise_to_money(row.get("lifetime_payments_paise", 0))
+    await set_app_cache("credit", rows, 60, cache_name)
     return rows
 
 
@@ -6591,13 +6963,21 @@ async def khata_create_customer(body: CustomerCreate, user=Depends(require_permi
     customer.pop("_id", None)
     customer["outstanding"] = _paise_to_money(customer.get("outstanding_paise", 0))
     customer["advance"] = _paise_to_money(customer.get("advance_paise", 0))
+    await invalidate_app_cache_namespace("credit")
     return customer
 
 
 @api.get("/credit/customers/{customer_id}")
 async def khata_customer_detail(customer_id: str, user=Depends(require_permission("view_credit"))):
+    cache_name = _credit_cache_name("customer_detail", customer_id)
+    cached = await get_app_cache("credit", cache_name)
+    if cached is not None:
+        return cached
+
     customer = await _khata_customer_or_404(customer_id)
-    summary = await _khata_refresh_account(customer_id)
+    # This is a read-only request: calculate the account summary without
+    # updating the customer document as a side effect.
+    summary = await _khata_refresh_account(customer_id, persist=False)
     customer.update(summary)
     invoices = await db.customer_credit_invoices.find({"customer_id": customer_id}, {"_id": 0}).sort("created_at", -1).to_list(None)
     ledger = await db.customer_ledger.find({"customer_id": customer_id}, {"_id": 0}).sort([("created_at", -1), ("sequence", -1)]).to_list(None)
@@ -6613,7 +6993,9 @@ async def khata_customer_detail(customer_id: str, user=Depends(require_permissio
     customer["advance"] = _paise_to_money(summary["advance_paise"])
     customer["lifetime_credit"] = _paise_to_money(summary["lifetime_credit_paise"])
     customer["lifetime_payments"] = _paise_to_money(summary["lifetime_payments_paise"])
-    return {"customer": customer, "invoices": invoices, "ledger": ledger}
+    payload = {"customer": customer, "invoices": invoices, "ledger": ledger}
+    await set_app_cache("credit", payload, 60, cache_name)
+    return payload
 
 
 @api.patch("/credit/customers/{customer_id}")
@@ -6634,6 +7016,7 @@ async def khata_update_customer(customer_id: str, body: CustomerUpdate, user=Dep
     if update:
         update["updated_at"] = iso(now_utc())
         await db.customers.update_one({"id": customer_id}, {"$set": update})
+        await invalidate_app_cache_namespace("credit")
     return await _khata_customer_or_404(customer_id)
 
 
@@ -6662,6 +7045,7 @@ async def khata_delete_customer(customer_id: str, user=Depends(require_permissio
     )
     if result.modified_count != 1:
         raise HTTPException(status_code=409, detail="Customer account was already deleted.")
+    await invalidate_app_cache_namespace("credit")
     return {"success": True, "customer_id": customer_id}
 
 
@@ -6670,6 +7054,10 @@ async def khata_transactions(customer_id: Optional[str] = None, customer_search:
                              transaction_type: Optional[str] = None, start: Optional[str] = None,
                              end: Optional[str] = None, staff: Optional[str] = None,
                              limit: int = Query(default=250, ge=1, le=500), user=Depends(require_permission("view_credit"))):
+    cache_name = _credit_cache_name("transactions", customer_id, customer_search, transaction_type, start, end, staff, limit)
+    cached = await get_app_cache("credit", cache_name)
+    if cached is not None:
+        return cached
     query = {}
     if customer_id:
         query["customer_id"] = customer_id
@@ -6682,6 +7070,7 @@ async def khata_transactions(customer_id: Optional[str] = None, customer_search:
         ).to_list(1000)
         matched_ids = [item["id"] for item in matched_customers]
         if not matched_ids:
+            await set_app_cache("credit", [], 60, cache_name)
             return []
         query["customer_id"] = {"$in": matched_ids}
     if transaction_type and transaction_type != "all":
@@ -6706,11 +7095,16 @@ async def khata_transactions(customer_id: Optional[str] = None, customer_search:
             row["applied_amount"] = _paise_to_money(row.get("applied_paise", sum(int(a.get("amount_paise", 0) or 0) for a in row.get("allocations", []))))
             row["advance_added"] = _paise_to_money(row.get("advance_created_paise", 0))
         row["customer"] = customer_map.get(row.get("customer_id"), {})
+    await set_app_cache("credit", rows, 60, cache_name)
     return rows
 
 
 @api.get("/credit/receipts")
 async def khata_receipts(limit: int = Query(default=250, ge=1, le=500), user=Depends(require_permission("view_credit"))):
+    cache_name = _credit_cache_name("receipts", limit)
+    cached = await get_app_cache("credit", cache_name)
+    if cached is not None:
+        return cached
     rows = await db.customer_ledger.find({"type": "payment_received"}, {"_id": 0}).sort("created_at", -1).limit(limit).to_list(limit)
     ids = list({row.get("customer_id") for row in rows if row.get("customer_id")})
     customers = await db.customers.find({"id": {"$in": ids}}, {"_id": 0, "id": 1, "name": 1, "mobile": 1}).to_list(len(ids)) if ids else []
@@ -6720,6 +7114,7 @@ async def khata_receipts(limit: int = Query(default=250, ge=1, le=500), user=Dep
         row["applied_amount"] = _paise_to_money(row.get("applied_paise", sum(int(a.get("amount_paise", 0) or 0) for a in row.get("allocations", []))))
         row["advance_added"] = _paise_to_money(row.get("advance_created_paise", 0))
         row["customer"] = customer_map.get(row.get("customer_id"), {})
+    await set_app_cache("credit", rows, 120, cache_name)
     return rows
 
 
@@ -6746,28 +7141,77 @@ async def khata_receive_payment(customer_id: str, body: CustomerPaymentCreate, u
     amount_paise = _money_to_paise(body.amount)
     if amount_paise <= 0:
         raise HTTPException(status_code=400, detail="Payment must be greater than zero")
-    existing = await db.customer_ledger.find_one({"idempotency_key": body.idempotency_key, "type": "payment_received"}, {"_id": 0})
+
+    def validate_idempotent_payment(existing_payment):
+        # An idempotency key identifies one exact payment request. Reusing it
+        # for another customer or a different payment payload must not silently
+        # return an unrelated transaction.
+        if (
+            existing_payment.get("type") != "payment_received"
+            or existing_payment.get("customer_id") != customer_id
+            or int(existing_payment.get("amount_paise", 0) or 0) != amount_paise
+            or existing_payment.get("method") != body.method
+        ):
+            raise HTTPException(status_code=409, detail="Idempotency key was already used for a different payment")
+        return existing_payment
+
+    existing = await db.customer_ledger.find_one(
+        {"idempotency_key": body.idempotency_key},
+        {"_id": 0},
+    )
     if existing:
-        return {"payment": existing, "duplicate": True}
-    async with await client.start_session() as mongo_session:
-        async with mongo_session.start_transaction():
-            customer = await _khata_customer_or_404(customer_id, mongo_session)
-            existing = await db.customer_ledger.find_one({"idempotency_key": body.idempotency_key}, {"_id": 0}, session=mongo_session)
-            if existing:
-                payment = existing
-            else:
-                payment = await _khata_apply_payment(customer_id, amount_paise, body.method, body.notes, user, mongo_session,
-                                                      idempotency_key=body.idempotency_key)
-                account_snapshot = await _khata_refresh_account(customer_id, mongo_session)
-                await db.customer_ledger.update_one(
-                    {"id": payment["id"]},
-                    {"$set": {"outstanding_after_paise": account_snapshot["outstanding_paise"], "advance_after_paise": account_snapshot["advance_paise"]}},
+        payment = validate_idempotent_payment(existing)
+        payment["amount"] = _paise_to_money(payment.get("amount_paise", 0))
+        return {"payment": payment, "duplicate": True}
+
+    duplicate = False
+    try:
+        async with await client.start_session() as mongo_session:
+            async with mongo_session.start_transaction():
+                await _khata_customer_or_404(customer_id, mongo_session)
+                existing = await db.customer_ledger.find_one(
+                    {"idempotency_key": body.idempotency_key},
+                    {"_id": 0},
                     session=mongo_session,
                 )
-                payment["outstanding_after_paise"] = account_snapshot["outstanding_paise"]
-                payment["advance_after_paise"] = account_snapshot["advance_paise"]
+                if existing:
+                    payment = validate_idempotent_payment(existing)
+                    duplicate = True
+                else:
+                    payment = await _khata_apply_payment(
+                        customer_id, amount_paise, body.method, body.notes, user, mongo_session,
+                        idempotency_key=body.idempotency_key,
+                    )
+                    account_snapshot = await _khata_refresh_account(customer_id, mongo_session)
+                    await db.customer_ledger.update_one(
+                        {"id": payment["id"], "customer_id": customer_id, "type": "payment_received"},
+                        {"$set": {
+                            "outstanding_after_paise": account_snapshot["outstanding_paise"],
+                            "advance_after_paise": account_snapshot["advance_paise"],
+                        }},
+                        session=mongo_session,
+                    )
+                    payment["outstanding_after_paise"] = account_snapshot["outstanding_paise"]
+                    payment["advance_after_paise"] = account_snapshot["advance_paise"]
+    except DuplicateKeyError:
+        # Two requests can both pass the pre-check. The unique idempotency
+        # index lets only one transaction commit; the loser resolves to the
+        # committed payment instead of exposing a duplicate-key error.
+        existing = await db.customer_ledger.find_one(
+            {"idempotency_key": body.idempotency_key},
+            {"_id": 0},
+        )
+        if not existing:
+            raise
+        payment = validate_idempotent_payment(existing)
+        payment["amount"] = _paise_to_money(payment.get("amount_paise", 0))
+        return {"payment": payment, "duplicate": True}
+
     payment["amount"] = _paise_to_money(payment.get("amount_paise", 0))
-    return {"payment": payment, "duplicate": False}
+    if not duplicate:
+        await invalidate_app_cache_namespace("credit")
+        await invalidate_app_cache_namespace("financial_reports")
+    return {"payment": payment, "duplicate": duplicate}
 
 
 async def _next_session_invoice_number():
@@ -6954,7 +7398,9 @@ async def end_session_to_customer_credit(session_id: str, body: EndSessionToCred
                 payment_result["outstanding_after_paise"] = account["outstanding_paise"]
                 payment_result["advance_after_paise"] = account["advance_paise"]
 
+    await invalidate_app_cache_namespace("credit")
     completed = await db.sessions.find_one({"id": session_id}, {"_id": 0})
+    await _clear_qr_customer_pin(session_id)
     marker = await db.sessions.update_one({"id": session_id, "status": "completed", "session_ended_alert_sent": {"$ne": True}}, {"$set": {"session_ended_alert_sent": True}})
     if marker.modified_count:
         completed["session_ended_alert_sent"] = True
@@ -7067,6 +7513,10 @@ async def timed_dashboard_query(name, operation):
 # ---- Dashboard ----
 @api.get("/dashboard/stats")
 async def dashboard_stats(user=Depends(require_permission("view_dashboard"))):
+    cached = await get_dashboard_cache("stats")
+    if cached is not None:
+        return cached
+
     today_start, today_end = local_day_range()
     today_start_iso, today_end_iso = iso(today_start), iso(today_end)
 
@@ -7136,8 +7586,19 @@ async def dashboard_stats(user=Depends(require_permission("view_dashboard"))):
         timed_dashboard_query(
             "food_orders_today",
             db.food_orders.find(
-                {"status": "completed", "paid_at": {"$gte": today_start_iso, "$lt": today_end_iso}},
-                {"_id": 0, "final_total": 1, "total": 1},
+                {
+                    "status": "completed",
+                    "$or": [
+                        {"paid_at": {"$gte": today_start_iso, "$lt": today_end_iso}},
+                        {"billing_type": "credit", "created_at": {"$gte": today_start_iso, "$lt": today_end_iso}},
+                    ],
+                },
+                {
+                    "_id": 0,
+                    "final_total": 1,
+                    "total": 1,
+                    "billing_type": 1,
+                },
             ).to_list(2000),
         ),
         timed_dashboard_query(
@@ -7191,13 +7652,19 @@ async def dashboard_stats(user=Depends(require_permission("view_dashboard"))):
     total_tables = int(table_summary.get("total_tables", 0) or 0)
     total_ps5 = int(table_summary.get("total_ps5", 0) or 0)
 
-    food_only_revenue = round(sum(float(o.get("final_total", o.get("total", 0)) or 0) for o in food_orders_today if o.get("billing_type") != "credit"), 2)
-    membership_revenue_today = round(sum(float(p.get("amount", 0) or 0) for p in membership_payments_today), 2)
-    today_revenue = round(table_revenue_today + food_only_revenue + membership_revenue_today, 2)
-    today_snacks_revenue = round(
-        sum(float(s.get("snacks_amount", 0) or 0) for s in completed_today) + food_only_revenue,
+    # Revenue recognises completed food sales even when they were billed on credit.
+    food_only_revenue = round(
+        sum(float(o.get("final_total", o.get("total", 0)) or 0) for o in food_orders_today),
         2,
     )
+    membership_revenue_today = round(sum(float(p.get("amount", 0) or 0) for p in membership_payments_today), 2)
+    session_snack_revenue = round(
+        sum(float(s.get("snacks_amount", 0) or 0) for s in completed_today),
+        2,
+    )
+    game_revenue_today = round(table_revenue_today - session_snack_revenue, 2)
+    today_snacks_revenue = round(session_snack_revenue + food_only_revenue, 2)
+    today_revenue = round(game_revenue_today + today_snacks_revenue + membership_revenue_today, 2)
 
     credit_added_today = round(sum(
         int(x.get("amount_paise", 0) or 0) for x in credit_ledger_today
@@ -7208,14 +7675,19 @@ async def dashboard_stats(user=Depends(require_permission("view_dashboard"))):
     cash_collected_today = round(
         sum(float(p.get("amount", 0) or 0) for p in session_payments)
         + sum(float(p.get("amount", 0) or 0) for p in membership_payments_today)
-        + sum(float(o.get("final_total", o.get("total", 0)) or 0) for o in food_orders_today if o.get("billing_type") != "credit")
+        + sum(
+            float(o.get("final_total", o.get("total", 0)) or 0)
+            for o in food_orders_today
+            if o.get("billing_type") != "credit"
+        )
         + sum(float(p.get("amount", 0) or 0) for p in all_credit_payments),
         2,
     )
 
     today_sessions = len(completed_today) + active_table_sessions + active_ps5_sessions
-    return {
+    response = {
         "today_revenue": today_revenue,
+        "game_revenue": game_revenue_today,
         "cash_collected": cash_collected_today,
         "credit_added": credit_added_today,
         "credit_recovered": credit_recovered_today,
@@ -7231,9 +7703,15 @@ async def dashboard_stats(user=Depends(require_permission("view_dashboard"))):
         "total_tables": total_tables,
         "total_ps5": total_ps5,
     }
+    await set_dashboard_cache("stats", response, 10)
+    return response
 
 @api.get("/dashboard/charts")
 async def dashboard_charts(user=Depends(require_permission("view_dashboard"))):
+    cached = await get_dashboard_cache("charts")
+    if cached is not None:
+        return cached
+
     # Aggregate daily totals in MongoDB instead of transferring every session
     # and membership payment to Python. Grouping by the first 10 ISO characters
     # preserves the existing date interpretation of datetime.fromisoformat().
@@ -7351,10 +7829,16 @@ async def dashboard_charts(user=Depends(require_permission("view_dashboard"))):
 
     snack_sales = [{"name": x["_id"], "qty": x["qty"], "revenue": round(x["revenue"], 2)} for x in snacks_agg]
     peak = [{"hour": f"{x['_id']:02d}:00", "sessions": x["count"]} for x in hours_agg]
-    return {"daily": daily, "snack_sales": snack_sales, "peak_hours": peak}
+    response = {"daily": daily, "snack_sales": snack_sales, "peak_hours": peak}
+    await set_dashboard_cache("charts", response, 300)
+    return response
 
 @api.get("/dashboard/recent")
 async def dashboard_recent(user=Depends(require_permission("view_dashboard"))):
+    cached = await get_dashboard_cache("recent")
+    if cached is not None:
+        return cached
+
     # Return only fields rendered by the Dashboard's Recent Sessions and
     # Recent Bills sections. Avoid transferring full session documents.
     sessions, bills = await asyncio.gather(
@@ -7381,7 +7865,9 @@ async def dashboard_recent(user=Depends(require_permission("view_dashboard"))):
             },
         ).sort("ended_at", -1).limit(5).to_list(5),
     )
-    return {"sessions": sessions, "bills": bills}
+    response = {"sessions": sessions, "bills": bills}
+    await set_dashboard_cache("recent", response, 15)
+    return response
 
 # ---- Reports ----
 @api.get("/reports")
@@ -7752,6 +8238,9 @@ async def _find_expense_category(category_id: str):
 async def list_expense_categories(
     user=Depends(require_permission("view_expenses"))
 ):
+    cached = await get_app_cache("expenses_setup", "categories")
+    if cached is not None:
+        return cached
     categories = await db.expense_categories.find(
         {"active": True},
         {"_id": 0}
@@ -7766,27 +8255,34 @@ async def list_expense_categories(
             if s.get("active", True)
         ]
 
-    return {
+    payload = {
         "categories": result,
         "payment_methods": PAYMENT_METHODS,
     }
+    await set_app_cache("expenses_setup", payload, 60, "categories")
+    return payload
 
 
 @api.get("/expenses/category-management")
 async def expense_category_management(
     user=Depends(require_permission("view_expenses"))
 ):
+    cached = await get_app_cache("expenses_setup", "category_management")
+    if cached is not None:
+        return cached
     categories = await db.expense_categories.find(
         {},
         {"_id": 0}
     ).sort("sort_order", 1).to_list(500)
 
-    return {
+    payload = {
         "categories": [
             _category_response(c)
             for c in categories
         ]
     }
+    await set_app_cache("expenses_setup", payload, 60, "category_management")
+    return payload
 
 
 @api.post("/expenses/categories")
@@ -7840,6 +8336,7 @@ async def create_expense_category(
     await db.expense_categories.insert_one(
         category.copy()
     )
+    await invalidate_app_cache_namespace("expenses_setup")
 
     return _category_response(category)
 
@@ -7892,12 +8389,17 @@ async def update_expense_category(
             {"category": old_name},
             {"$set": {"category": new_name}}
         )
+        await invalidate_app_cache_namespace("expenses")
+        await invalidate_app_cache_namespace("financial_reports")
 
         await db.recurring_expenses.update_many(
             {"category": old_name},
             {"$set": {"category": new_name}}
         )
+        await invalidate_app_cache("expenses_setup", "recurring_expenses")
+        await invalidate_app_cache_namespace("financial_reports")
 
+    await invalidate_app_cache_namespace("expenses_setup")
     return await _find_expense_category(category_id)
 
 
@@ -7923,6 +8425,7 @@ async def archive_expense_category(
             }
         }
     )
+    await invalidate_app_cache_namespace("expenses_setup")
 
     return {
         "ok": True,
@@ -7979,6 +8482,7 @@ async def create_expense_subcategory(
             }
         }
     )
+    await invalidate_app_cache_namespace("expenses_setup")
 
     return subcategory
 
@@ -8042,6 +8546,8 @@ async def update_expense_subcategory(
                 }
             }
         )
+        await invalidate_app_cache_namespace("expenses")
+        await invalidate_app_cache_namespace("financial_reports")
 
         await db.recurring_expenses.update_many(
             {
@@ -8054,7 +8560,10 @@ async def update_expense_subcategory(
                 }
             }
         )
+        await invalidate_app_cache("expenses_setup", "recurring_expenses")
+        await invalidate_app_cache_namespace("financial_reports")
 
+    await invalidate_app_cache_namespace("expenses_setup")
     return {
         "id": subcategory_id,
         "name": new_name,
@@ -8097,6 +8606,7 @@ async def archive_expense_subcategory(
             }
         }
     )
+    await invalidate_app_cache_namespace("expenses_setup")
 
     return {
         "ok": True,
@@ -8145,7 +8655,18 @@ async def list_expenses(
     if category: q["category"] = category
     if vendor_id: q["vendor_id"] = vendor_id
     if payment_method: q["payment_method"] = payment_method
+    # Cache each filter combination independently. MongoDB remains authoritative;
+    # all expense mutations invalidate the complete expenses namespace.
+    cache_fingerprint = hashlib.sha256(
+        json.dumps(q, sort_keys=True, default=str, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()[:20]
+    cache_name = f"list_{cache_fingerprint}"
+    cached = await get_app_cache("expenses", cache_name)
+    if cached is not None:
+        return cached
+
     rows = await db.expenses.find(q, {"_id": 0}).sort("date", -1).to_list(5000)
+    await set_app_cache("expenses", rows, 20, cache_name)
     return rows
 
 @api.post("/expenses")
@@ -8167,6 +8688,8 @@ async def create_expense(body: ExpenseIn, user=Depends(require_permission("expen
         "created_at": iso(now_utc()),
     }
     await db.expenses.insert_one(doc.copy())
+    await invalidate_app_cache_namespace("expenses")
+    await invalidate_app_cache_namespace("financial_reports")
     return {k: v for k, v in doc.items() if k != "_id"}
 
 @api.put("/expenses/{expense_id}")
@@ -8179,22 +8702,33 @@ async def update_expense(expense_id: str, body: ExpenseUpdate, user=Depends(requ
     res = await db.expenses.update_one({"id": expense_id}, {"$set": update})
     if res.matched_count == 0:
         raise HTTPException(status_code=404, detail="Expense not found")
+    await invalidate_app_cache_namespace("expenses")
+    await invalidate_app_cache_namespace("financial_reports")
     return await db.expenses.find_one({"id": expense_id}, {"_id": 0})
 
 @api.delete("/expenses/{expense_id}")
 async def delete_expense(expense_id: str, user=Depends(require_permission("expenses_delete"))):
     res = await db.expenses.delete_one({"id": expense_id})
+    if res.deleted_count:
+        await invalidate_app_cache_namespace("expenses")
+        await invalidate_app_cache_namespace("financial_reports")
     return {"deleted": res.deleted_count}
 
 # ---- Vendors ----
 @api.get("/vendors")
 async def list_vendors(user=Depends(require_permission("view_expenses"))):
-    return await db.vendors.find({}, {"_id": 0}).sort("name", 1).to_list(1000)
+    cached = await get_app_cache("expenses_setup", "vendors")
+    if cached is not None:
+        return cached
+    rows = await db.vendors.find({}, {"_id": 0}).sort("name", 1).to_list(1000)
+    await set_app_cache("expenses_setup", rows, 60, "vendors")
+    return rows
 
 @api.post("/vendors")
 async def create_vendor(body: VendorIn, user=Depends(require_permission("expenses_manage_setup"))):
     doc = {"id": str(uuid.uuid4()), **body.model_dump(), "created_at": iso(now_utc())}
     await db.vendors.insert_one(doc.copy())
+    await invalidate_app_cache("expenses_setup", "vendors")
     return {k: v for k, v in doc.items() if k != "_id"}
 
 @api.put("/vendors/{vendor_id}")
@@ -8202,11 +8736,14 @@ async def update_vendor(vendor_id: str, body: VendorIn, user=Depends(require_per
     res = await db.vendors.update_one({"id": vendor_id}, {"$set": body.model_dump()})
     if res.matched_count == 0:
         raise HTTPException(status_code=404, detail="Vendor not found")
+    await invalidate_app_cache("expenses_setup", "vendors")
     return await db.vendors.find_one({"id": vendor_id}, {"_id": 0})
 
 @api.delete("/vendors/{vendor_id}")
 async def delete_vendor(vendor_id: str, user=Depends(require_permission("expenses_manage_setup"))):
     res = await db.vendors.delete_one({"id": vendor_id})
+    if res.deleted_count:
+        await invalidate_app_cache("expenses_setup", "vendors")
     return {"deleted": res.deleted_count}
 
 # ---- Recurring Expenses ----
@@ -8229,7 +8766,12 @@ def _compute_next_run(freq: str, day_of_month: int, base: datetime) -> datetime:
 
 @api.get("/recurring-expenses")
 async def list_recurring(user=Depends(require_permission("view_expenses"))):
-    return await db.recurring_expenses.find({}, {"_id": 0}).sort("name", 1).to_list(500)
+    cached = await get_app_cache("expenses_setup", "recurring_expenses")
+    if cached is not None:
+        return cached
+    rows = await db.recurring_expenses.find({}, {"_id": 0}).sort("name", 1).to_list(500)
+    await set_app_cache("expenses_setup", rows, 60, "recurring_expenses")
+    return rows
 
 @api.post("/recurring-expenses")
 async def create_recurring(body: RecurringIn, user=Depends(require_permission("expenses_manage_setup"))):
@@ -8245,6 +8787,8 @@ async def create_recurring(body: RecurringIn, user=Depends(require_permission("e
         "created_at": iso(now),
     }
     await db.recurring_expenses.insert_one(doc.copy())
+    await invalidate_app_cache("expenses_setup", "recurring_expenses")
+    await invalidate_app_cache_namespace("financial_reports")
     return {k: v for k, v in doc.items() if k != "_id"}
 
 @api.put("/recurring-expenses/{rec_id}")
@@ -8252,11 +8796,16 @@ async def update_recurring(rec_id: str, body: RecurringIn, user=Depends(require_
     res = await db.recurring_expenses.update_one({"id": rec_id}, {"$set": body.model_dump()})
     if res.matched_count == 0:
         raise HTTPException(status_code=404, detail="Not found")
+    await invalidate_app_cache("expenses_setup", "recurring_expenses")
+    await invalidate_app_cache_namespace("financial_reports")
     return await db.recurring_expenses.find_one({"id": rec_id}, {"_id": 0})
 
 @api.delete("/recurring-expenses/{rec_id}")
 async def delete_recurring(rec_id: str, user=Depends(require_permission("expenses_manage_setup"))):
     res = await db.recurring_expenses.delete_one({"id": rec_id})
+    if res.deleted_count:
+        await invalidate_app_cache("expenses_setup", "recurring_expenses")
+        await invalidate_app_cache_namespace("financial_reports")
     return {"deleted": res.deleted_count}
 
 @api.post("/recurring-expenses/run-due")
@@ -8289,6 +8838,11 @@ async def run_due_recurring(user=Depends(require_permission("expenses_manage_set
             {"id": r["id"]}, {"$set": {"last_generated": iso(now), "next_run": iso(next_run)}}
         )
         generated += 1
+    if generated:
+        await invalidate_app_cache("expenses_setup", "recurring_expenses")
+        await invalidate_app_cache_namespace("financial_reports")
+        await invalidate_app_cache_namespace("expenses")
+        await invalidate_app_cache_namespace("financial_reports")
     return {"generated": generated}
 
 # ---- Financial Report endpoints ----
@@ -8356,9 +8910,14 @@ def _period_range(period: str, start: Optional[str] = None, end: Optional[str] =
 @api.get("/reports/pnl")
 async def profit_and_loss(period: str = "monthly", start: Optional[str] = None, end: Optional[str] = None, user=Depends(require_permission("view_profit"))):
     d_start, d_end = _period_range(period, start, end)
+    report_cache_name = _credit_cache_name("pnl", period, iso(d_start), iso(d_end))
+    cached_report = await get_app_cache("financial_reports", report_cache_name)
+    if cached_report is not None:
+        return cached_report
     # Revenue = completed sessions in range
     sessions = await db.sessions.find(
-        {"status": "completed", "ended_at": {"$gte": iso(d_start), "$lt": iso(d_end)}}, {"_id": 0}
+        {"status": "completed", "ended_at": {"$gte": iso(d_start), "$lt": iso(d_end)}},
+        {"_id": 0, "id": 1, "table_amount": 1, "snacks_amount": 1},
     ).to_list(10000)
     table_revenue = round(sum(s.get("table_amount", 0) for s in sessions), 2)
     snack_revenue = round(sum(s.get("snacks_amount", 0) for s in sessions), 2)
@@ -8370,7 +8929,7 @@ async def profit_and_loss(period: str = "monthly", start: Optional[str] = None, 
                 "$lt": iso(d_end)
             }
         },
-        {"_id": 0}
+        {"_id": 0, "id": 1, "billing_type": 1, "final_total": 1, "total": 1},
     ).to_list(10000)
 
     session_payments = await db.payments.find(
@@ -8404,7 +8963,7 @@ async def profit_and_loss(period: str = "monthly", start: Optional[str] = None, 
                 "$lt": iso(d_end)
             }
         },
-        {"_id": 0}
+        {"_id": 0, "amount": 1}
     ).to_list(10000)
     membership_revenue = round(
         sum(float(p.get("amount", 0)) for p in membership_payments),
@@ -8426,7 +8985,8 @@ async def profit_and_loss(period: str = "monthly", start: Optional[str] = None, 
     )
     # Expenses in range
     exps = await db.expenses.find(
-        {"date": {"$gte": iso(d_start), "$lt": iso(d_end)}}, {"_id": 0}
+        {"date": {"$gte": iso(d_start), "$lt": iso(d_end)}},
+        {"_id": 0, "amount": 1, "category": 1},
     ).to_list(10000)
     total_expenses = round(sum(e.get("amount", 0) for e in exps), 2)
     net_profit = round(gross_revenue - total_expenses, 2)
@@ -8440,100 +9000,113 @@ async def profit_and_loss(period: str = "monthly", start: Optional[str] = None, 
         [{"category": k, "amount": round(v, 2)} for k, v in by_cat.items()],
         key=lambda x: -x["amount"],
     )
-    # Monthly trend (last 6 months) — use club-local month boundaries
+    # Monthly trend (last 6 months) — use club-local month boundaries.
+    # Fetch each collection once for the complete trend window instead of
+    # issuing five sequential queries for every month.
     trend = []
-
     current_local = local_now()
     current_month_index = current_local.year * 12 + current_local.month - 1
+    trend_months = []
 
     for i in range(5, -1, -1):
         month_index = current_month_index - i
-
         year = month_index // 12
         month = (month_index % 12) + 1
-
-        month_start_local = datetime(
-            year, month, 1, 0, 0, 0,
-            tzinfo=CLUB_TIMEZONE
-        )
-
+        month_start_local = datetime(year, month, 1, 0, 0, 0, tzinfo=CLUB_TIMEZONE)
         next_month_index = month_index + 1
         next_year = next_month_index // 12
         next_month = (next_month_index % 12) + 1
-
-        month_end_local = datetime(
-            next_year, next_month, 1, 0, 0, 0,
-            tzinfo=CLUB_TIMEZONE
-        )
-
-        # Current month should only include data up to now
+        month_end_local = datetime(next_year, next_month, 1, 0, 0, 0, tzinfo=CLUB_TIMEZONE)
         if i == 0:
             month_end_local = current_local
-
         month_start_utc = month_start_local.astimezone(timezone.utc)
         month_end_utc = month_end_local.astimezone(timezone.utc)
-
-        rev = await db.sessions.find(
-            {
-                "status": "completed",
-                "ended_at": {
-                    "$gte": iso(month_start_utc),
-                    "$lt": iso(month_end_utc)
-                }
-            },
-            {"_id": 0}
-        ).to_list(5000)
-
-        exp_rows = await db.expenses.find(
-            {
-                "date": {
-                    "$gte": iso(month_start_utc),
-                    "$lt": iso(month_end_utc)
-                }
-            },
-            {"_id": 0}
-        ).to_list(5000)
-
-        membership_month_payments = await db.payments.find(
-            {
-                "source_type": "membership",
-                "created_at": {
-                    "$gte": iso(month_start_utc),
-                    "$lt": iso(month_end_utc)
-                }
-            },
-            {"_id": 0, "amount": 1}
-        ).to_list(5000)
-
-        month_session_payments = await db.payments.find(
-            {
-                "session_id": {"$in": [x.get("id") for x in rev if x.get("id")]},
-                "source_type": {"$ne": "customer_credit_payment"},
-                "created_at": {"$gte": iso(month_start_utc), "$lt": iso(month_end_utc)}
-            },
-            {"_id": 0, "amount": 1}
-        ).to_list(10000)
-        month_credit_payments = await db.payments.find(
-            {
-                "source_type": "customer_credit_payment",
-                "created_at": {"$gte": iso(month_start_utc), "$lt": iso(month_end_utc)}
-            },
-            {"_id": 0, "amount": 1}
-        ).to_list(10000)
-        revenue = (
-            sum(float(x.get("amount", 0)) for x in month_session_payments)
-            + sum(float(x.get("amount", 0)) for x in membership_month_payments)
-            + sum(float(x.get("amount", 0)) for x in month_credit_payments)
-        )
-        expenses = sum(float(x.get("amount", 0)) for x in exp_rows)
-
-        trend.append({
+        trend_months.append({
             "month": month_start_local.strftime("%b"),
+            "start": iso(month_start_utc),
+            "end": iso(month_end_utc),
+            "session_ids": set(),
+            "revenue": 0.0,
+            "expenses": 0.0,
+        })
+
+    trend_start = trend_months[0]["start"]
+    trend_end = trend_months[-1]["end"]
+    trend_sessions = await db.sessions.find(
+        {
+            "status": "completed",
+            "ended_at": {"$gte": trend_start, "$lt": trend_end},
+        },
+        {"_id": 0, "id": 1, "ended_at": 1},
+    ).to_list(30000)
+    trend_expenses = await db.expenses.find(
+        {"date": {"$gte": trend_start, "$lt": trend_end}},
+        {"_id": 0, "date": 1, "amount": 1},
+    ).to_list(30000)
+    trend_membership_payments = await db.payments.find(
+        {
+            "source_type": "membership",
+            "created_at": {"$gte": trend_start, "$lt": trend_end},
+        },
+        {"_id": 0, "created_at": 1, "amount": 1},
+    ).to_list(30000)
+    trend_credit_payments = await db.payments.find(
+        {
+            "source_type": "customer_credit_payment",
+            "created_at": {"$gte": trend_start, "$lt": trend_end},
+        },
+        {"_id": 0, "created_at": 1, "amount": 1},
+    ).to_list(60000)
+
+    for month_data in trend_months:
+        month_data["session_ids"] = {
+            row.get("id") for row in trend_sessions
+            if row.get("id") and month_data["start"] <= row.get("ended_at", "") < month_data["end"]
+        }
+        month_data["revenue"] += sum(
+            float(row.get("amount", 0)) for row in trend_membership_payments
+            if month_data["start"] <= row.get("created_at", "") < month_data["end"]
+        )
+        month_data["revenue"] += sum(
+            float(row.get("amount", 0)) for row in trend_credit_payments
+            if month_data["start"] <= row.get("created_at", "") < month_data["end"]
+        )
+        month_data["expenses"] = sum(
+            float(row.get("amount", 0)) for row in trend_expenses
+            if month_data["start"] <= row.get("date", "") < month_data["end"]
+        )
+
+    all_trend_session_ids = [
+        session_id
+        for month_data in trend_months
+        for session_id in month_data["session_ids"]
+    ]
+    if all_trend_session_ids:
+        trend_session_payments = await db.payments.find(
+            {
+                "session_id": {"$in": all_trend_session_ids},
+                "source_type": {"$ne": "customer_credit_payment"},
+                "created_at": {"$gte": trend_start, "$lt": trend_end},
+            },
+            {"_id": 0, "session_id": 1, "created_at": 1, "amount": 1},
+        ).to_list(60000)
+        for month_data in trend_months:
+            month_data["revenue"] += sum(
+                float(row.get("amount", 0)) for row in trend_session_payments
+                if row.get("session_id") in month_data["session_ids"]
+                and month_data["start"] <= row.get("created_at", "") < month_data["end"]
+            )
+
+    for month_data in trend_months:
+        revenue = month_data["revenue"]
+        expenses = month_data["expenses"]
+        trend.append({
+            "month": month_data["month"],
             "revenue": round(revenue, 2),
             "expenses": round(expenses, 2),
             "profit": round(revenue - expenses, 2),
         })
-    return {
+    response = {
         "period": period,
         "start": iso(d_start), "end": iso(d_end),
         "table_revenue": table_revenue,
@@ -8556,10 +9129,17 @@ async def profit_and_loss(period: str = "monthly", start: Optional[str] = None, 
         ],
         "monthly_trend": trend,
     }
+    await set_app_cache("financial_reports", response, 60, report_cache_name)
+    return response
+
 
 @api.get("/reports/expenses")
 async def report_expenses(period: str = "monthly", start: Optional[str] = None, end: Optional[str] = None, user=Depends(require_permission("view_expenses"))):
     d_start, d_end = _period_range(period, start, end)
+    report_cache_name = _credit_cache_name(period, iso(d_start), iso(d_end))
+    cached_report = await get_app_cache("financial_reports", report_cache_name)
+    if cached_report is not None:
+        return cached_report
     exps = await db.expenses.find(
     {
         "date": {
@@ -8583,60 +9163,49 @@ async def report_expenses(period: str = "monthly", start: Optional[str] = None, 
         v = e.get("vendor_name") or "Unassigned"
         by_v[v] = by_v.get(v, 0) + float(e.get("amount", 0))
     vendor_spending = sorted([{"vendor": k, "amount": round(v, 2)} for k, v in by_v.items()], key=lambda x: -x["amount"])[:10]
-    # Monthly trend (6 months) — club-local month boundaries
+    # Monthly trend (6 months) — one range query, grouped using the same
+    # club-local month boundaries as the previous per-month queries.
     trend = []
-
     current_local = local_now()
     current_month_index = current_local.year * 12 + current_local.month - 1
-
+    trend_months = []
     for i in range(5, -1, -1):
         month_index = current_month_index - i
-
         year = month_index // 12
         month = (month_index % 12) + 1
-
-        month_start_local = datetime(
-            year, month, 1,
-            tzinfo=CLUB_TIMEZONE
-        )
-
+        month_start_local = datetime(year, month, 1, tzinfo=CLUB_TIMEZONE)
         next_month_index = month_index + 1
         next_year = next_month_index // 12
         next_month = (next_month_index % 12) + 1
-
-        month_end_local = datetime(
-            next_year, next_month, 1,
-            tzinfo=CLUB_TIMEZONE
-        )
-
+        month_end_local = datetime(next_year, next_month, 1, tzinfo=CLUB_TIMEZONE)
         if i == 0:
             month_end_local = current_local
-
-        month_start_utc = month_start_local.astimezone(timezone.utc)
-        month_end_utc = month_end_local.astimezone(timezone.utc)
-
-        exs = await db.expenses.find(
-            {
-                "date": {
-                    "$gte": iso(month_start_utc),
-                    "$lt": iso(month_end_utc)
-                }
-            },
-            {"_id": 0}
-        ).to_list(5000)
-
-        trend.append({
+        trend_months.append({
             "month": month_start_local.strftime("%b"),
-            "amount": round(
-                sum(float(x.get("amount", 0)) for x in exs),
-                2
-            )
+            "start": iso(month_start_local.astimezone(timezone.utc)),
+            "end": iso(month_end_local.astimezone(timezone.utc)),
         })
+
+    trend_expenses = await db.expenses.find(
+        {
+            "date": {
+                "$gte": trend_months[0]["start"],
+                "$lt": trend_months[-1]["end"],
+            }
+        },
+        {"_id": 0, "date": 1, "amount": 1},
+    ).to_list(30000)
+    for month_data in trend_months:
+        amount = sum(
+            float(row.get("amount", 0)) for row in trend_expenses
+            if month_data["start"] <= row.get("date", "") < month_data["end"]
+        )
+        trend.append({"month": month_data["month"], "amount": round(amount, 2)})
     # Largest
     largest = sorted(exps, key=lambda x: -float(x.get("amount", 0)))[:10]
     # Recurring
     recurring = await db.recurring_expenses.find({"active": True}, {"_id": 0}).to_list(200)
-    return {
+    response = {
         "period": period, "start": iso(d_start), "end": iso(d_end),
         "total": total,
         "count": len(exps),
@@ -8647,6 +9216,8 @@ async def report_expenses(period: str = "monthly", start: Optional[str] = None, 
         "recurring": recurring,
         "expenses": exps,
     }
+    await set_app_cache("financial_reports", response, 45, report_cache_name)
+    return response
 
 @api.get("/reports/payments")
 async def report_payments(
@@ -8656,26 +9227,32 @@ async def report_payments(
     user=Depends(require_permission("view_revenue"))
 ):
     d_start, d_end = _period_range(period, start, end)
+    report_cache_name = _credit_cache_name("payments", period, iso(d_start), iso(d_end))
+    cached_report = await get_app_cache("financial_reports", report_cache_name)
+    if cached_report is not None:
+        return cached_report
 
-    payments = await db.payments.find(
+    # Fetch both payment groups in one date-bounded, sorted query, then split
+    # in memory. Preserve the existing response ordering (regular payments
+    # first, customer-credit repayments appended after Food Only rows).
+    payment_rows = await db.payments.find(
         {
-            "source_type": {"$ne": "customer_credit_payment"},
             "created_at": {
                 "$gte": iso(d_start),
                 "$lt": iso(d_end)
             }
         },
         {"_id": 0}
-    ).sort("created_at", -1).to_list(10000)
-
+    ).sort("created_at", -1).to_list(20000)
+    payments = [
+        row for row in payment_rows
+        if row.get("source_type") != "customer_credit_payment"
+    ]
     # Include actual customer-credit repayments. Credit invoices themselves are not payments.
-    credit_payments = await db.payments.find(
-        {
-            "source_type": "customer_credit_payment",
-            "created_at": {"$gte": iso(d_start), "$lt": iso(d_end)}
-        },
-        {"_id": 0}
-    ).sort("created_at", -1).to_list(10000)
+    credit_payments = [
+        row for row in payment_rows
+        if row.get("source_type") == "customer_credit_payment"
+    ]
     for payment in credit_payments:
         payment["table_number"] = "Customer Credit"
         payment["customer_name"] = payment.get("customer_name") or "Customer"
@@ -8751,7 +9328,7 @@ async def report_payments(
         2
     )
 
-    return {
+    response = {
         "period": period,
         "start": iso(d_start),
         "end": iso(d_end),
@@ -8762,6 +9339,9 @@ async def report_payments(
         },
         "payments": payments,
     }
+    await set_app_cache("financial_reports", response, 60, report_cache_name)
+    return response
+
 
 # ---- Club info ----
 @api.get("/club")

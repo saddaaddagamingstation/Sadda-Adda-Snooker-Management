@@ -16,12 +16,14 @@ import {
   CreditCard,
   Package,
   Settings,
+  Gauge,
 } from "lucide-react";
 
 import { useState, useEffect } from "react";
 import api from "@/lib/api";
 import PageSkeleton from "@/components/states/PageSkeleton";
 import { Suspense } from "react";
+import { DEVELOPER_SETTINGS_ENABLED } from "@/config/developerSettings";
 
 // Share an in-flight club request across React StrictMode's development-only
 // mount/cleanup/remount cycle. This is deliberately not a persistent cache:
@@ -55,6 +57,7 @@ const navItems = [
   { to: "/reports", icon: BarChart3, label: "Reports", perm: "view_reports" },
   { to: "/staff", icon: Users, label: "Staff", perm: "view_staff" },
   { to: "/settings", icon: Settings, label: "Settings", perm: "view_settings" },
+  ...(DEVELOPER_SETTINGS_ENABLED ? [{ to: "/developer-settings", icon: Gauge, label: "Developer Settings" }] : []),
 ];
 
 export default function AppLayout() {

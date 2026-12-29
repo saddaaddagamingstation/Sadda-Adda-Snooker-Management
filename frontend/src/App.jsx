@@ -1,14 +1,15 @@
 import "@/App.css";
 import "@/index.css";
-import { lazy, Suspense, useEffect, useRef } from "react";
+import { lazy, Suspense } from "react";
 import AppLoadingScreen from "@/components/states/AppLoadingScreen";
 import PageState from "@/components/states/PageState";
-import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router-dom";
+import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { Toaster } from "sonner";
 import { AuthProvider, useAuth } from "@/lib/auth";
 import AppLayout from "@/components/AppLayout";
 import GlobalNotifications from "@/components/GlobalNotifications";
 import Login from "@/pages/Login";
+import { DEVELOPER_SETTINGS_ENABLED } from "@/config/developerSettings";
 
 const PublicTableQR = lazy(() => import("@/pages/PublicTableQR"));
 const ForgotPassword = lazy(() => import("@/pages/ForgotPassword"));
@@ -16,6 +17,7 @@ const ResetPassword = lazy(() => import("@/pages/ResetPassword"));
 const Dashboard = lazy(() => import("@/pages/Dashboard"));
 const Tables = lazy(() => import("@/pages/Tables"));
 const Sessions = lazy(() => import("@/pages/Sessions"));
+const DeveloperSettings = lazy(() => import("@/pages/DeveloperSettings"));
 const Snacks = lazy(() => import("@/pages/Snacks"));
 const FoodOrders = lazy(() => import("@/pages/FoodOrders"));
 const Reports = lazy(() => import("@/pages/Reports"));
@@ -47,62 +49,6 @@ const PS5BookingPage = lazy(() => import("@/pages/ps5/PS5BookingPage"));
 const PS5Reservations = lazy(() => import("@/pages/ps5/PS5Reservations"));
 const PS5LiveSessions = lazy(() => import("@/pages/ps5/PS5LiveSessions"));
 
-// Temporary diagnostics for intermittent navigation failures. Remove after capturing a failure.
-function NavigationDiagnostics() {
-  const location = useLocation();
-  const previousLocation = useRef(null);
-
-  useEffect(() => {
-    const current = `${location.pathname}${location.search}${location.hash}`;
-    console.info("[CueOps navigation] Router location committed", {
-      from: previousLocation.current,
-      to: current,
-      locationKey: location.key,
-      timestamp: new Date().toISOString(),
-    });
-    previousLocation.current = current;
-  }, [location.pathname, location.search, location.hash, location.key]);
-
-  useEffect(() => {
-    const onError = (event) => {
-      console.error("[CueOps diagnostics] Uncaught window error", {
-        message: event.message,
-        filename: event.filename,
-        line: event.lineno,
-        column: event.colno,
-        error: event.error,
-        timestamp: new Date().toISOString(),
-      });
-    };
-    const onUnhandledRejection = (event) => {
-      console.error("[CueOps diagnostics] Unhandled promise rejection", {
-        reason: event.reason,
-        timestamp: new Date().toISOString(),
-      });
-    };
-
-    window.addEventListener("error", onError);
-    window.addEventListener("unhandledrejection", onUnhandledRejection);
-    return () => {
-      window.removeEventListener("error", onError);
-      window.removeEventListener("unhandledrejection", onUnhandledRejection);
-    };
-  }, []);
-
-  return null;
-}
-
-function RouteLoadingFallback() {
-  const location = useLocation();
-  useEffect(() => {
-    console.warn("[CueOps navigation] Suspense fallback displayed for route", {
-      path: `${location.pathname}${location.search}${location.hash}`,
-      timestamp: new Date().toISOString(),
-    });
-  }, [location.pathname, location.search, location.hash]);
-  return <AppLoadingScreen />;
-}
-
 function Protected({ children, perm }) {
   const { user, authStatus, can, refresh } = useAuth();
   if (authStatus === "checking") return <AppLoadingScreen />;
@@ -113,7 +59,7 @@ function Protected({ children, perm }) {
 }
 
 export default function App() {
-  return <AuthProvider><BrowserRouter><Toaster theme="dark" position="top-right" richColors closeButton /><NavigationDiagnostics /><GlobalNotifications /><Suspense fallback={<RouteLoadingFallback />}><Routes>
+  return <AuthProvider><BrowserRouter><Toaster theme="dark" position="top-right" richColors closeButton /><GlobalNotifications /><Suspense fallback={<AppLoadingScreen />}><Routes>
     <Route path="/table/:token" element={<PublicTableQR />} />
     <Route path="/login" element={<Login />} />
     <Route path="/forgot-password" element={<ForgotPassword />} />
@@ -130,6 +76,7 @@ export default function App() {
       <Route path="/bill/:id" element={<Bill />} />
       <Route path="/food-orders" element={<Protected perm="view_food_orders"><FoodOrders /></Protected>} />
       <Route path="/packages" element={<Protected perm="view_packages"><Packages /></Protected>} />
+      {DEVELOPER_SETTINGS_ENABLED && <Route path="/developer-settings" element={<DeveloperSettings />} />}
     </Route>
     <Route path="/settings" element={<Protected perm="view_settings"><SettingsLayout /></Protected>}>
       <Route index element={<SettingsOverview />} />

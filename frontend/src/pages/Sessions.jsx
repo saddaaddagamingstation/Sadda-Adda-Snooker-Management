@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { useNavigate } from "react-router-dom";
+import { getDeveloperTimerSpeed } from "@/lib/developerTimerSpeed";
 
 function elapsed(startIso) {
   const ms = Date.now() - new Date(startIso).getTime();
@@ -159,21 +160,43 @@ function EndFrameModal({ current, onClose, onEnd }) {
   );
 }
 
+function getDisplayNowSince(startIso, nowMs = Date.now()) {
+  const startMs = new Date(startIso).getTime();
+  if (!Number.isFinite(startMs)) return nowMs;
+  return startMs + Math.max(0, nowMs - startMs) * getDeveloperTimerSpeed();
+}
+
+function membershipRemainingSeconds(session, nowMs = Date.now()) {
+  const state = session?.membership_state;
+  if (!state) return 0;
+
+  // A membership session must stop when either the daily allowance or the
+  // purchased total credit reaches zero.
+  const dailyRemaining = Math.max(0, Number(state.remaining_seconds_today || 0));
+  const totalRemaining = Math.max(0, Number(state.remaining_total_seconds ?? dailyRemaining));
+  const snapshotRemaining = Math.min(dailyRemaining, totalRemaining);
+
+  const asOfMs = state.as_of ? new Date(state.as_of).getTime() : NaN;
+  const liveElapsed = !session.is_paused && Number.isFinite(asOfMs)
+    ? Math.max(0, (getDisplayNowSince(state.as_of, nowMs) - asOfMs) / 1000)
+    : 0;
+
+  return Math.max(0, Math.floor(snapshotRemaining - liveElapsed));
+}
+
 function countdownColor(session) {
   if (!session) return null;
   let total = 0;
   let remaining = 0;
   if (session.billing_type === "membership" && session.membership_state) {
     total = Number(session.membership_state.daily_minutes || 0) * 60;
-    const liveElapsed = !session.is_paused && session.membership_state.as_of
-      ? Math.max(0, (Date.now() - new Date(session.membership_state.as_of).getTime()) / 1000) : 0;
-    remaining = Math.max(0, Number(session.membership_state.remaining_seconds_today || 0) - liveElapsed);
+    remaining = membershipRemainingSeconds(session);
   } else if (session.timer_mode === "countdown") {
     const segs = session.game_billing_segments || [];
     const last = [...segs].reverse().find((x) => x.kind === "fixed");
     total = Number(last?.duration_seconds || Number(last?.duration_minutes || 0) * 60);
     const liveElapsed = !session.is_paused && session.timer_started_at
-      ? Math.max(0, (Date.now() - new Date(session.timer_started_at).getTime()) / 1000) : 0;
+      ? Math.max(0, (getDisplayNowSince(session.timer_started_at) - new Date(session.timer_started_at).getTime()) / 1000) : 0;
     remaining = Math.max(0, Number(session.timer_remaining_seconds || 0) - liveElapsed);
   } else return null;
   if (!total) return null;
@@ -845,9 +868,7 @@ export default function Sessions() {
           );
           const bill = tableAmount + snacksAmount;
           const sessionTimerPromptTarget = timerPromptTargets.find((x) => x.id === s.id);
-          const membershipRemaining = s.membership_state
-            ? Math.max(0, Math.floor(Number(s.membership_state.remaining_seconds_today || 0) - (!s.is_paused && s.membership_state.as_of ? (Date.now() - new Date(s.membership_state.as_of).getTime()) / 1000 : 0)))
-            : 0;
+          const membershipRemaining = membershipRemainingSeconds(s);
           return (
             <div
               key={s.id}
@@ -1680,13 +1701,13 @@ function formatGameTimer(session) {
     return formatClock(elapsed);
   }
   if (session.timer_mode === "countdown") {
-    const elapsed = session.timer_started_at ? (Date.now() - new Date(session.timer_started_at).getTime()) / 1000 : 0;
+    const elapsed = session.timer_started_at ? (getDisplayNowSince(session.timer_started_at) - new Date(session.timer_started_at).getTime()) / 1000 : 0;
     return formatClock(Math.max(0, Number(session.timer_remaining_seconds || 0) - elapsed));
   }
   if (session.timer_mode === "countup") {
     const segments = session.game_billing_segments || [];
     const elapsed = segments.filter((x) => x.kind === "countup").reduce((sum, x) => {
-      const live = x.started_at ? Math.max(0, (Date.now() - new Date(x.started_at).getTime()) / 1000) : 0;
+      const live = x.started_at ? Math.max(0, (getDisplayNowSince(x.started_at) - new Date(x.started_at).getTime()) / 1000) : 0;
       return sum + Number(x.elapsed_seconds || 0) + live;
     }, 0);
     return formatClock(elapsed);

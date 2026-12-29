@@ -249,9 +249,14 @@ export function AuthProvider({ children }) {
 
   useEffect(() => {
     const onVisibilityChange = () => {
+      // The initial mount already validates an authenticated session. Avoid
+      // repeating /auth/me on every tab focus once that validation succeeds.
+      // If authentication is still being checked or was unavailable, retry
+      // when the user returns to the tab.
       if (
         document.visibilityState === "visible" &&
-        getStoredToken()
+        getStoredToken() &&
+        authStatus !== "authenticated"
       ) {
         refresh();
       }
@@ -262,7 +267,7 @@ export function AuthProvider({ children }) {
     return () => {
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [refresh]);
+  }, [refresh, authStatus]);
 
   const login = async (email, password, remember = true) => {
     try {

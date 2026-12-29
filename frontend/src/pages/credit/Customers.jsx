@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   Plus,
@@ -30,6 +30,7 @@ const isValidIndianMobile = (mobile) => /^[6-9]\d{9}$/.test(mobile);
 export default function Customers() {
   const { can } = useAuth();
   const canCreateCustomer = can("credit_create_customer");
+  const requestSequence = useRef(0);
   const [rows, setRows] = useState([]);
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(true);
@@ -66,24 +67,33 @@ export default function Customers() {
     (Number.isFinite(openingAmount) && openingAmount >= 0);
 
   const load = async (query = search, force = false) => {
+    const requestId = ++requestSequence.current;
     try {
       setLoading(true);
       setLoadError("");
       const data = await loadCreditCustomers(query, force);
+      if (requestId !== requestSequence.current) return;
       setRows(data || []);
     } catch (error) {
+      if (requestId !== requestSequence.current) return;
       const message =
         error.response?.data?.detail || "Unable to load customers";
       setLoadError(message);
       toast.error(message);
     } finally {
-      setLoading(false);
+      if (requestId === requestSequence.current) {
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
     const timer = setTimeout(() => load(search), 250);
-    return () => clearTimeout(timer);
+    return () => {
+      clearTimeout(timer);
+      // Invalidate an in-flight request as soon as the search changes/unmounts.
+      requestSequence.current += 1;
+    };
   }, [search]);
 
   const toggleExportColumn = (key) => {

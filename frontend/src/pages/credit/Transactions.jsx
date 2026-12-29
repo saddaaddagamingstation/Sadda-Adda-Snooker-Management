@@ -1,5 +1,5 @@
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   ArrowDownLeft,
@@ -37,6 +37,7 @@ const positiveTypes = [
 const negativeTypes = ["advance_applied"];
 
 export default function Transactions() {
+  const requestSequence = useRef(0);
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
@@ -44,25 +45,34 @@ export default function Transactions() {
   const [search, setSearch] = useState("");
 
   const load = async (force = false) => {
+    const requestId = ++requestSequence.current;
     try {
       setLoading(true);
       setLoadError("");
 
       const data = await loadCreditTransactions(type, search, force);
+      if (requestId !== requestSequence.current) return;
       setRows(data || []);
     } catch (e) {
+      if (requestId !== requestSequence.current) return;
       const message =
         e.response?.data?.detail || "Unable to load transactions";
 
       setLoadError(message);
       toast.error(message);
     } finally {
-      setLoading(false);
+      if (requestId === requestSequence.current) {
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
     load(false);
+    return () => {
+      // Ignore any response belonging to the previous filter/search state.
+      requestSequence.current += 1;
+    };
   }, [type, search]);
 
   const filtered = rows;
