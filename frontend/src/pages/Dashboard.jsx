@@ -202,7 +202,7 @@ export default function Dashboard() {
     let chartsInFlight = false;
 
     const loadStats = async () => {
-      if (statsInFlight) return;
+      if (!active || document.visibilityState === "hidden" || statsInFlight) return;
       statsInFlight = true;
       try {
         const response = await api.get("/dashboard/stats");
@@ -220,7 +220,7 @@ export default function Dashboard() {
     };
 
     const loadRecent = async () => {
-      if (recentInFlight) return;
+      if (!active || document.visibilityState === "hidden" || recentInFlight) return;
       recentInFlight = true;
       try {
         const response = await api.get("/dashboard/recent");
@@ -239,7 +239,7 @@ export default function Dashboard() {
     };
 
     const loadCharts = async () => {
-      if (chartsInFlight) return;
+      if (!active || document.visibilityState === "hidden" || chartsInFlight) return;
       chartsInFlight = true;
       try {
         const response = await api.get("/dashboard/charts");
@@ -269,11 +269,22 @@ export default function Dashboard() {
     const recentInterval = setInterval(loadRecent, 60000);
     const chartsInterval = setInterval(loadCharts, 300000);
 
+    const refreshWhenVisible = () => {
+      if (document.visibilityState !== "visible") return;
+      void loadStats();
+      void loadRecent();
+      void loadCharts();
+    };
+    document.addEventListener("visibilitychange", refreshWhenVisible);
+    window.addEventListener("focus", refreshWhenVisible);
+
     return () => {
       active = false;
       clearInterval(statsInterval);
       clearInterval(recentInterval);
       clearInterval(chartsInterval);
+      document.removeEventListener("visibilitychange", refreshWhenVisible);
+      window.removeEventListener("focus", refreshWhenVisible);
     };
   }, [retryKey]);
 

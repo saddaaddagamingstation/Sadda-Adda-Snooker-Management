@@ -1,7 +1,8 @@
-import { useState, Suspense } from "react";
+import { useEffect, useState, Suspense } from "react";
 import { NavLink, Outlet, Link, useNavigate } from "react-router-dom";
 import { LayoutDashboard, Users, ArrowLeftRight, ReceiptText, ArrowLeft, LogOut, Menu, X } from "lucide-react";
 import { useAuth } from "@/lib/auth";
+import { prefetchCreditTabs } from "./creditData";
 
 const links = [
   { to: "/credit", end: true, label: "Overview", icon: LayoutDashboard },
@@ -14,6 +15,7 @@ export default function CreditLayout() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
   const [menuOpen, setMenuOpen] = useState(false);
+  useEffect(() => { prefetchCreditTabs(); }, []);
   const closeMenu = () => setMenuOpen(false);
   const handleLogout = () => { logout(); navigate("/login"); };
 

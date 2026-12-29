@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Check, Timer } from "lucide-react";
 import { toast } from "sonner";
 import api from "@/lib/api";
+import { loadTimerExtension, invalidateSettings } from "./settingsData";
 
 const GAMES = [
   { id: "snooker", label: "Snooker" },
@@ -18,8 +19,8 @@ export default function TimerExtension() {
 
   useEffect(() => {
     let active = true;
-    api.get("/settings/timer-extension")
-      .then(({ data }) => {
+    loadTimerExtension()
+      .then((data) => {
         if (!active) return;
         setSelectedGames(Array.isArray(data?.games) ? data.games : GAMES.map((game) => game.id));
         setLoadError(false);
@@ -43,6 +44,7 @@ export default function TimerExtension() {
     setSaving(true);
     try {
       const { data } = await api.put("/settings/timer-extension", { games: selectedGames });
+      invalidateSettings("timerExtension");
       setSelectedGames(Array.isArray(data?.games) ? data.games : selectedGames);
       toast.success("Timer extension settings saved.");
     } catch (error) {

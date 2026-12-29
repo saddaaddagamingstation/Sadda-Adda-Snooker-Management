@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import PhoneInput from "react-phone-input-2";
 import "react-phone-input-2/lib/style.css";
 import api, { formatApiErrorDetail } from "@/lib/api";
+import { invalidateMembershipData, loadMembershipMembers, loadMembershipPackages } from "./membershipData";
 import { useAuth } from "@/lib/auth";
 import PageState from "@/components/states/PageState";
 import PageSkeleton from "@/components/states/PageSkeleton";
@@ -90,24 +91,24 @@ export default function MembershipMembers() {
     package_id: "",
   });
 
-  const load = async () => {
+  const load = async (force = false) => {
     setLoading(true);
     setLoadError(null);
     try {
-      const [m, p] = await Promise.all([
-        api.get("/membership-admin/members"),
-        api.get("/membership-admin/packages"),
+      const [memberData, packageData] = await Promise.all([
+        loadMembershipMembers(force),
+        loadMembershipPackages(force),
       ]);
 
       // Deactivated members are kept in MongoDB for historical game records,
       // but removed from the active member directory.
-      setMembers((m.data || []).filter((member) => member.status !== "inactive"));
-      setPackages((p.data || []).filter((x) => x.is_active));
+      setMembers((memberData || []).filter((member) => member.status !== "inactive"));
+      setPackages((packageData || []).filter((x) => x.is_active));
 
-      if (!form.package_id && p.data?.length) {
+      if (!form.package_id && packageData?.length) {
         setForm((v) => ({
           ...v,
-          package_id: p.data.find((x) => x.is_active)?.id || "",
+          package_id: packageData.find((x) => x.is_active)?.id || "",
         }));
       }
     } catch (e) {
@@ -149,7 +150,7 @@ export default function MembershipMembers() {
         package_id: packages[0]?.id || "",
       });
 
-      load();
+      load(true);
     } catch (e) {
       toast.error(formatApiErrorDetail(e.response?.data?.detail));
     } finally {
@@ -177,7 +178,7 @@ export default function MembershipMembers() {
 
       toast.success("Member updated successfully");
       setEditing(null);
-      load();
+      load(true);
     } catch (e) {
       toast.error(formatApiErrorDetail(e.response?.data?.detail));
     }
@@ -196,6 +197,7 @@ export default function MembershipMembers() {
       await api.delete(`/membership-admin/members/${m.id}`);
 
       setMembers((current) => current.filter((member) => member.id !== m.id));
+      invalidateMembershipData("members");
       toast.success("Member removed from the directory. Historical records are preserved.");
     } catch (e) {
       toast.error(formatApiErrorDetail(e.response?.data?.detail));

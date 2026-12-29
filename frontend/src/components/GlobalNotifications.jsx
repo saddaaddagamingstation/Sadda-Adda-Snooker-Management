@@ -112,9 +112,11 @@ export default function GlobalNotifications() {
     ), { id: `qr-order-${orderId}`, duration: Infinity });
   };
 
-  // Repeat the alert and sound every 10 seconds until staff accepts or rejects.
+  // Keep the reminder timer dormant unless there are unresolved QR orders.
+  // The Sessions page also manages its own in-page reminders.
   useEffect(() => {
     const timer = window.setInterval(() => {
+      if (qrOrderAlertsRef.current.size === 0 || document.visibilityState !== "visible") return;
       qrOrderAlertsRef.current.forEach((alert) => {
         playQrOrderSound();
         showQrOrderReminder(alert);
@@ -172,10 +174,12 @@ export default function GlobalNotifications() {
       if (!alert) return;
 
       if (message.type === "qr_snack_order") {
+        window.dispatchEvent(new CustomEvent("sadda:qr-snack-order", { detail: alert }));
         showQrOrderToast(alert);
         return;
       }
       if (message.type === "qr_snack_order_decided") {
+        window.dispatchEvent(new CustomEvent("sadda:qr-snack-order-decided", { detail: alert }));
         qrOrderAlertsRef.current.delete(alert.id);
         toast.dismiss(`qr-order-${alert.id}`);
         toast.dismiss(`qr-order-reminder-${alert.id}`);

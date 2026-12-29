@@ -7,7 +7,8 @@ import {
   Search,
   RefreshCw,
 } from "lucide-react";
-import api, { inr } from "@/lib/api";
+import { inr } from "@/lib/api";
+import { loadCreditTransactions } from "./creditData";
 import { toast } from "sonner";
 
 const labels = {
@@ -42,20 +43,13 @@ export default function Transactions() {
   const [type, setType] = useState("all");
   const [search, setSearch] = useState("");
 
-  const load = async () => {
+  const load = async (force = false) => {
     try {
       setLoading(true);
       setLoadError("");
 
-      const r = await api.get("/credit/transactions", {
-        params: {
-          transaction_type: type,
-          customer_search: search.trim() || undefined,
-          limit: 500,
-        },
-      });
-
-      setRows(r.data || []);
+      const data = await loadCreditTransactions(type, search, force);
+      setRows(data || []);
     } catch (e) {
       const message =
         e.response?.data?.detail || "Unable to load transactions";
@@ -68,7 +62,7 @@ export default function Transactions() {
   };
 
   useEffect(() => {
-    load();
+    load(false);
   }, [type, search]);
 
   const filtered = rows;
@@ -109,7 +103,7 @@ export default function Transactions() {
         </div>
 
         <button
-          onClick={load}
+          onClick={() => load(true)}
           disabled={loading}
           className="h-9 px-3 rounded-xl border border-[#303030]
           text-sm text-gray-300 inline-flex items-center gap-2
@@ -215,7 +209,7 @@ export default function Transactions() {
               {loadError}
             </p>
             <button
-              onClick={load}
+              onClick={() => load(true)}
               className="mt-4 rounded-lg bg-green-700 px-4 py-2
               text-sm font-semibold text-white"
             >

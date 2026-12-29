@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { Search } from "lucide-react";
 import { toast } from "sonner";
-import api, { formatApiErrorDetail } from "@/lib/api";
+import { formatApiErrorDetail } from "@/lib/api";
+import { loadMembershipGameRecords } from "./membershipData";
 import PageState from "@/components/states/PageState";
 import PageSkeleton from "@/components/states/PageSkeleton";
 
@@ -13,12 +14,12 @@ export default function MembershipGameRecords() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
 
-  const load = async () => {
+  const load = async (force = false) => {
     setLoading(true);
     setLoadError(null);
     try {
-      const response = await api.get("/membership-admin/game-records");
-      setRows(Array.isArray(response.data) ? response.data : []);
+      const data = await loadMembershipGameRecords(force);
+      setRows(Array.isArray(data) ? data : []);
     } catch (e) {
       const message =
         formatApiErrorDetail(e.response?.data?.detail) ||

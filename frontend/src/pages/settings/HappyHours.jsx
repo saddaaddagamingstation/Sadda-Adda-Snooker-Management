@@ -18,6 +18,7 @@ import {
   Copy,
 } from "lucide-react";
 import api, { formatApiErrorDetail } from "@/lib/api";
+import { loadHappyHours, loadGamePricing, invalidateSettings } from "./settingsData";
 import { useAuth } from "@/lib/auth";
 import { toast } from "sonner";
 
@@ -116,16 +117,16 @@ export default function HappyHours() {
   useEffect(() => {
     let active = true;
     Promise.all([
-      api.get("/settings/happy-hours"),
-      api.get("/settings/game-pricing"),
+      loadHappyHours(),
+      loadGamePricing(),
     ])
-      .then(([happyHoursResponse, pricingResponse]) => {
+      .then(([happyHoursData, pricingData]) => {
         if (!active) return;
-        const rules = Array.isArray(happyHoursResponse.data?.rules)
+        const rules = Array.isArray(happyHoursData?.rules)
           ? happyHoursResponse.data.rules
           : [];
-        const options = pricingResponse.data?.duration_options || {};
-        const configs = pricingResponse.data?.game_configs || {};
+        const options = pricingData?.duration_options || {};
+        const configs = pricingData?.game_configs || {};
         setHappyHours(rules);
         setSavedHappyHours(JSON.stringify(rules));
         setDurationOptions(Object.fromEntries(GAMES.map(([game]) => [game, configs[game]?.fixed_duration?.durations || options[game] || []])));
@@ -170,6 +171,7 @@ export default function HappyHours() {
       const { data } = await api.put("/settings/happy-hours", {
         rules: happyHours,
       });
+      invalidateSettings("happyHours");
       const rules = Array.isArray(data?.rules) ? data.rules : [];
       setHappyHours(rules);
       setSavedHappyHours(JSON.stringify(rules));

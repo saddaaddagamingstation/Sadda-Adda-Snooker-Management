@@ -249,13 +249,13 @@ export default function Sessions() {
   const dismissedTimerPromptIdsRef = useRef(new Set());
   const navigate = useNavigate();
 
+  const sessionsLoadInFlightRef = useRef(false);
   const load = async () => {
-    const [s, sn] = await Promise.all([
-      api.get("/sessions/active"),
-      api.get("/snacks"),
-    ]);
-    setSessions(s.data);
-    setSnacks(sn.data);
+    if (sessionsLoadInFlightRef.current) return;
+    sessionsLoadInFlightRef.current = true;
+    try {
+      const s = await api.get("/sessions/active");
+      setSessions(s.data);
     const pendingTimerPrompts = (s.data || []).filter((x) => x.game_timer_enabled && x.timer_mode === "awaiting_decision");
     const pendingTimerPromptIds = new Set(pendingTimerPrompts.map((x) => x.id));
     dismissedTimerPromptIdsRef.current.forEach((id) => {
@@ -281,15 +281,50 @@ export default function Sessions() {
         dismissedExhaustionIdRef.current = null;
       }
     }
+    } catch (error) {
+      console.warn("Unable to refresh active sessions", error);
+    } finally {
+      sessionsLoadInFlightRef.current = false;
+    }
   };
   useEffect(() => {
-    load();
-    const t1 = setInterval(load, 5000);
-    const t2 = setInterval(() => setTick((x) => x + 1), 1000);
+    void load();
+
+    // Live timers render locally every second. The server snapshot only needs
+    // a periodic refresh, and hidden tabs should not generate background traffic.
+    const refreshWhenVisible = () => {
+      if (document.visibilityState === "visible") void load();
+    };
+    const t1 = setInterval(() => {
+      if (document.visibilityState === "visible") void load();
+    }, 10000);
+    const t2 = setInterval(() => {
+      if (document.visibilityState === "visible") setTick((x) => x + 1);
+    }, 1000);
+
+    document.addEventListener("visibilitychange", refreshWhenVisible);
+    window.addEventListener("focus", refreshWhenVisible);
+
     return () => {
       clearInterval(t1);
       clearInterval(t2);
+      document.removeEventListener("visibilitychange", refreshWhenVisible);
+      window.removeEventListener("focus", refreshWhenVisible);
     };
+  }, []);
+
+  // Snack catalogue changes infrequently; do not refetch it with every
+  // active-session refresh. Mutations still refresh the list through loadSnacks.
+  const loadSnacks = async () => {
+    try {
+      const response = await api.get("/snacks");
+      setSnacks(Array.isArray(response.data) ? response.data : []);
+    } catch (error) {
+      console.warn("Unable to load snack catalogue", error);
+    }
+  };
+  useEffect(() => {
+    loadSnacks();
   }, []);
 
   useEffect(() => {
@@ -305,60 +340,57 @@ export default function Sessions() {
     setQrOrderAlert(order);
   };
 
-  // QR snack orders are polled independently of the active-session refresh.
-  // Each pending order is shown immediately and gets at most three 10-second
-  // reminders. Closing the popup only hides it; it does not acknowledge it.
+  // QR orders arrive through the existing authenticated WebSocket connection
+  // in GlobalNotifications. This page listens for those events instead of
+  // polling /qr-snack-orders/pending every second.
   useEffect(() => {
-    let cancelled = false;
-    let checking = false;
-
-    const checkQrOrders = async () => {
-      if (checking) return;
-      checking = true;
-      try {
-        const response = await api.get("/qr-snack-orders/pending");
-        if (cancelled) return;
-        const pending = Array.isArray(response.data) ? response.data : [];
-        const pendingIds = new Set(pending.map((order) => order.id));
-
-        for (const id of qrOrderReminderRef.current.keys()) {
-          if (!pendingIds.has(id)) qrOrderReminderRef.current.delete(id);
-        }
-
-        const now = Date.now();
-        for (const order of pending) {
-          let reminder = qrOrderReminderRef.current.get(order.id);
-          if (!reminder) {
-            reminder = { count: 0, nextAt: now + 10000, lastShownAt: now };
-            qrOrderReminderRef.current.set(order.id, reminder);
-            showQrOrderAlert({ ...order, reminderCount: 0 });
-            break;
-          }
-          if (reminder.count < 3 && now >= reminder.nextAt) {
-            reminder.count += 1;
-            reminder.lastShownAt = now;
-            reminder.nextAt = now + 10000;
-            showQrOrderAlert({ ...order, reminderCount: reminder.count });
-            break;
-          }
-        }
-
-        setQrOrderAlert((current) => current && pendingIds.has(current.id) ? current : null);
-        setQrOrderMinimized((items) => items.filter((item) => pendingIds.has(item.id)));
-      } catch (error) {
-        // Keep the sessions page usable if the notification endpoint is briefly unavailable.
-      } finally {
-        checking = false;
+    const receiveOrder = (order) => {
+      if (!order?.id) return;
+      if (!qrOrderReminderRef.current.has(order.id)) {
+        qrOrderReminderRef.current.set(order.id, { count: 0, nextAt: Date.now() + 10000 });
       }
+      showQrOrderAlert({ ...order, reminderCount: 0 });
     };
-
-    checkQrOrders();
-    const timer = setInterval(checkQrOrders, 1000);
+    const onOrder = (event) => receiveOrder(event.detail);
+    const onDecision = (event) => {
+      const orderId = event.detail?.id;
+      if (!orderId) return;
+      qrOrderReminderRef.current.delete(orderId);
+      setQrOrderAlert((current) => current?.id === orderId ? null : current);
+      setQrOrderMinimized((items) => items.filter((item) => item.id !== orderId));
+    };
+    window.addEventListener("sadda:qr-snack-order", onOrder);
+    window.addEventListener("sadda:qr-snack-order-decided", onDecision);
+    // One initial snapshot covers the case where the global WebSocket replayed
+    // pending orders before this route mounted. There is no recurring polling.
+    let cancelled = false;
+    api.get("/qr-snack-orders/pending").then((response) => {
+      if (!cancelled && Array.isArray(response.data)) response.data.forEach(receiveOrder);
+    }).catch(() => {});
     return () => {
       cancelled = true;
-      clearInterval(timer);
+      window.removeEventListener("sadda:qr-snack-order", onOrder);
+      window.removeEventListener("sadda:qr-snack-order-decided", onDecision);
     };
   }, []);
+
+  // Keep the existing reminder behavior without network polling.
+  useEffect(() => {
+    const timer = setInterval(() => {
+      const now = Date.now();
+      qrOrderReminderRef.current.forEach((reminder, orderId) => {
+        if (reminder.count >= 3 || now < reminder.nextAt) return;
+        const current = qrOrderAlertRef.current;
+        const minimized = qrOrderMinimized.find((item) => item.id === orderId);
+        const order = current?.id === orderId ? current : minimized;
+        if (!order) return;
+        reminder.count += 1;
+        reminder.nextAt = now + 10000;
+        showQrOrderAlert({ ...order, reminderCount: reminder.count });
+      });
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [qrOrderMinimized]);
 
   const decideQrOrder = async (decision, targetOrder = qrOrderAlert) => {
     if (!targetOrder || qrOrderBusyRef.current.has(targetOrder.id)) return;
@@ -371,7 +403,7 @@ export default function Sessions() {
         qrOrderReminderRef.current.delete(orderId);
         setQrOrderAlert((current) => current?.id === orderId ? null : current);
         setQrOrderMinimized((items) => items.filter((item) => item.id !== orderId));
-        await load();
+        await Promise.all([load(), loadSnacks()]);
       } else {
         toast.info("This order is already being handled by another staff member.");
       }
@@ -392,7 +424,7 @@ export default function Sessions() {
 
       toast.success("Snack added");
 
-      await load(); // Refresh stock and session
+      await Promise.all([load(), loadSnacks()]); // Refresh session and snack stock
 
       // DON'T close the popup
       // setAddSnack(null);
@@ -412,7 +444,7 @@ export default function Sessions() {
     await new Promise((resolve) => setTimeout(resolve, 460));
     try {
       await api.delete(`/sessions/${sessionId}/snacks/${idx}`);
-      await load();
+      await Promise.all([load(), loadSnacks()]);
       setRemovingSnack(null);
 
       // The endpoint removes one unit and restores one unit to stock.
@@ -431,7 +463,7 @@ export default function Sessions() {
                 snack_id: removedSnackId,
                 quantity: 1,
               });
-              await load();
+              await Promise.all([load(), loadSnacks()]);
               toast.success(`${removedSnackName} restored`);
             } catch (error) {
               toast.error(formatApiErrorDetail(error.response?.data?.detail) || "Unable to undo snack removal");

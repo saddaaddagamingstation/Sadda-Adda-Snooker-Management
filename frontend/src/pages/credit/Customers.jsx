@@ -13,6 +13,7 @@ import {
   FileSpreadsheet,
 } from "lucide-react";
 import api, { inr } from "@/lib/api";
+import { loadCreditCustomers, invalidateCreditData } from "./creditData";
 import { useAuth } from "@/lib/auth";
 import { toast } from "sonner";
 
@@ -64,14 +65,12 @@ export default function Customers() {
     form.initial_amount === "" ||
     (Number.isFinite(openingAmount) && openingAmount >= 0);
 
-  const load = async (query = search) => {
+  const load = async (query = search, force = false) => {
     try {
       setLoading(true);
       setLoadError("");
-      const response = await api.get("/credit/customers", {
-        params: { search: query, limit: 250 },
-      });
-      setRows(response.data || []);
+      const data = await loadCreditCustomers(query, force);
+      setRows(data || []);
     } catch (error) {
       const message =
         error.response?.data?.detail || "Unable to load customers";
@@ -341,7 +340,8 @@ export default function Customers() {
       setMobileTouched(false);
       setShowCreate(false);
       setSearch("");
-      await load("");
+      invalidateCreditData("customers", "overview", "transactions", "receipts");
+      await load("", true);
     } catch (error) {
       toast.error(
         error.response?.data?.detail || "Could not create customer"

@@ -34,12 +34,66 @@ from fastapi import FastAPI, APIRouter, HTTPException, Depends, Request, Query, 
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
+from redis.asyncio import Redis
 from pydantic import BaseModel, Field, EmailStr
 
-# ---- DB ----
+# ---- DB / Redis ----
 mongo_url = os.environ['MONGO_URL']
 client = AsyncIOMotorClient(mongo_url)
 db = client[os.environ['DB_NAME']]
+
+# Redis is optional during initial rollout. MongoDB remains the source of truth.
+# Set REDIS_URL when a Redis service has been provisioned.
+REDIS_URL = os.environ.get("REDIS_URL", "").strip()
+redis_client: Optional[Redis] = None
+redis_status = "disabled" if not REDIS_URL else "not_connected"
+
+
+async def connect_redis() -> None:
+    """Connect and verify Redis without preventing the app from starting."""
+    global redis_client, redis_status
+
+    if not REDIS_URL:
+        redis_status = "disabled"
+        logger.info("Redis is not configured; continuing without Redis")
+        return
+
+    candidate = None
+    try:
+        candidate = Redis.from_url(
+            REDIS_URL,
+            decode_responses=True,
+            socket_connect_timeout=3,
+            socket_timeout=3,
+            health_check_interval=30,
+        )
+        await asyncio.wait_for(candidate.ping(), timeout=5)
+        redis_client = candidate
+        redis_status = "connected"
+        logger.info("Redis connection established")
+    except Exception:
+        redis_status = "unavailable"
+        if candidate is not None:
+            try:
+                await candidate.aclose()
+            except Exception:
+                logger.debug("Could not close failed Redis connection", exc_info=True)
+        redis_client = None
+        logger.exception("Redis is configured but unavailable; app will continue without Redis")
+
+
+async def close_redis() -> None:
+    """Close the Redis connection pool during application shutdown."""
+    global redis_client, redis_status
+
+    if redis_client is not None:
+        try:
+            await redis_client.aclose()
+        except Exception:
+            logger.exception("Error while closing Redis connection")
+        finally:
+            redis_client = None
+    redis_status = "disabled" if not REDIS_URL else "unavailable"
 
 JWT_SECRET = os.environ['JWT_SECRET']
 JWT_ALG = "HS256"
@@ -59,9 +113,69 @@ import time
 logger = logging.getLogger("api_timing")
 
 async def ensure_performance_indexes():
+    # Session list and dashboard filters. Keep these compound indexes aligned
+    # with the equality filters used by the high-frequency endpoints.
     await db.sessions.create_index(
         [("status", 1), ("start_time", 1)],
         name="idx_sessions_status_start_time",
+    )
+    await db.sessions.create_index(
+        [("status", 1), ("game_type", 1)],
+        name="idx_sessions_status_game_type",
+    )
+
+    # The staff UI checks pending QR orders frequently and sorts oldest first.
+    # This avoids repeatedly scanning/sorting the full QR-order collection.
+    await db.qr_snack_orders.create_index(
+        [("status", 1), ("created_at", 1)],
+        name="idx_qr_snack_orders_status_created_at",
+    )
+
+    # The snacks screen sorts the complete catalogue by name on each load.
+    # Use MongoDB's default index name to remain compatible with an existing
+    # equivalent name_1 index.
+    await db.snacks.create_index("name")
+
+    # Dashboard membership revenue filters by source type and date together.
+    await db.payments.create_index(
+        [("source_type", 1), ("created_at", 1)],
+        name="idx_payments_source_type_created_at",
+    )
+
+    # Reports repeatedly filter completed sessions and food orders by date.
+    await db.sessions.create_index(
+        [("status", 1), ("ended_at", 1)],
+        name="idx_sessions_status_ended_at",
+    )
+    await db.food_orders.create_index(
+        [("status", 1), ("paid_at", 1)],
+        name="idx_food_orders_status_paid_at",
+    )
+    await db.food_orders.create_index(
+        [("billing_type", 1), ("created_at", 1)],
+        name="idx_food_orders_billing_type_created_at",
+    )
+    await db.customer_credit_invoices.create_index(
+        [("created_at", 1)],
+        name="idx_customer_credit_invoices_created_at",
+    )
+
+    # No-show processing finds active sessions by their linked PS5 booking.
+    await db.sessions.create_index(
+        [("status", 1), ("ps5_booking_id", 1)]
+    )
+
+    # PS5 booking lookups use time-overlap filters rather than loading all
+    # confirmed bookings and filtering them in Python.
+    await db.ps5_bookings.create_index(
+        [("table_id", 1), ("status", 1), ("start_at", 1)]
+    )
+    await db.ps5_bookings.create_index(
+        [("membership_id", 1), ("status", 1), ("start_at", 1)]
+    )
+    # The bookings screen filters by status and minimum end time.
+    await db.ps5_bookings.create_index(
+        [("status", 1), ("end_at", 1)]
     )
 
 @app.middleware("http")
@@ -1992,15 +2106,18 @@ async def _ps5_station_is_available(table_id: str, start: datetime, end: datetim
     if await _ps5_active_session_blocks_booking(table_id, start):
         return False
 
-    existing = await db.ps5_bookings.find(
-        {"table_id": table_id, "status": "confirmed"}, {"_id": 0}
-    ).to_list(5000)
-    for booking in existing:
-        old_start = _ps5_parse_datetime(booking["start_at"])
-        old_end = _ps5_parse_datetime(booking["end_at"])
-        if start < old_end and end > old_start:
-            return False
-    return True
+    # Booking timestamps are stored through iso() after parsing to UTC, so
+    # their ISO strings are consistently sortable for MongoDB range queries.
+    overlap = await db.ps5_bookings.find_one(
+        {
+            "table_id": table_id,
+            "status": "confirmed",
+            "start_at": {"$lt": iso(end)},
+            "end_at": {"$gt": iso(start)},
+        },
+        {"_id": 1},
+    )
+    return overlap is None
 
 
 async def _ps5_mark_no_shows(now=None):
@@ -2009,20 +2126,36 @@ async def _ps5_mark_no_shows(now=None):
     cutoff = iso(now - timedelta(minutes=15))
     overdue = await db.ps5_bookings.find(
         {"status": "confirmed", "start_at": {"$lte": cutoff}},
-        {"_id": 0}
+        {"_id": 0, "id": 1}
     ).to_list(5000)
-    for booking in overdue:
-        # A session linked to this booking means the customer arrived, even if
-        # the booking status update was interrupted.
-        started = await db.sessions.find_one(
-            {"ps5_booking_id": booking["id"], "status": "active"},
-            {"_id": 1}
-        )
-        if not started:
-            await db.ps5_bookings.update_one(
-                {"id": booking["id"], "status": "confirmed"},
-                {"$set": {"status": "no_show", "no_show_at": iso(now)}}
-            )
+
+    overdue_ids = [booking["id"] for booking in overdue if booking.get("id")]
+    if not overdue_ids:
+        return
+
+    # Fetch all bookings that already have an active linked session in one
+    # query, instead of issuing one find_one request per overdue reservation.
+    started_bookings = await db.sessions.distinct(
+        "ps5_booking_id",
+        {
+            "status": "active",
+            "ps5_booking_id": {"$in": overdue_ids},
+        },
+    )
+    started_ids = [booking_id for booking_id in started_bookings if booking_id]
+    no_show_filter = {
+        "status": "confirmed",
+        "id": {"$in": overdue_ids},
+    }
+    if started_ids:
+        no_show_filter["id"]["$nin"] = started_ids
+
+    # Keep the status guard so a booking changed concurrently is not
+    # overwritten. One update replaces up to 5,000 individual updates.
+    await db.ps5_bookings.update_many(
+        no_show_filter,
+        {"$set": {"status": "no_show", "no_show_at": iso(now)}},
+    )
 
 
 @api.get("/ps5-bookings")
@@ -2030,13 +2163,13 @@ async def list_ps5_bookings(user=Depends(require_permission("view_ps5"))):
     now = now_utc()
     await _ps5_mark_no_shows(now)
     rows = await db.ps5_bookings.find(
-        {"status": {"$in": ["confirmed", "no_show", "started", "completed"]}},
+        {
+            "status": {"$in": ["confirmed", "no_show", "started", "completed"]},
+            "end_at": {"$gte": iso(now - timedelta(days=1))},
+        },
         {"_id": 0}
     ).sort("start_at", 1).to_list(5000)
-    return [
-        booking for booking in rows
-        if _ps5_parse_datetime(booking["end_at"]) >= now - timedelta(days=1)
-    ]
+    return rows
 
 
 @api.post("/ps5-bookings")
@@ -2120,10 +2253,14 @@ async def create_ps5_booking(body: PS5BookingCreate, user=Depends(require_permis
         # reserve capacity so multiple bookings cannot exceed the daily limit.
         daily_allowance_seconds = min(int(membership.get("daily_minutes", 120)), 120) * 60
         daily_usage = membership.get("daily_usage") or {}
+        # Only reservations that overlap this requested booking can consume
+        # any of its daily allowance. All stored booking times are UTC ISO strings.
         existing_reservations = await db.ps5_bookings.find(
             {
                 "membership_id": membership["id"],
                 "status": "confirmed",
+                "start_at": {"$lt": iso(end)},
+                "end_at": {"$gt": iso(start)},
             },
             {"_id": 0, "start_at": 1, "end_at": 1},
         ).to_list(1000)
@@ -2258,11 +2395,17 @@ async def list_tables(user=Depends(get_current_user)):
     if not can_view_tables and not can_view_ps5:
         raise HTTPException(status_code=403, detail="Permission denied: view_tables or view_ps5")
 
-    tables = await db.tables.find({}, {"_id": 0}).sort("table_number", 1).to_list(1000)
+    # Apply visibility filtering in MongoDB so staff only receive records
+    # they are permitted to see; preserve the previous Python filter semantics.
+    table_query = {}
     if not can_view_tables:
-        tables = [table for table in tables if table.get("game_type") == "ps5"]
+        table_query = {"game_type": "ps5"}
     elif not can_view_ps5:
-        tables = [table for table in tables if table.get("game_type") != "ps5"]
+        table_query = {"game_type": {"$ne": "ps5"}}
+
+    tables = await db.tables.find(
+        table_query, {"_id": 0}
+    ).sort("table_number", 1).to_list(1000)
 
     for table in tables:
         if table.get("game_type") == "ps5":
@@ -2281,7 +2424,7 @@ async def create_table(body: TableIn, user=Depends(require_permission("tables_cr
     table_name = body.table_name.strip()
     if not table_number or not table_name:
         raise HTTPException(status_code=400, detail="Table number and name are required")
-    duplicate = await db.tables.find_one({"table_number": {"$regex": f"^{__import__('re').escape(table_number)}$", "$options": "i"}}, {"_id": 1})
+    duplicate = await db.tables.find_one({"table_number": {"$regex": f"^{re.escape(table_number)}$", "$options": "i"}}, {"_id": 1})
     if duplicate:
         raise HTTPException(status_code=409, detail="A table or PS5 station with this number already exists")
     t = {
@@ -2301,18 +2444,22 @@ async def create_ps5_station(body: PS5StationIn, user=Depends(require_permission
     if not table_number or not table_name:
         raise HTTPException(status_code=400, detail="Station number and name are required")
 
-    # Station numbers must be unique across all tables and PS5 stations.
-    existing_numbers = await db.tables.find(
-        {}, {"_id": 0, "table_number": 1}
-    ).to_list(length=None)
-
-    if any(
-        (row.get("table_number") or "").strip().casefold() == table_number.casefold()
-        for row in existing_numbers
-    ):
+    # Check only for a matching number in MongoDB instead of loading every
+    # table number into Python. Whitespace is tolerated for legacy records.
+    escaped_number = re.escape(table_number)
+    duplicate = await db.tables.find_one(
+        {
+            "table_number": {
+                "$regex": f"^\\s*{escaped_number}\\s*$",
+                "$options": "i",
+            }
+        },
+        {"_id": 1},
+    )
+    if duplicate:
         raise HTTPException(
             status_code=409,
-            detail="A table or PS5 station with this number already exists"
+            detail="A table or PS5 station with this number already exists",
         )
 
     station = {
@@ -2878,6 +3025,7 @@ async def create_food_order(
     order_items = []
     total = 0.0
 
+    # Validate quantities before fetching all required snacks in one query.
     for requested_item in body.items:
         if requested_item.quantity <= 0:
             raise HTTPException(
@@ -2885,10 +3033,15 @@ async def create_food_order(
                 detail="Quantity must be positive"
             )
 
-        snack = await db.snacks.find_one(
-            {"id": requested_item.snack_id},
-            {"_id": 0}
-        )
+    requested_snack_ids = list({item.snack_id for item in body.items})
+    snack_rows = await db.snacks.find(
+        {"id": {"$in": requested_snack_ids}},
+        {"_id": 0}
+    ).to_list(len(requested_snack_ids))
+    snacks_by_id = {snack["id"]: snack for snack in snack_rows}
+
+    for requested_item in body.items:
+        snack = snacks_by_id.get(requested_item.snack_id)
 
         if not snack:
             raise HTTPException(
@@ -3611,13 +3764,32 @@ async def list_sessions(
         for t in tables
     }
 
+    # Resolve membership records in one batch instead of one MongoDB read
+    # per membership session. Keep one timestamp for consistent status values.
+    request_now = now_utc()
+    membership_ids = list({
+        r.get("membership_id")
+        for r in rows
+        if r.get("billing_type") == "membership" and r.get("membership_id")
+    })
+    membership_rows = await db.memberships.find(
+        {"id": {"$in": membership_ids}},
+        {"_id": 0}
+    ).to_list(len(membership_ids)) if membership_ids else []
+    membership_map = {m["id"]: m for m in membership_rows}
+
     for r in rows:
         if r.get("billing_type") == "membership":
-            r = await _settle_membership_usage(r, now_utc())
-        if r.get("billing_type") == "membership":
-            membership = await db.memberships.find_one({"id": r.get("membership_id")}, {"_id": 0})
+            membership = membership_map.get(r.get("membership_id"))
+            # If an active session references a missing membership, retain the
+            # existing 409 behaviour from _settle_membership_usage.
+            r = await _settle_membership_usage(
+                r,
+                request_now,
+                membership=membership,
+            )
             if membership:
-                r["membership_state"] = await _membership_status(membership)
+                r["membership_state"] = await _membership_status(membership, request_now)
         r["table"] = table_map.get(r.get("table_id"))
         r["snacks_total"] = sum(
             item.get("subtotal", 0)
@@ -3654,7 +3826,7 @@ def _membership_plan(plan):
     return plans[plan]
 
 
-async def _settle_membership_usage(session, until=None):
+async def _settle_membership_usage(session, until=None, membership=None):
     """Accrue only unpaused membership play time, split at club-local midnight."""
     if session.get("billing_type") != "membership" or session.get("status") != "active":
         return session
@@ -3662,7 +3834,8 @@ async def _settle_membership_usage(session, until=None):
     cursor_raw = session.get("membership_usage_cursor") or session.get("start_time")
     if not membership_id or not cursor_raw:
         return session
-    membership = await db.memberships.find_one({"id": membership_id})
+    if membership is None:
+        membership = await db.memberships.find_one({"id": membership_id})
     if not membership:
         raise HTTPException(status_code=409, detail="Membership record not found")
     cursor = datetime.fromisoformat(cursor_raw)
@@ -3721,6 +3894,7 @@ async def _settle_membership_usage(session, until=None):
             exhausted_at = end
     cursor_to_store = exhausted_at or end
     await db.memberships.update_one({"id": membership_id}, {"$set": {"daily_usage": usage}})
+    membership["daily_usage"] = usage
     session_update = {"membership_usage_cursor": iso(cursor_to_store)}
     if exhausted_at:
         reason = "MEMBERSHIP_EXPIRED" if exhausted_at == expiry else "MEMBERSHIP_EXHAUSTED"
@@ -4554,9 +4728,39 @@ async def _timer_alert_worker():
 
 @api.get("/timer-alerts/pending")
 async def pending_timer_alerts(user=Depends(require_permission("view_sessions"))):
-    delivered = await db.timer_alert_deliveries.find({"user_id": user["id"]}, {"_id": 0, "alert_id": 1}).to_list(5000)
-    delivered_ids = [x["alert_id"] for x in delivered]
-    return await db.timer_alerts.find({"id": {"$nin": delivered_ids}}, {"_id": 0}).sort("created_at", 1).to_list(100)
+    # Filter undelivered alerts in MongoDB. Avoid transferring thousands of
+    # delivery IDs to Python and building a potentially large $nin condition.
+    pipeline = [
+        {
+            "$lookup": {
+                "from": db.timer_alert_deliveries.name,
+                "let": {"alert_id": "$id"},
+                "pipeline": [
+                    {
+                        "$match": {
+                            "$expr": {
+                                "$and": [
+                                    {"$eq": ["$alert_id", "$$alert_id"]},
+                                    {"$eq": ["$user_id", user["id"]]},
+                                ]
+                            }
+                        }
+                    },
+                    {"$limit": 1},
+                    {"$project": {"_id": 1}},
+                ],
+                "as": "user_delivery",
+            }
+        },
+        {"$match": {"user_delivery": {"$eq": []}}},
+        {"$sort": {"created_at": 1}},
+        {"$limit": 100},
+        {"$project": {"user_delivery": 0, "_id": 0}},
+    ]
+    return await timed_dashboard_query(
+        "timer_alerts_pending",
+        db.timer_alerts.aggregate(pipeline).to_list(100),
+    )
 
 
 @api.post("/timer-alerts/{alert_id}/claim")
@@ -4637,16 +4841,29 @@ async def active_sessions(user=Depends(require_permission("view_sessions"))):
         t["id"]: t
         for t in tables
     }
-    
+
+    # Fetch all memberships used by active sessions in one database round trip.
+    # The membership code enforces one record per member_id; the active-session
+    # records are then associated by their membership_id.
+    membership_ids = list({
+        r.get("membership_id")
+        for r in rows
+        if r.get("billing_type") == "membership" and r.get("membership_id")
+    })
+    memberships = await db.memberships.find(
+        {"id": {"$in": membership_ids}},
+        {"_id": 0},
+    ).to_list(len(membership_ids)) if membership_ids else []
+    membership_map = {m["id"]: m for m in memberships}
+
     for r in rows:
         if r.get("game_timer_enabled"):
             r = await _sync_game_timer(r, now_utc())
+        membership = membership_map.get(r.get("membership_id")) if r.get("billing_type") == "membership" else None
         if r.get("billing_type") == "membership" and not r.get("is_paused"):
-            r = await _settle_membership_usage(r, now_utc())
-        if r.get("billing_type") == "membership":
-            membership = await db.memberships.find_one({"id": r.get("membership_id")}, {"_id": 0})
-            if membership:
-                r["membership_state"] = await _membership_status(membership)
+            r = await _settle_membership_usage(r, now_utc(), membership=membership)
+        if membership:
+            r["membership_state"] = await _membership_status(membership)
         r["table"] = table_map.get(r.get("table_id"))
         r["snacks_total"] = sum(
             float(item.get("subtotal", 0))
@@ -6800,8 +7017,57 @@ async def dashboard_stats(user=Depends(require_permission("view_dashboard"))):
 
     tables, active_table_sessions, active_ps5_sessions, completed_today, food_orders_today, membership_payments_today, credit_ledger_today = await asyncio.gather(
         timed_dashboard_query(
-            "tables",
-            db.tables.find({}, {"_id": 0, "status": 1, "game_type": 1, "table_size": 1}).to_list(1000),
+            "table_status_summary",
+            db.tables.aggregate([
+                {
+                    "$group": {
+                        "_id": None,
+                        "total_tables": {
+                            "$sum": {"$cond": [{"$ne": ["$game_type", "ps5"]}, 1, 0]}
+                        },
+                        "total_ps5": {
+                            "$sum": {"$cond": [{"$eq": ["$game_type", "ps5"]}, 1, 0]}
+                        },
+                        "available_tables": {
+                            "$sum": {
+                                "$cond": [
+                                    {"$and": [
+                                        {"$ne": ["$game_type", "ps5"]},
+                                        {"$eq": ["$status", "available"]},
+                                    ]},
+                                    1,
+                                    0,
+                                ]
+                            }
+                        },
+                        "occupied_tables": {
+                            "$sum": {
+                                "$cond": [
+                                    {"$and": [
+                                        {"$ne": ["$game_type", "ps5"]},
+                                        {"$eq": ["$status", "running"]},
+                                    ]},
+                                    1,
+                                    0,
+                                ]
+                            }
+                        },
+                        "available_ps5": {
+                            "$sum": {
+                                "$cond": [
+                                    {"$and": [
+                                        {"$eq": ["$game_type", "ps5"]},
+                                        {"$eq": ["$status", "available"]},
+                                    ]},
+                                    1,
+                                    0,
+                                ]
+                            }
+                        },
+                    }
+                },
+                {"$project": {"_id": 0}},
+            ]).to_list(1),
         ),
         timed_dashboard_query("active_table_sessions", db.sessions.count_documents({"status": "active", "game_type": {"$ne": "ps5"}})),
         timed_dashboard_query("active_ps5_sessions", db.sessions.count_documents({"status": "active", "game_type": "ps5"})),
@@ -6863,11 +7129,12 @@ async def dashboard_stats(user=Depends(require_permission("view_dashboard"))):
     )
 
     table_revenue_today = round(sum(float(s.get("grand_total", 0) or 0) for s in completed_today), 2)
-    regular_tables = [t for t in tables if t.get("game_type") != "ps5"]
-    ps5_stations = [t for t in tables if t.get("game_type") == "ps5"]
-    available = sum(1 for t in regular_tables if t.get("status") == "available")
-    occupied = sum(1 for t in regular_tables if t.get("status") == "running")
-    available_ps5 = sum(1 for t in ps5_stations if t.get("status") == "available")
+    table_summary = tables[0] if tables else {}
+    available = int(table_summary.get("available_tables", 0) or 0)
+    occupied = int(table_summary.get("occupied_tables", 0) or 0)
+    available_ps5 = int(table_summary.get("available_ps5", 0) or 0)
+    total_tables = int(table_summary.get("total_tables", 0) or 0)
+    total_ps5 = int(table_summary.get("total_ps5", 0) or 0)
 
     food_only_revenue = round(sum(float(o.get("final_total", o.get("total", 0)) or 0) for o in food_orders_today if o.get("billing_type") != "credit"), 2)
     membership_revenue_today = round(sum(float(p.get("amount", 0) or 0) for p in membership_payments_today), 2)
@@ -6906,109 +7173,91 @@ async def dashboard_stats(user=Depends(require_permission("view_dashboard"))):
         "available_ps5": available_ps5,
         "snacks_revenue": today_snacks_revenue,
         "today_sessions": today_sessions,
-        "total_tables": len(regular_tables),
-        "total_ps5": len(ps5_stations),
+        "total_tables": total_tables,
+        "total_ps5": total_ps5,
     }
 
 @api.get("/dashboard/charts")
 async def dashboard_charts(user=Depends(require_permission("view_dashboard"))):
-    # Daily revenue for last 7 days
+    # Aggregate daily totals in MongoDB instead of transferring every session
+    # and membership payment to Python. Grouping by the first 10 ISO characters
+    # preserves the existing date interpretation of datetime.fromisoformat().
     now = datetime.now(timezone.utc)
     daily_start = (now - timedelta(days=6)).replace(
-    hour=0,
-    minute=0,
-    second=0,
-    microsecond=0
-)
-    daily_end = now + timedelta(days=1)
-
-    recent_sessions = await timed_dashboard_query(
-        "charts_daily_revenue",
-        db.sessions.find(
-            {
-                "status": "completed",
-                "ended_at": {
-                    "$gte": iso(daily_start),
-                    "$lt": iso(daily_end)
-                }
-            },
-            {
-                "_id": 0,
-                "ended_at": 1,
-                "grand_total": 1
-            }
-        ).to_list(2000),
+        hour=0, minute=0, second=0, microsecond=0
     )
+    daily_end = now + timedelta(days=1)
+    start_iso, end_iso = iso(daily_start), iso(daily_end)
 
-    membership_payments = await timed_dashboard_query(
-        "charts_membership_revenue",
-        db.payments.find(
-            {
+    session_pipeline = [
+        {
+            "$match": {
+                "status": "completed",
+                "ended_at": {"$gte": start_iso, "$lt": end_iso},
+            }
+        },
+        {
+            "$group": {
+                "_id": {"$substrBytes": ["$ended_at", 0, 10]},
+                "revenue": {"$sum": {"$ifNull": ["$grand_total", 0]}},
+                "sessions": {"$sum": 1},
+            }
+        },
+    ]
+    membership_pipeline = [
+        {
+            "$match": {
                 "source_type": "membership",
-                "created_at": {
-                    "$gte": iso(daily_start),
-                    "$lt": iso(daily_end)
-                }
-            },
-            {"_id": 0, "created_at": 1, "amount": 1}
-        ).to_list(2000),
+                "created_at": {"$gte": start_iso, "$lt": end_iso},
+            }
+        },
+        {
+            "$group": {
+                "_id": {"$substrBytes": ["$created_at", 0, 10]},
+                "revenue": {"$sum": {"$ifNull": ["$amount", 0]}},
+            }
+        },
+    ]
+    session_daily, membership_daily = await asyncio.gather(
+        timed_dashboard_query(
+            "charts_daily_revenue_aggregate",
+            db.sessions.aggregate(session_pipeline).to_list(10),
+        ),
+        timed_dashboard_query(
+            "charts_membership_revenue_aggregate",
+            db.payments.aggregate(membership_pipeline).to_list(10),
+        ),
     )
 
     daily_map = {}
-
-    for r in recent_sessions:
-        ended_at = r.get("ended_at")
-
-        if not ended_at:
-            continue
-
+    for row in session_daily:
         try:
-            day_key = datetime.fromisoformat(ended_at).date()
-        except Exception:
+            day_key = date.fromisoformat(row["_id"])
+        except (TypeError, ValueError):
             continue
+        daily_map[day_key] = {
+            "revenue": float(row.get("revenue", 0) or 0),
+            "sessions": int(row.get("sessions", 0) or 0),
+        }
 
-        if day_key not in daily_map:
-            daily_map[day_key] = {
-                "revenue": 0.0,
-                "sessions": 0
-            }
-
-        daily_map[day_key]["revenue"] += float(
-            r.get("grand_total", 0)
-        )
-
-        daily_map[day_key]["sessions"] += 1
-
-    for payment in membership_payments:
-        created_at = payment.get("created_at")
-        if not created_at:
-            continue
+    for row in membership_daily:
         try:
-            day_key = datetime.fromisoformat(created_at).date()
-        except Exception:
+            day_key = date.fromisoformat(row["_id"])
+        except (TypeError, ValueError):
             continue
-        if day_key not in daily_map:
-            daily_map[day_key] = {"revenue": 0.0, "sessions": 0}
-        daily_map[day_key]["revenue"] += float(payment.get("amount", 0))
+        data = daily_map.setdefault(day_key, {"revenue": 0.0, "sessions": 0})
+        data["revenue"] += float(row.get("revenue", 0) or 0)
 
     daily = []
-
     for i in range(6, -1, -1):
         d = (now - timedelta(days=i)).date()
-
-        data = daily_map.get(
-            d,
-            {
-                "revenue": 0.0,
-                "sessions": 0
-            }
-        )
-
+        data = daily_map.get(d, {"revenue": 0.0, "sessions": 0})
         daily.append({
             "date": d.strftime("%a"),
             "revenue": round(data["revenue"], 2),
-            "sessions": data["sessions"]
+            "sessions": data["sessions"],
         })
+
     # Snack sales — top 5
     pipeline = [
         {"$match": {"status": "completed"}},
@@ -7018,9 +7267,17 @@ async def dashboard_charts(user=Depends(require_permission("view_dashboard"))):
         {"$limit": 5},
     ]
 
-    # Peak hours
+    # Peak hours are calculated over a rolling 30-day window. This avoids
+    # scanning the complete session history on every dashboard chart refresh.
+    peak_start_iso = iso(now - timedelta(days=30))
+    peak_end_iso = iso(now)
     pipeline2 = [
-        {"$match": {"status": "completed", "start_time": {"$ne": None}}},
+        {
+            "$match": {
+                "status": "completed",
+                "start_time": {"$gte": peak_start_iso, "$lt": peak_end_iso},
+            }
+        },
         {"$project": {"hour": {"$hour": {"$dateFromString": {"dateString": "$start_time"}}}}},
         {"$group": {"_id": "$hour", "count": {"$sum": 1}}},
         {"$sort": {"_id": 1}},
@@ -7043,17 +7300,32 @@ async def dashboard_charts(user=Depends(require_permission("view_dashboard"))):
 
 @api.get("/dashboard/recent")
 async def dashboard_recent(user=Depends(require_permission("view_dashboard"))):
+    # Return only fields rendered by the Dashboard's Recent Sessions and
+    # Recent Bills sections. Avoid transferring full session documents.
     sessions, bills = await asyncio.gather(
-    db.sessions.find(
-        {},
-        {"_id": 0}
-    ).sort("start_time", -1).limit(5).to_list(5),
-
-    db.sessions.find(
-        {"status": "completed"},
-        {"_id": 0}
-    ).sort("ended_at", -1).limit(5).to_list(5),
-)
+        db.sessions.find(
+            {},
+            {
+                "_id": 0,
+                "id": 1,
+                "table_number": 1,
+                "customer_name": 1,
+                "start_time": 1,
+                "status": 1,
+            },
+        ).sort("start_time", -1).limit(5).to_list(5),
+        db.sessions.find(
+            {"status": "completed"},
+            {
+                "_id": 0,
+                "id": 1,
+                "invoice_no": 1,
+                "table_number": 1,
+                "duration_minutes": 1,
+                "grand_total": 1,
+            },
+        ).sort("ended_at", -1).limit(5).to_list(5),
+    )
     return {"sessions": sessions, "bills": bills}
 
 # ---- Reports ----
@@ -7066,71 +7338,49 @@ async def reports(
 ):
     d_start, d_end = _period_range(period, start, end)
 
-    sessions = await db.sessions.find(
-        {
-            "status": "completed",
-            "ended_at": {
-                "$gte": iso(d_start),
-                "$lt": iso(d_end)
-            }
-        },
-        {"_id": 0}
-    ).to_list(5000)
+    # These five report datasets are independent. Fetch them concurrently so
+    # endpoint latency is closer to the slowest query rather than their sum.
+    # Keep the original filters, sort order, projections, and result limits.
+    sessions, food_orders, membership_payments, customer_credit_payments, credit_bills = await asyncio.gather(
+        db.sessions.find(
+            {
+                "status": "completed",
+                "ended_at": {"$gte": iso(d_start), "$lt": iso(d_end)}
+            },
+            {"_id": 0}
+        ).to_list(5000),
+        db.food_orders.find(
+            {
+                "status": "completed",
+                "$or": [
+                    {"paid_at": {"$gte": iso(d_start), "$lt": iso(d_end)}},
+                    {"billing_type": "credit", "created_at": {"$gte": iso(d_start), "$lt": iso(d_end)}}
+                ]
+            },
+            {"_id": 0}
+        ).to_list(5000),
+        db.payments.find(
+            {"source_type": "membership", "created_at": {"$gte": iso(d_start), "$lt": iso(d_end)}},
+            {"_id": 0}
+        ).sort("created_at", -1).to_list(5000),
+        db.payments.find(
+            {"source_type": "customer_credit_payment", "created_at": {"$gte": iso(d_start), "$lt": iso(d_end)}},
+            {"_id": 0}
+        ).sort("created_at", -1).to_list(10000),
+        db.customer_credit_invoices.find(
+            {"created_at": {"$gte": iso(d_start), "$lt": iso(d_end)}},
+            {"_id": 0}
+        ).sort("created_at", -1).to_list(10000),
+    )
 
-    # Food-only sales
-    food_orders = await db.food_orders.find(
-        {
-            "status": "completed",
-            "$or": [
-                {
-                    "paid_at": {
-                        "$gte": iso(d_start),
-                        "$lt": iso(d_end)
-                    }
-                },
-                {
-                    "billing_type": "credit",
-                    "created_at": {
-                        "$gte": iso(d_start),
-                        "$lt": iso(d_end)
-                    }
-                }
-            ]
-        },
-        {"_id": 0}
-    ).to_list(5000)
-
-    # Membership purchases are recorded in db.payments.
-    membership_payments = await db.payments.find(
-        {
-            "source_type": "membership",
-            "created_at": {
-                "$gte": iso(d_start),
-                "$lt": iso(d_end)
-            }
-        },
-        {"_id": 0}
-    ).sort("created_at", -1).to_list(5000)
     membership_revenue = round(
         sum(float(p.get("amount", 0)) for p in membership_payments),
         2
     )
-
     # Customer credit repayments become revenue only when money is actually received.
-    customer_credit_payments = await db.payments.find(
-        {
-            "source_type": "customer_credit_payment",
-            "created_at": {"$gte": iso(d_start), "$lt": iso(d_end)}
-        },
-        {"_id": 0}
-    ).sort("created_at", -1).to_list(10000)
     customer_credit_revenue = round(
         sum(float(p.get("amount", 0)) for p in customer_credit_payments), 2
     )
-    credit_bills = await db.customer_credit_invoices.find(
-        {"created_at": {"$gte": iso(d_start), "$lt": iso(d_end)}},
-        {"_id": 0}
-    ).sort("created_at", -1).to_list(10000)
     for bill in credit_bills:
         bill["customer_name"] = bill.get("customer_name_at_time") or "Customer"
         bill["amount"] = _paise_to_money(bill.get("amount_paise", 0))
@@ -8467,6 +8717,24 @@ async def club_info():
 async def root():
     return {"message": "Sadda Adda Snooker API", "club": CLUB_NAME}
 
+
+@api.get("/health/redis")
+async def redis_health():
+    """Report Redis connectivity without making Redis a startup dependency."""
+    if not REDIS_URL:
+        return {"service": "redis", "status": "disabled", "configured": False}
+
+    if redis_client is None:
+        return {"service": "redis", "status": redis_status, "configured": True}
+
+    try:
+        await asyncio.wait_for(redis_client.ping(), timeout=3)
+        return {"service": "redis", "status": "connected", "configured": True}
+    except Exception:
+        logger.warning("Redis health check failed", exc_info=True)
+        return {"service": "redis", "status": "unavailable", "configured": True}
+
+
 app.include_router(api)
 
 app.add_middleware(
@@ -8674,6 +8942,7 @@ async def _ps5_reservation_cutoff_worker():
 @app.on_event("startup")
 async def on_startup():
     global _ps5_no_show_task, _ps5_reservation_cutoff_task, _timer_alert_task
+    await connect_redis()
     await seed()
     await db.password_reset_tokens.create_index("token_hash", unique=True, name="idx_password_reset_token_hash")
     await db.password_reset_tokens.create_index("expires_at", expireAfterSeconds=0, name="ttl_password_reset_expiry")
@@ -8727,7 +8996,10 @@ async def on_startup():
         [("status", 1), ("session_ended_alert_sent", 1), ("ended_at", 1)],
         name="idx_recent_session_end_alerts",
     )
-    await db.timer_alert_deliveries.create_index([("alert_id", 1), ("user_id", 1)], unique=True)
+    await db.timer_alert_deliveries.create_index(
+        [("alert_id", 1), ("user_id", 1)],
+        unique=True,
+    )
     _ps5_no_show_task = asyncio.create_task(_ps5_no_show_worker())
     _ps5_reservation_cutoff_task = asyncio.create_task(_ps5_reservation_cutoff_worker())
     _timer_alert_task = asyncio.create_task(_timer_alert_worker())
@@ -8743,4 +9015,5 @@ async def on_shutdown():
                 await task
             except asyncio.CancelledError:
                 pass
+    await close_redis()
     client.close()

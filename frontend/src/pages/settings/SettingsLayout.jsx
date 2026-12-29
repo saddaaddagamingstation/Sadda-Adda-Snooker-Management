@@ -1,7 +1,8 @@
 import { Outlet, NavLink, Link, useNavigate } from "react-router-dom";
 import { useAuth } from "@/lib/auth";
 import { ArrowLeft, Settings, Timer, Clock3, Gamepad2, LogOut, Menu, X } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { prefetchSettings } from "./settingsData";
 
 const links = [
   { to: "/settings", end: true, label: "Overview", icon: Settings },
@@ -15,6 +16,7 @@ export default function SettingsLayout() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
   const [menuOpen, setMenuOpen] = useState(false);
+  useEffect(() => { prefetchSettings(); }, []);
   const closeMenu = () => setMenuOpen(false);
   const handleLogout = () => { logout(); navigate("/login"); };
 

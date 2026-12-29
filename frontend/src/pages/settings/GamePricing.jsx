@@ -1,6 +1,7 @@
 
 import { useEffect, useState } from "react";
 import api, { formatApiErrorDetail } from "@/lib/api";
+import { loadGamePricing, loadHappyHours, invalidateSettings } from "./settingsData";
 import { useAuth } from "@/lib/auth";
 import {
   Save,
@@ -143,13 +144,13 @@ export default function GamePricing() {
       setLoading(true);
       setLoadError("");
       try {
-        const [{ data }, happyResponse] = await Promise.all([
-          api.get("/settings/game-pricing"),
-          api.get("/settings/happy-hours").catch(() => ({ data: { rules: [] } })),
+        const [data, happyData] = await Promise.all([
+          loadGamePricing(),
+          loadHappyHours().catch(() => ({ rules: [] })),
         ]);
         if (!active) return;
 
-        const rules = Array.isArray(happyResponse.data?.rules) ? happyResponse.data.rules : [];
+        const rules = Array.isArray(happyData?.rules) ? happyData.rules : [];
         setHappyHours(rules);
         setSavedHappyHours(JSON.stringify(rules));
 
@@ -506,9 +507,10 @@ export default function GamePricing() {
       await api.put("/settings/game-pricing", {
         pricing: clean,
       });
+      invalidateSettings("gamePricing");
 
       // Confirm persistence from the GET endpoint instead of trusting the PUT response.
-      const { data } = await api.get("/settings/game-pricing");
+      const data = await loadGamePricing(true);
       const merged = {
         ...DEFAULTS,
         ...data,
@@ -557,6 +559,7 @@ export default function GamePricing() {
     setSavingHappyHours(true);
     try {
       const { data } = await api.put("/settings/happy-hours", { rules: happyHours });
+      invalidateSettings("happyHours");
       const rules = Array.isArray(data?.rules) ? data.rules : [];
       setHappyHours(rules);
       setSavedHappyHours(JSON.stringify(rules));

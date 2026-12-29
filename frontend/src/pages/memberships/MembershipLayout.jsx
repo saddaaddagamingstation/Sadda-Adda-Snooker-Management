@@ -1,5 +1,5 @@
 
-import { useState, Suspense } from "react";
+import { useEffect, useState, Suspense } from "react";
 import { NavLink, Outlet, Link, useNavigate } from "react-router-dom";
 import {
   LayoutDashboard,
@@ -12,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { useAuth } from "@/lib/auth";
+import { prefetchMembershipTabs } from "./membershipData";
 
 const links = [
   { to: "/memberships", end: true, label: "Overview", icon: LayoutDashboard },
@@ -24,6 +25,10 @@ export default function MembershipLayout() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
   const [menuOpen, setMenuOpen] = useState(false);
+
+  useEffect(() => {
+    prefetchMembershipTabs();
+  }, []);
 
   const closeMenu = () => setMenuOpen(false);
 

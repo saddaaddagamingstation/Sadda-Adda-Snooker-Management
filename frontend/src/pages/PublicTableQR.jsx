@@ -122,9 +122,23 @@ export default function PublicTableQR() {
         setTimerAnchor({ at: Date.now(), elapsed: Number(current.elapsed_seconds || 0), remaining: current.remaining_seconds == null ? null : Number(current.remaining_seconds), paused: Boolean(current.is_paused) });
       } catch (_) {}
     };
-    const timer = setInterval(refreshBasic, 5000);
+    const refreshIfVisible = () => {
+      if (document.visibilityState === "visible") refreshBasic();
+    };
+    const timer = setInterval(refreshIfVisible, 5000);
     const clock = setInterval(() => setClockTick((value) => value + 1), 1000);
-    return () => { cancelled = true; clearInterval(timer); clearInterval(clock); };
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") refreshBasic();
+    };
+    window.addEventListener("focus", handleVisibility);
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+      clearInterval(clock);
+      window.removeEventListener("focus", handleVisibility);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
   }, [token, accessToken]);
 
   useEffect(() => {
@@ -144,12 +158,22 @@ export default function PublicTableQR() {
         }
       }
     };
-    const timer = setInterval(refresh, 5000);
+    const refreshIfVisible = () => {
+      if (document.visibilityState === "visible") refresh();
+    };
+    const timer = setInterval(refreshIfVisible, 5000);
     const clock = setInterval(() => setClockTick((value) => value + 1), 1000);
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") refresh();
+    };
+    window.addEventListener("focus", handleVisibility);
+    document.addEventListener("visibilitychange", handleVisibility);
     return () => {
       cancelled = true;
       clearInterval(timer);
       clearInterval(clock);
+      window.removeEventListener("focus", handleVisibility);
+      document.removeEventListener("visibilitychange", handleVisibility);
     };
   }, [token, accessToken, accessStorageKey]);
 

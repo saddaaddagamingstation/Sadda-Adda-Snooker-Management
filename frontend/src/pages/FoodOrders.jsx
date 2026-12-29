@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Play, RefreshCw, Trash2, UtensilsCrossed } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import api, { inr, formatApiErrorDetail } from "@/lib/api";
@@ -28,8 +28,11 @@ export default function FoodOrders() {
   const [paymentReceived, setPaymentReceived] = useState("");
   const [creditPaymentMethod, setCreditPaymentMethod] = useState("cash");
   const [creditIdempotencyKey, setCreditIdempotencyKey] = useState("");
+  const ordersLoadInFlightRef = useRef(false);
 
   const loadOrders = async ({ silent = false } = {}) => {
+    if (ordersLoadInFlightRef.current) return;
+    ordersLoadInFlightRef.current = true;
     try {
       if (!silent) setLoading(true);
       const { data } = await api.get("/food-orders/pending");
@@ -46,14 +49,32 @@ export default function FoodOrders() {
         toast.error(message);
       }
     } finally {
+      ordersLoadInFlightRef.current = false;
       setLoading(false);
     }
   };
 
   useEffect(() => {
-    loadOrders();
-    const interval = setInterval(() => loadOrders({ silent: true }), 20000);
-    return () => clearInterval(interval);
+    void loadOrders();
+    const interval = setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void loadOrders({ silent: true });
+      }
+    }, 20000);
+
+    const refreshWhenVisible = () => {
+      if (document.visibilityState === "visible") {
+        void loadOrders({ silent: true });
+      }
+    };
+    document.addEventListener("visibilitychange", refreshWhenVisible);
+    window.addEventListener("focus", refreshWhenVisible);
+
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener("visibilitychange", refreshWhenVisible);
+      window.removeEventListener("focus", refreshWhenVisible);
+    };
   }, []);
 
   useEffect(() => {

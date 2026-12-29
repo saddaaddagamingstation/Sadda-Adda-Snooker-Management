@@ -14,6 +14,20 @@ import api, {
 
 const AuthContext = createContext(null);
 
+// React StrictMode can run mount effects twice in development. Share only the
+// in-flight /auth/me request so concurrent refreshes do not hit the API twice.
+// Each AuthProvider still handles the resolved result in its own state scope.
+let authMeRequest = null;
+
+const fetchCurrentUser = () => {
+  if (!authMeRequest) {
+    authMeRequest = api.get("/auth/me").finally(() => {
+      authMeRequest = null;
+    });
+  }
+  return authMeRequest;
+};
+
 const PERMISSION_PARENT = {
   tables_create: "view_tables",
   tables_edit: "view_tables",
@@ -210,7 +224,7 @@ export function AuthProvider({ children }) {
     );
 
     try {
-      const { data } = await api.get("/auth/me");
+      const { data } = await fetchCurrentUser();
       setUser(data);
       setAuthStatus("authenticated");
       return true;

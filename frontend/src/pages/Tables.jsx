@@ -110,6 +110,41 @@ function countdownColor(session) {
 }
 
 
+function normalizeGamePricingResponse(payload) {
+  if (!payload || typeof payload !== "object") return {};
+  return payload.pricing && typeof payload.pricing === "object"
+    ? payload.pricing
+    : payload.data?.pricing && typeof payload.data.pricing === "object"
+      ? payload.data.pricing
+      : payload;
+}
+
+function getConfiguredGameOptions(pricing, gameType) {
+  const config = pricing?.game_configs?.[gameType] || {};
+  const matrixPlayers = Object.keys(
+    config.time_based?.players || config.fixed_duration?.prices || {}
+  ).map(Number).filter((value) => Number.isInteger(value) && value > 0);
+  const legacyPlayers = gameType === "ps5"
+    ? [...new Set([
+        ...Object.keys(pricing?.ps5?.package_30 || {}),
+        ...Object.keys(pricing?.ps5?.package_60 || {}),
+      ].map(Number).filter((value) => Number.isInteger(value) && value > 0))]
+    : gameType === "pool"
+      ? [2]
+      : Object.keys(pricing?.[gameType]?.players || {})
+          .map(Number).filter((value) => Number.isInteger(value) && value > 0);
+  const matrixDurations = config.fixed_duration?.durations;
+  const configuredDurations = Array.isArray(matrixDurations) && matrixDurations.length
+    ? matrixDurations
+    : pricing?.duration_options?.[gameType];
+  const fallbackDurations = gameType === "ps5" ? [30, 60, 90, 120] : gameType === "pool" ? [30, 60] : [];
+  return {
+    playerCounts: [...new Set(matrixPlayers.length ? matrixPlayers : legacyPlayers)].sort((a, b) => a - b),
+    durations: (Array.isArray(configuredDurations) && configuredDurations.length ? configuredDurations : fallbackDurations)
+      .map(Number).filter((value) => Number.isInteger(value) && value > 0).sort((a, b) => a - b),
+  };
+}
+
 export default function Tables() {
   const { can } = useAuth();
   const navigate = useNavigate();
@@ -171,7 +206,7 @@ export default function Tables() {
       setTables(Array.isArray(t.data) ? t.data : []);
       setClubName(String(club.data?.name || "").trim());
       setSessions(Array.isArray(s.data) ? s.data : []);
-      if (p.data) setPricing(p.data);
+      if (p.data) setPricing(normalizeGamePricingResponse(p.data));
       hasLoadedRef.current = true;
       setLoadError(false);
       return true;
@@ -192,10 +227,20 @@ export default function Tables() {
 
   useEffect(() => {
     load();
-    const tm = setInterval(() => {
-      load();
-    }, 30000);
-    return () => clearInterval(tm);
+    const refreshIfVisible = () => {
+      if (document.visibilityState === "visible") load();
+    };
+    const tm = setInterval(refreshIfVisible, 30000);
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") load();
+    };
+    window.addEventListener("focus", handleVisibility);
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => {
+      clearInterval(tm);
+      window.removeEventListener("focus", handleVisibility);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
   }, []);
 
   useEffect(() => {
@@ -1227,8 +1272,11 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
   const gameConfig = currentPricing?.game_configs?.[gameType] || {};
   const enabledPricingModes = Array.isArray(gameConfig.enabled_modes) && gameConfig.enabled_modes.length
     ? gameConfig.enabled_modes : ["time_based", "fixed_duration"];
-  const availableDurations = (gameConfig.fixed_duration?.durations || currentPricing?.duration_options?.[gameType] || []).map(Number).filter((n) => Number.isInteger(n) && n > 0).sort((a,b)=>a-b);
-  const availablePlayerCounts = Object.keys(gameConfig.time_based?.players || gameConfig.fixed_duration?.prices || {}).map(Number).filter(Number.isInteger).sort((a,b)=>a-b);
+
+  // Use the configurable pricing matrix first, with legacy fallback only
+  // when the matrix does not contain player counts or durations.
+  const { playerCounts: availablePlayerCounts, durations: availableDurations } =
+    getConfiguredGameOptions(currentPricing, gameType);
   useEffect(() => {
     if (!availablePricingModesSafe(gameConfig.enabled_modes, f.pricing_mode)) {
       const modes = gameConfig.enabled_modes?.length ? gameConfig.enabled_modes : ["time_based", "fixed_duration"];
@@ -1247,8 +1295,10 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
     ? Number(selectedPlayerRates.per_hour || 0) / 60
     : Number(selectedPlayerRates.per_minute ?? 0);
   const fixedMatrixPrice = Number(selectedFixedPrices[String(f.duration_minutes)] ?? 0);
-  // Pricing previews must use the saved matrix only. Missing values are not
-  // replaced with historical defaults; otherwise cleared pricing reappears.
+  const hasFixedMatrixPrice = selectedFixedPrices[String(f.duration_minutes)] !== undefined &&
+    selectedFixedPrices[String(f.duration_minutes)] !== null;
+  // Pricing previews must use saved pricing only. Missing matrix values may use
+  // the backend's explicitly returned legacy Pool/PS5 package fields.
   const baseRates = currentPricing?.[gameType]?.players || {};
   const extraMinuteRate = Number(currentPricing?.[gameType]?.extra_minute ?? 0);
   const rdPrice = Number(currentPricing?.rd_price ?? 0);
@@ -1258,10 +1308,35 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
   const ps5Price60 = Number(currentPricing?.ps5?.package_60?.[String(f.player_count)] ?? 0);
   const ps5FullHours = Math.floor(Number(f.duration_minutes) / 60);
   const ps5HasHalfHour = Number(f.duration_minutes) % 60 === 30;
+  const legacyPs5Price = ps5FullHours * ps5Price60 + (ps5HasHalfHour ? ps5Price30 : 0);
+  const validateStepOne = () => {
+    if (f.billing_type === "package") {
+      if (!f.package_id || !selectedPackage) {
+        toast.error("Select a valid package before continuing");
+        return false;
+      }
+    } else if (f.billing_type === "membership") {
+      if (!f.membership_id || !selectedMembership) {
+        toast.error("Select a valid membership before continuing");
+        return false;
+      }
+    } else {
+      if (!Number.isInteger(Number(f.player_count)) || !availablePlayerCounts.includes(Number(f.player_count))) {
+        toast.error("Select a valid number of players");
+        return false;
+      }
+      if (!Number.isInteger(Number(f.duration_minutes)) || !availableDurations.includes(Number(f.duration_minutes))) {
+        toast.error("Select a valid session duration");
+        return false;
+      }
+    }
+    return true;
+  };
+
   const previewAmount = selectedPackage && f.billing_type === "package"
     ? Number(selectedPackage.price || 0)
     : f.billing_type === "normal" && f.pricing_mode === "fixed_duration"
-      ? (Number.isFinite(fixedMatrixPrice) ? fixedMatrixPrice : 0)
+      ? (hasFixedMatrixPrice ? fixedMatrixPrice : isPS5 ? legacyPs5Price : isPool ? (Number(f.duration_minutes) === 60 ? pool60 : pool30) : 0)
       : f.billing_type === "normal" && f.pricing_mode === "time_based"
         ? Math.round(timeRatePerMinute * Number(f.duration_minutes || 0) * 100) / 100 + (f.rd_selected ? rdPrice : 0)
         : isPS5
@@ -1274,7 +1349,12 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
       onSubmit={(e) => {
         e.preventDefault();
         if (step !== 2) {
+          if (!validateStepOne()) return;
           setStep(2);
+          return;
+        }
+        if (!validateStepOne()) {
+          setStep(1);
           return;
         }
         const playerNames = (f.player_names || []).map((name) => String(name || "").trim()).filter(Boolean);
@@ -1287,7 +1367,7 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
       {step === 1 && <>
       {!isPS5 && (
         <Field label="Select Game">
-          <select value={f.game_type} onChange={(e) => { const nextGame = e.target.value; const hasPackages = customerPackages.some((pkg) => pkg.is_active !== false && (!(pkg.games || []).length || (pkg.games || []).includes(nextGame))); const nextConfig = currentPricing?.game_configs?.[nextGame]; const nextModes = nextConfig?.enabled_modes?.length ? nextConfig.enabled_modes : ["time_based", "fixed_duration"]; const nextDurations = nextConfig?.fixed_duration?.durations || currentPricing?.duration_options?.[nextGame] || []; const nextPlayers = Object.keys(nextConfig?.time_based?.players || nextConfig?.fixed_duration?.prices || {}).map(Number).sort((a,b)=>a-b); setF({ ...f, game_type: nextGame, billing_type: f.billing_type === "package" && !hasPackages ? "normal" : f.billing_type, pricing_mode: nextModes.includes(f.pricing_mode) ? f.pricing_mode : nextModes[0], package_id: "", player_count: nextPlayers[0] || 2, duration_minutes: Number(nextDurations[0] || 30), rd_selected: false }); }} className="form-input" data-testid="start-game-type">
+          <select value={f.game_type} onChange={(e) => { const nextGame = e.target.value; const hasPackages = customerPackages.some((pkg) => pkg.is_active !== false && (!(pkg.games || []).length || (pkg.games || []).includes(nextGame))); const nextConfig = currentPricing?.game_configs?.[nextGame]; const nextModes = nextConfig?.enabled_modes?.length ? nextConfig.enabled_modes : ["time_based", "fixed_duration"]; const { durations: nextDurations, playerCounts: nextPlayers } = getConfiguredGameOptions(currentPricing, nextGame); setF({ ...f, game_type: nextGame, billing_type: f.billing_type === "package" && !hasPackages ? "normal" : f.billing_type, pricing_mode: nextModes.includes(f.pricing_mode) ? f.pricing_mode : nextModes[0], package_id: "", player_count: nextPlayers[0] || 2, duration_minutes: Number(nextDurations[0] || 30), rd_selected: false }); }} className="form-input" data-testid="start-game-type">
             {supportedGames.map((g) => <option key={g} value={g}>{g.replaceAll("_", " ").replace(/\b\w/g, (c) => c.toUpperCase())}</option>)}
           </select>
         </Field>
@@ -1646,7 +1726,12 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
         </button>
         <button
           type="submit"
-          disabled={isPS5 && f.billing_type === "membership" && !f.membership_id}
+          disabled={
+            (isPS5 && f.billing_type === "membership" && !f.membership_id) ||
+            (f.billing_type !== "package" && f.billing_type !== "membership" &&
+              (!availablePlayerCounts.includes(Number(f.player_count)) ||
+               !availableDurations.includes(Number(f.duration_minutes))))
+          }
           data-testid="confirm-start-session"
           className="sticky bottom-0 z-10 w-full h-11 rounded-xl bg-green-700 hover:bg-green-800 disabled:opacity-40 text-white font-semibold shadow-[0_-8px_18px_rgba(20,20,20,0.9)]"
         >
@@ -1659,7 +1744,7 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
       {step === 1 && (
         <button
           type="button"
-          onClick={() => setStep(2)}
+          onClick={() => { if (validateStepOne()) setStep(2); }}
           className="w-full h-11 rounded-xl bg-green-700 hover:bg-green-800 text-white font-semibold"
           data-testid="start-session-next"
         >

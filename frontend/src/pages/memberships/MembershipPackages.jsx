@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Plus, Pencil, Trash2, X, Package, Power } from "lucide-react";
 import api, { inr, formatApiErrorDetail } from "@/lib/api";
+import { loadMembershipPackages } from "./membershipData";
 import { useAuth } from "@/lib/auth";
 import PageState from "@/components/states/PageState";
 import PageSkeleton from "@/components/states/PageSkeleton";
@@ -28,12 +29,12 @@ export default function MembershipPackages() {
   const [editing, setEditing] = useState(null);
   const [form, setForm] = useState(EMPTY_FORM);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (force = false) => {
     setLoading(true);
     setLoadError(null);
     try {
-      const r = await api.get("/membership-admin/packages");
-      setItems(Array.isArray(r.data) ? r.data : []);
+      const data = await loadMembershipPackages(force);
+      setItems(Array.isArray(data) ? data : []);
     } catch (e) {
       const message = formatApiErrorDetail(e.response?.data?.detail) || "Could not load packages.";
       setLoadError(message);
@@ -98,7 +99,7 @@ export default function MembershipPackages() {
         toast.success("Membership package created");
       }
       setModalOpen(false);
-      await load();
+      await load(true);
     } catch (e) {
       toast.error(formatApiErrorDetail(e.response?.data?.detail) || "Could not save package");
     } finally {
@@ -117,7 +118,7 @@ export default function MembershipPackages() {
     try {
       await api.delete(`/membership-admin/packages/${pkg.id}`);
       toast.success("Package deleted");
-      await load();
+      await load(true);
     } catch (e) {
       toast.error(formatApiErrorDetail(e.response?.data?.detail) || "Could not delete package");
     } finally {
@@ -131,7 +132,7 @@ export default function MembershipPackages() {
     try {
       await api.post(`/membership-admin/packages/${pkg.id}/${action}`);
       toast.success(action === "activate" ? "Package activated" : "Package deactivated");
-      await load();
+      await load(true);
     } catch (e) {
       toast.error(formatApiErrorDetail(e.response?.data?.detail) || `Could not ${action} package`);
     }

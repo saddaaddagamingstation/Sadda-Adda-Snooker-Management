@@ -208,20 +208,67 @@ export function PS5DataProvider({
     }
   }, []);
 
+  const refreshLive = useCallback(async () => {
+    if (document.visibilityState !== "visible" || requestRef.current) return;
+    const request = (async () => {
+      try {
+        const [tablesResponse, bookingsResponse, sessionsResponse] = await Promise.all([
+          api.get("/tables"),
+          api.get("/ps5-bookings"),
+          api.get("/sessions/active"),
+        ]);
+        const rows = Array.isArray(tablesResponse.data) ? tablesResponse.data : tablesResponse.data?.tables || [];
+        const stations = rows.filter((table) =>
+          String(table.game_type || "").toLowerCase() === "ps5" ||
+          String(table.table_size || "").toLowerCase() === "ps5"
+        );
+        if (mountedRef.current) {
+          setData((current) => ({
+            ...current,
+            stations,
+            bookings: Array.isArray(bookingsResponse.data) ? bookingsResponse.data : [],
+            sessions: (Array.isArray(sessionsResponse.data) ? sessionsResponse.data : []).filter((session) =>
+              stations.some((station) => station.id === session.table_id)
+            ),
+          }));
+          setError(null);
+          loadedRef.current = true;
+        }
+      } catch (e) {
+        if (mountedRef.current && !loadedRef.current) setError(e.response?.data?.detail || "Could not refresh PS5 live data.");
+      } finally {
+        requestRef.current = null;
+      }
+    })();
+    requestRef.current = request;
+    await request;
+  }, []);
+
   useEffect(() => {
     mountedRef.current = true;
 
+    // Initial/manual refresh includes reference data (memberships, pricing and packages).
     refresh(false);
 
-    const timer = setInterval(() => {
-      refresh(true);
-    }, interval);
+    // Recurring refresh only loads live availability data. Static reference
+    // data is not fetched every 30 seconds.
+    const refreshIfVisible = () => {
+      if (document.visibilityState === "visible") refreshLive();
+    };
+    const timer = setInterval(refreshIfVisible, interval);
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") refreshLive();
+    };
+    window.addEventListener("focus", handleVisibility);
+    document.addEventListener("visibilitychange", handleVisibility);
 
     return () => {
       mountedRef.current = false;
       clearInterval(timer);
+      window.removeEventListener("focus", handleVisibility);
+      document.removeEventListener("visibilitychange", handleVisibility);
     };
-  }, [interval, refresh]);
+  }, [interval, refresh, refreshLive]);
 
   return (
     <PS5DataContext.Provider

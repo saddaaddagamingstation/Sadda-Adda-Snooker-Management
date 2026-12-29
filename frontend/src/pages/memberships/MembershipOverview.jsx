@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { Users, UserCheck, UserX, IndianRupee, Plus, Clock3 } from "lucide-react";
-import api, { inr, formatApiErrorDetail } from "@/lib/api";
+import { inr, formatApiErrorDetail } from "@/lib/api";
+import { loadMembershipOverview } from "./membershipData";
 import { useAuth } from "@/lib/auth";
 import { toast } from "sonner";
 import PageState from "@/components/states/PageState";
@@ -14,7 +15,7 @@ export default function MembershipOverview() {
   const [data,setData] = useState(null);
   const [loading,setLoading] = useState(true);
   const [error,setError] = useState(null);
-  const load = async () => { setLoading(true); setError(null); try { const r=await api.get("/membership-admin/overview"); setData(r.data); } catch(e) { const message=formatApiErrorDetail(e.response?.data?.detail) || "Could not load membership overview."; setError(message); toast.error(message); } finally { setLoading(false); } };
+  const load = async () => { setLoading(true); setError(null); try { const result=await loadMembershipOverview(); setData(result); } catch(e) { const message=formatApiErrorDetail(e.response?.data?.detail) || "Could not load membership overview."; setError(message); toast.error(message); } finally { setLoading(false); } };
   useEffect(()=>{load();},[]);
   if (loading && !data) return <PageSkeleton />;
   if (error && !data) return <PageState type="error" title="Membership overview unavailable" description={error} onRetry={load} />;

@@ -23,6 +23,24 @@ import api from "@/lib/api";
 import PageSkeleton from "@/components/states/PageSkeleton";
 import { Suspense } from "react";
 
+// Share an in-flight club request across React StrictMode's development-only
+// mount/cleanup/remount cycle. This is deliberately not a persistent cache:
+// later genuine mounts can fetch the latest club name again.
+let clubRequestPromise = null;
+
+function getClubDetails() {
+  if (!clubRequestPromise) {
+    clubRequestPromise = api
+      .get("/club")
+      .then((response) => response.data)
+      .finally(() => {
+        clubRequestPromise = null;
+      });
+  }
+
+  return clubRequestPromise;
+}
+
 const navItems = [
   { to: "/dashboard", icon: LayoutDashboard, label: "Dashboard", perm: "view_dashboard" },
   { to: "/tables", icon: Grid3x3, label: "Tables", perm: "view_tables" },
@@ -47,7 +65,17 @@ export default function AppLayout() {
   const [club, setClub] = useState("Sadda Adda Snooker");
 
   useEffect(() => {
-    api.get("/club").then((r) => setClub(r.data.name)).catch(() => {});
+    let active = true;
+
+    getClubDetails()
+      .then((data) => {
+        if (active && data?.name) setClub(data.name);
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+    };
   }, []);
 
   const items = navItems.filter((i) => !i.perm || can(i.perm));
@@ -96,7 +124,7 @@ export default function AppLayout() {
             </button>
           </div>
           <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[calc(100%-140px)] sm:w-auto sm:max-w-[50%] pointer-events-none">
-            <div className="text-base sm:text-xl font-bold tracking-tight whitespace-nowrap truncate text-center" aria-label={`Club: ${club}`}>{club}</div>
+            <div className="text-base sm:text-3xl font-bold tracking-tight whitespace-nowrap truncate text-center" aria-label={`Club: ${club}`}>{club}</div>
           </div>
           <div className="relative ml-auto min-w-0 flex items-center justify-end">
             <div className="hidden sm:flex items-center gap-2 sm:gap-3 rounded-xl border border-[#262626] bg-[#141414] px-2.5 sm:px-3 py-2 max-w-[46vw]" aria-label={`Signed in as ${user?.name || "user"}, ${user?.role || "user"}`}>
