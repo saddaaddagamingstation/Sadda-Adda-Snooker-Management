@@ -30,6 +30,8 @@ export default function PublicTableQR() {
   const [cart, setCart] = useState({});
   const [loading, setLoading] = useState(true);
   const [verifying, setVerifying] = useState(false);
+  const lockoutStorageKey = `cueops_qr_pin_lockout_until:${token}`;
+  const [lockoutSeconds, setLockoutSeconds] = useState(() => Math.max(0, Math.ceil(((Number(window.sessionStorage.getItem(lockoutStorageKey)) || 0) - Date.now()) / 1000)));
   const [ordering, setOrdering] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -177,9 +179,19 @@ export default function PublicTableQR() {
     };
   }, [token, accessToken, accessStorageKey]);
 
+  useEffect(() => {
+    if (lockoutSeconds <= 0) return undefined;
+    const timer = window.setInterval(() => {
+      const remaining = Math.max(0, Math.ceil(((Number(window.sessionStorage.getItem(lockoutStorageKey)) || 0) - Date.now()) / 1000));
+      setLockoutSeconds(remaining);
+      if (remaining === 0) window.sessionStorage.removeItem(lockoutStorageKey);
+    }, 250);
+    return () => window.clearInterval(timer);
+  }, [lockoutSeconds > 0, lockoutStorageKey]);
+
   const verifyPin = async (event) => {
     event.preventDefault();
-    if (pin.length !== 4) return;
+    if (pin.length !== 4 || lockoutSeconds > 0 || verifying) return;
     setVerifying(true);
     setError("");
     try {
@@ -194,7 +206,16 @@ export default function PublicTableQR() {
       const menuResponse = await api.get(`/public/table-qr/${token}/menu`, config);
       setMenu(Array.isArray(menuResponse.data) ? menuResponse.data : []);
     } catch (e) {
-      setError(friendlyError(e));
+      const detail = e?.response?.data?.detail;
+      const retryAfter = Number(detail?.retry_after || e?.response?.headers?.["retry-after"] || 0);
+      if (e?.response?.status === 429 && retryAfter > 0) {
+        window.sessionStorage.setItem(lockoutStorageKey, String(Date.now() + retryAfter * 1000));
+        setLockoutSeconds(retryAfter);
+        setPin("");
+        setError("Too many incorrect attempts. Please wait for the countdown to finish.");
+      } else {
+        setError(typeof detail === "string" ? detail : detail?.message || e?.message || "Something went wrong. Please try again.");
+      }
     } finally {
       setVerifying(false);
     }
@@ -310,7 +331,14 @@ export default function PublicTableQR() {
             {pinRequired ? (
               <form onSubmit={verifyPin} className="mt-4 rounded-2xl border border-green-800/40 bg-[#121613] p-5">
                 <div className="flex items-center gap-2 font-semibold"><LockKeyhole className="w-4 h-4 text-green-300" /> Verify session PIN</div>
-                <p className="mt-1 text-xs text-gray-400">Enter the 4-digit PIN provided by club staff.</p>
+                <p className="mt-1 text-xs text-gray-400">Enter the 4-digit PIN provided by club staff. You have 5 attempts.</p>
+                {lockoutSeconds > 0 && (
+                  <div role="status" aria-live="polite" className="mt-4 rounded-xl border border-amber-700/40 bg-amber-500/10 p-4 text-center">
+                    <div className="text-xs font-semibold uppercase tracking-wider text-amber-300">PIN temporarily locked</div>
+                    <div className="mt-1 font-mono text-3xl font-black text-amber-200">00:{String(lockoutSeconds).padStart(2, "0")}</div>
+                    <p className="mt-1 text-xs text-amber-100/70">Please wait. You can try again when the timer ends.</p>
+                  </div>
+                )}
                 <input
                   value={pin}
                   onChange={(event) => setPin(event.target.value.replace(/\D/g, "").slice(0, 4))}
@@ -322,7 +350,7 @@ export default function PublicTableQR() {
                   className="mt-4 h-14 w-full rounded-xl border border-[#364239] bg-[#090d0a] text-center text-2xl tracking-[0.6em] font-mono outline-none focus:border-green-500"
                 />
                 <button type="submit" disabled={pin.length !== 4 || verifying} className="mt-3 h-12 w-full rounded-xl bg-green-600 hover:bg-green-500 disabled:opacity-40 font-bold">
-                  {verifying ? "Verifying…" : "Verify PIN"}
+                  {verifying ? "Verifying…" : lockoutSeconds > 0 ? `Try again in ${lockoutSeconds}s` : "Verify PIN"}
                 </button>
               </form>
             ) : (

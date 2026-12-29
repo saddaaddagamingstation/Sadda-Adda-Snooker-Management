@@ -3124,23 +3124,18 @@ async def public_table_qr_verify(token: str, body: TableQrPinVerify):
         raise HTTPException(status_code=409, detail="There is no active session on this table")
     if not session.get("pin_enabled") or not session.get("session_pin"):
         raise HTTPException(status_code=400, detail="This session does not use PIN verification")
-    # Atomically consume one attempt in MongoDB. This remains shared across
-    # backend replicas and durable when Redis is unavailable or restarts.
-    attempt = await db.sessions.find_one_and_update(
-        {
-            "id": session["id"],
-            "status": "active",
-            "$or": [
-                {"qr_pin_failed_attempts": {"$lt": 8}},
-                {"qr_pin_failed_attempts": {"$exists": False}},
-            ],
-        },
-        {"$inc": {"qr_pin_failed_attempts": 1}},
-        projection={"_id": 0, "qr_pin_failed_attempts": 1},
-        return_document=ReturnDocument.AFTER,
-    )
-    if not attempt:
-        raise HTTPException(status_code=429, detail="Too many incorrect attempts. Please ask club staff for help.")
+
+    # Lockout state is stored in MongoDB so it survives refreshes, Redis
+    # restarts, and requests handled by different backend replicas.
+    now_ts = time.time()
+    locked_until = float(session.get("qr_pin_locked_until_ts") or 0)
+    if locked_until > now_ts:
+        retry_after = max(1, int(math.ceil(locked_until - now_ts)))
+        raise HTTPException(
+            status_code=429,
+            detail={"message": "Too many incorrect PIN attempts. Please wait before trying again.", "retry_after": retry_after},
+            headers={"Retry-After": str(retry_after)},
+        )
 
     expected_hash = None
     if redis_client is not None:
@@ -3150,11 +3145,56 @@ async def public_table_qr_verify(token: str, body: TableQrPinVerify):
             logger.warning("QR PIN hash cache read failed; using MongoDB fallback", exc_info=True)
     supplied_hash = _qr_customer_pin_hash(body.pin)
     valid_pin = secrets.compare_digest(expected_hash, supplied_hash) if expected_hash else secrets.compare_digest(str(session.get("session_pin") or ""), body.pin)
+
     if not valid_pin:
-        raise HTTPException(status_code=401, detail="Incorrect PIN. Please try again.")
+        # MongoDB update pipeline makes the fifth failed attempt and the
+        # 60-second lock atomic; parallel requests cannot slip through.
+        attempt = await db.sessions.find_one_and_update(
+            {
+                "id": session["id"],
+                "status": "active",
+                "$or": [
+                    {"qr_pin_locked_until_ts": {"$exists": False}},
+                    {"qr_pin_locked_until_ts": {"$lte": now_ts}},
+                ],
+            },
+            [{"$set": {
+                "qr_pin_failed_attempts": {"$add": [
+                    {"$cond": [
+                        {"$gt": [{"$ifNull": ["$qr_pin_locked_until_ts", 0]}, 0]},
+                        0,
+                        {"$ifNull": ["$qr_pin_failed_attempts", 0]},
+                    ]},
+                    1,
+                ]},
+            }}, {"$set": {
+                "qr_pin_locked_until_ts": {"$cond": [
+                    {"$gte": ["$qr_pin_failed_attempts", 5]},
+                    now_ts + 60,
+                    0,
+                ]},
+            }}],
+            projection={"_id": 0, "qr_pin_failed_attempts": 1, "qr_pin_locked_until_ts": 1},
+            return_document=ReturnDocument.AFTER,
+        )
+        if not attempt:
+            latest = await db.sessions.find_one({"id": session["id"]}, {"_id": 0, "qr_pin_locked_until_ts": 1}) or {}
+            remaining = max(1, int(math.ceil(float(latest.get("qr_pin_locked_until_ts") or (now_ts + 1)) - time.time())))
+            raise HTTPException(status_code=429, detail={"message": "Too many incorrect PIN attempts. Please wait before trying again.", "retry_after": remaining}, headers={"Retry-After": str(remaining)})
+        failed_attempts = int(attempt.get("qr_pin_failed_attempts") or 0)
+        if failed_attempts >= 5:
+            raise HTTPException(
+                status_code=429,
+                detail={"message": "Five incorrect attempts. PIN entry is locked for 60 seconds.", "retry_after": 60},
+                headers={"Retry-After": "60"},
+            )
+        remaining_attempts = max(0, 5 - failed_attempts)
+        raise HTTPException(status_code=401, detail=f"Incorrect PIN. {remaining_attempts} attempt(s) remaining.")
+
+    # A correct PIN clears any previous failed-attempt state.
     await db.sessions.update_one(
         {"id": session["id"], "status": "active"},
-        {"$set": {"qr_pin_verified_at": iso(now_utc())}},
+        {"$set": {"qr_pin_verified_at": iso(now_utc()), "qr_pin_failed_attempts": 0, "qr_pin_locked_until_ts": 0}},
     )
     await _cache_qr_customer_pin(session["id"], body.pin)
     access_token = _qr_customer_token(session["id"], table["id"])
