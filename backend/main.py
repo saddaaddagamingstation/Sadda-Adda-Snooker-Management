@@ -1,4 +1,5 @@
 import asyncio
+import json
 import time
 import hashlib
 import re
@@ -4503,10 +4504,13 @@ async def membership_game_records(
 
 # ---- Realtime staff alerts (shared Snooker/PS5 behavior) ----
 _timer_alert_task = None
+_staff_alert_redis_task = None
+STAFF_ALERT_REDIS_CHANNEL = "sadda_adda:staff_alerts:v1"
+STAFF_ALERT_INSTANCE_ID = uuid.uuid4().hex
 
 
 class StaffAlertConnections:
-    """In-process WebSocket fanout to every authorized connected staff device."""
+    """Local WebSocket fanout, with Redis Pub/Sub between backend instances."""
     def __init__(self):
         self.connections = set()
 
@@ -4516,7 +4520,7 @@ class StaffAlertConnections:
     def disconnect(self, websocket: WebSocket):
         self.connections.discard(websocket)
 
-    async def broadcast(self, payload: dict):
+    async def broadcast_local(self, payload: dict):
         stale = []
         for connection in tuple(self.connections):
             try:
@@ -4525,6 +4529,57 @@ class StaffAlertConnections:
                 stale.append(connection)
         for connection in stale:
             self.disconnect(connection)
+
+    async def broadcast(self, payload: dict):
+        # Deliver immediately to clients connected to this instance, then fan
+        # out to other instances. The origin marker prevents an echo duplicate.
+        await self.broadcast_local(payload)
+        if redis_client is None:
+            return
+        try:
+            message = {"origin": STAFF_ALERT_INSTANCE_ID, "payload": payload}
+            await redis_client.publish(STAFF_ALERT_REDIS_CHANNEL, json.dumps(message, default=str))
+        except Exception:
+            # Local delivery has already happened. Redis is an enhancement for
+            # cross-instance delivery, not a dependency for the live request.
+            logger.exception("Could not publish staff alert to Redis")
+
+
+async def _staff_alert_redis_subscriber():
+    """Subscribe continuously and forward alerts to this instance's sockets."""
+    while True:
+        pubsub = None
+        try:
+            if redis_client is None:
+                await asyncio.sleep(2)
+                continue
+            pubsub = redis_client.pubsub()
+            await pubsub.subscribe(STAFF_ALERT_REDIS_CHANNEL)
+            logger.info("Staff alert Redis subscription active")
+            while True:
+                message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=1.0)
+                if not message or message.get("type") != "message":
+                    continue
+                try:
+                    envelope = json.loads(message.get("data") or "{}")
+                    if envelope.get("origin") == STAFF_ALERT_INSTANCE_ID:
+                        continue
+                    payload = envelope.get("payload")
+                    if isinstance(payload, dict):
+                        await staff_alert_connections.broadcast_local(payload)
+                except (ValueError, TypeError, AttributeError):
+                    logger.warning("Ignoring malformed staff alert received from Redis")
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Staff alert Redis subscriber interrupted; retrying")
+            await asyncio.sleep(2)
+        finally:
+            if pubsub is not None:
+                try:
+                    await pubsub.aclose()
+                except Exception:
+                    logger.debug("Could not close staff alert Redis subscription", exc_info=True)
 
 
 staff_alert_connections = StaffAlertConnections()
@@ -8941,8 +8996,10 @@ async def _ps5_reservation_cutoff_worker():
 
 @app.on_event("startup")
 async def on_startup():
-    global _ps5_no_show_task, _ps5_reservation_cutoff_task, _timer_alert_task
+    global _ps5_no_show_task, _ps5_reservation_cutoff_task, _timer_alert_task, _staff_alert_redis_task
     await connect_redis()
+    if redis_client is not None:
+        _staff_alert_redis_task = asyncio.create_task(_staff_alert_redis_subscriber())
     await seed()
     await db.password_reset_tokens.create_index("token_hash", unique=True, name="idx_password_reset_token_hash")
     await db.password_reset_tokens.create_index("expires_at", expireAfterSeconds=0, name="ttl_password_reset_expiry")
@@ -9007,8 +9064,8 @@ async def on_startup():
 
 @app.on_event("shutdown")
 async def on_shutdown():
-    global _ps5_no_show_task, _ps5_reservation_cutoff_task, _timer_alert_task
-    for task in (_ps5_no_show_task, _ps5_reservation_cutoff_task, _timer_alert_task):
+    global _ps5_no_show_task, _ps5_reservation_cutoff_task, _timer_alert_task, _staff_alert_redis_task
+    for task in (_ps5_no_show_task, _ps5_reservation_cutoff_task, _timer_alert_task, _staff_alert_redis_task):
         if task:
             task.cancel()
             try:
