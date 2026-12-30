@@ -38,6 +38,11 @@ from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 from redis.asyncio import Redis
 from pydantic import BaseModel, Field, EmailStr
+try:
+    from pywebpush import webpush, WebPushException
+except ImportError:  # Push remains optional until pywebpush is installed.
+    webpush = None
+    WebPushException = Exception
 
 # ---- DB / Redis ----
 mongo_url = os.environ['MONGO_URL']
@@ -227,6 +232,9 @@ def _credit_cache_name(*parts) -> str:
 
 JWT_SECRET = os.environ['JWT_SECRET']
 JWT_ALG = "HS256"
+VAPID_PUBLIC_KEY = os.environ.get("VAPID_PUBLIC_KEY", "").strip()
+VAPID_PRIVATE_KEY = os.environ.get("VAPID_PRIVATE_KEY", "").strip()
+VAPID_CLAIMS_EMAIL = os.environ.get("VAPID_CLAIMS_EMAIL", "mailto:admin@example.com").strip()
 CLUB_NAME = os.environ.get('CLUB_NAME', 'Sadda Adda Snooker')
 try:
     CLUB_TIMEZONE = ZoneInfo(os.environ.get('CLUB_TIMEZONE', 'Asia/Kolkata'))
@@ -879,6 +887,7 @@ class SessionStart(BaseModel):
     pin_enabled: bool = False
     apply_happy_hour: bool = False
     happy_hour_rule_id: Optional[str] = None
+    actual_start_time: Optional[str] = None
 
 class TimerExtend(BaseModel):
     duration_minutes: int = Field(ge=1, le=1440)
@@ -1523,6 +1532,26 @@ def require_permission(perm: str):
     return _dep
 
 # ---- Game pricing settings (admin only) ----
+@api.get("/settings/adjust-timing")
+async def get_adjust_timing(user=Depends(require_permission("view_settings"))):
+    saved = await db.settings.find_one({"key": "adjust_timing"}, {"_id": 0, "value": 1})
+    value = (saved or {}).get("value") or {}
+    games = value.get("games") if isinstance(value.get("games"), dict) else {}
+    legacy_enabled = bool(value.get("enabled", False))
+    return {"games": {game: bool(games.get(game, legacy_enabled)) for game in ("snooker", "mini_snooker", "pool", "ps5")}}
+
+
+@api.put("/settings/adjust-timing")
+async def update_adjust_timing(body: dict, user=Depends(require_permission("settings_update"))):
+    games = body.get("games")
+    if not isinstance(games, dict):
+        raise HTTPException(status_code=400, detail="Game settings are required")
+    normalized = {game: bool(games.get(game, False)) for game in ("snooker", "mini_snooker", "pool", "ps5")}
+    value = {"games": normalized}
+    await db.settings.update_one({"key": "adjust_timing"}, {"$set": {"key": "adjust_timing", "value": value, "updated_at": iso(now_utc()), "updated_by": user["id"]}}, upsert=True)
+    return value
+
+
 @api.get("/settings/game-pricing")
 async def get_game_pricing(user=Depends(require_permission("view_settings"))):
     cached = await get_app_cache("settings", "game_pricing")
@@ -1816,13 +1845,30 @@ def _happy_hour_table_adjustment(session, table_amount: float, rd_amount: float 
                      if x.get("game_type") == session.get("game_type")
                      and int(x.get("player_count") or 0) == player_count), None)
         if rate is not None:
-            segment = next((seg for seg in (session.get("game_billing_segments") or []) if seg.get("kind") == "fixed"), None)
-            duration = int((segment or {}).get("duration_minutes") or session.get("duration_minutes") or 0)
+            segments = session.get("game_billing_segments") or []
+            # The first segment is the original pricing mode. A fixed block may
+            # have been added later after an initially count-up session expired.
+            segment = segments[0] if segments else None
+            if segment is not None and segment.get("kind") != "fixed":
+                segment = None
             promo_per_minute = float(rate.get("per_minute", 0) or 0) if rate.get("billing_unit") == "minute" else float(rate.get("per_hour", 0) or 0) / 60.0
-            promo_price = round(promo_per_minute * duration, 2)
-            # The promotional time-based rate replaces only the initial prepaid
-            # block. Any later extension/count-up segments retain their own rates.
-            initial_amount = float((segment or {}).get("amount", 0) or 0)
+            if segment is not None:
+                duration = int(segment.get("duration_minutes") or session.get("duration_minutes") or 0)
+                promo_price = round(promo_per_minute * duration, 2)
+                initial_amount = float(segment.get("amount", 0) or 0)
+            else:
+                # Continue Normally starts with a count-up segment rather than
+                # a prepaid fixed block. Apply the captured promotional rate to
+                # that initial count-up segment only.
+                segment = next((seg for seg in segments if seg.get("kind") == "countup"), None)
+                if segment is None:
+                    return 0.0
+                seconds = float(segment.get("elapsed_seconds", 0) or 0)
+                if segment.get("started_at") and not session.get("is_paused"):
+                    seconds += _dt_seconds_since(segment.get("started_at"), now_utc())
+                billed_minutes = (int(seconds) + 59) // 60
+                initial_amount = billed_minutes * float(segment.get("rate_per_minute", 0) or 0)
+                promo_price = billed_minutes * promo_per_minute
             discount = min(initial_amount, max(0.0, initial_amount - promo_price))
             return min(discountable, round(discount, 2))
     if mode == "percentage":
@@ -4868,6 +4914,74 @@ STAFF_ALERT_REDIS_CHANNEL = "sadda_adda:staff_alerts:v1"
 STAFF_ALERT_INSTANCE_ID = uuid.uuid4().hex
 
 
+async def _send_web_push(subscription_doc: dict, payload: dict) -> bool:
+    """Deliver one Web Push notification without blocking the event loop."""
+    if webpush is None or not VAPID_PUBLIC_KEY or not VAPID_PRIVATE_KEY:
+        return False
+    subscription = subscription_doc.get("subscription") or {}
+    try:
+        await asyncio.to_thread(
+            webpush,
+            subscription_info=subscription,
+            data=json.dumps(payload, default=str, separators=(",", ":")),
+            vapid_private_key=VAPID_PRIVATE_KEY,
+            vapid_claims={"sub": VAPID_CLAIMS_EMAIL},
+            ttl=120,
+        )
+        return True
+    except Exception as exc:
+        status_code = getattr(getattr(exc, "response", None), "status_code", None)
+        if status_code in (404, 410):
+            await db.push_subscriptions.delete_one({"_id": subscription_doc.get("_id")})
+        else:
+            logger.warning("Web Push delivery failed for subscription %s: %s", subscription_doc.get("_id"), exc)
+        return False
+
+
+async def _dispatch_staff_alert_push(message: dict, user_ids=None) -> int:
+    """Send background notifications only to users allowed to view sessions."""
+    if webpush is None or not VAPID_PUBLIC_KEY or not VAPID_PRIVATE_KEY:
+        return 0
+    alert = message.get("alert") or {}
+    event_type = message.get("type")
+    if event_type not in {"timer_warning", "session_time_expired", "session_ended"}:
+        return 0
+    if event_type == "timer_warning":
+        title = f"Timer Alert – {alert.get('remaining_display', 'Time remaining')}"
+        body = f"{alert.get('game_type', 'Game')} · Table {alert.get('table_number', 'Unknown')} · Please inform the customer."
+    elif event_type == "session_time_expired":
+        title = f"Session Time Expired – {alert.get('game_type', 'Game')}"
+        body = f"Table {alert.get('table_number', 'Unknown')} · {alert.get('customer_name', 'Customer')} · Please attend."
+    else:
+        title = f"Session Ended – {alert.get('game_type', 'Session')}"
+        body = f"Table {alert.get('table_number', 'Unknown')} · {alert.get('customer_name', 'Customer')} · Total ₹{alert.get('grand_total', 0)}"
+    push_payload = {
+        "id": alert.get("id") or alert.get("session_id") or uuid.uuid4().hex,
+        "title": title,
+        "body": body,
+        "tag": f"cueops-{event_type}-{alert.get('id') or alert.get('session_id') or 'alert'}",
+        "url": "/sessions",
+        "type": event_type,
+    }
+    query = {"user_id": {"$in": list(user_ids)}} if user_ids else {}
+    subscriptions = await db.push_subscriptions.find(query).to_list(500)
+    if not subscriptions:
+        return 0
+    user_ids_for_subs = list({item.get("user_id") for item in subscriptions if item.get("user_id")})
+    users = await db.users.find({"id": {"$in": user_ids_for_subs}}, {"_id": 0, "password_hash": 0}).to_list(len(user_ids_for_subs))
+    allowed = {user.get("id") for user in users if has_permission(user, "view_sessions")}
+    targets = [item for item in subscriptions if item.get("user_id") in allowed]
+    results = await asyncio.gather(*[_send_web_push(item, push_payload) for item in targets], return_exceptions=True)
+    return sum(result is True for result in results)
+
+
+async def _dispatch_staff_alert_push_safely(message: dict) -> None:
+    try:
+        await _dispatch_staff_alert_push(message)
+    except Exception:
+        logger.exception("Background Web Push dispatch failed")
+
+
 class StaffAlertConnections:
     """Local WebSocket fanout, with Redis Pub/Sub between backend instances."""
     def __init__(self):
@@ -4907,6 +5021,10 @@ class StaffAlertConnections:
                 logger.exception("Could not publish staff alert to Redis")
             finally:
                 publish_ms = (time.perf_counter() - publish_started) * 1000
+        # Web Push is an independent background channel. Do not block session
+        # completion or billing on third-party push service latency.
+        if payload.get("type") in {"timer_warning", "session_time_expired", "session_ended"}:
+            asyncio.create_task(_dispatch_staff_alert_push_safely(payload))
         if payload.get("type") == "session_ended":
             logger.info(
                 "SESSION_END_SUBTIMING operation=ended_alert_broadcast local_websocket_ms=%.2f redis_publish_ms=%.2f connections=%s",
@@ -4987,6 +5105,52 @@ async def _send_session_time_expired_alert(session: dict, segment: dict):
         "message": "Scheduled session time has expired. Please attend to the customer.",
     }
     await staff_alert_connections.broadcast({"type": "session_time_expired", "alert": alert})
+
+
+@api.get("/push/vapid-public-key")
+async def get_push_vapid_public_key(user=Depends(require_permission("view_sessions"))):
+    if webpush is None or not VAPID_PUBLIC_KEY or not VAPID_PRIVATE_KEY:
+        raise HTTPException(status_code=503, detail="Background push notifications are not configured on the server.")
+    return {"public_key": VAPID_PUBLIC_KEY}
+
+
+@api.post("/push/subscribe")
+async def save_push_subscription(body: dict, user=Depends(require_permission("view_sessions"))):
+    if webpush is None or not VAPID_PUBLIC_KEY or not VAPID_PRIVATE_KEY:
+        raise HTTPException(status_code=503, detail="Background push notifications are not configured on the server.")
+    endpoint = body.get("endpoint")
+    keys = body.get("keys")
+    if not isinstance(endpoint, str) or not endpoint.startswith("https://") or not isinstance(keys, dict) or not keys.get("p256dh") or not keys.get("auth"):
+        raise HTTPException(status_code=400, detail="Invalid push subscription.")
+    now = iso(now_utc())
+    await db.push_subscriptions.update_one(
+        {"endpoint": endpoint},
+        {"$set": {"user_id": user["id"], "endpoint": endpoint, "subscription": body, "updated_at": now}, "$setOnInsert": {"created_at": now}},
+        upsert=True,
+    )
+    return {"success": True}
+
+
+@api.post("/push/unsubscribe")
+async def remove_push_subscription(body: dict, user=Depends(require_permission("view_sessions"))):
+    endpoint = body.get("endpoint")
+    if not isinstance(endpoint, str):
+        raise HTTPException(status_code=400, detail="Push endpoint is required.")
+    await db.push_subscriptions.delete_one({"user_id": user["id"], "endpoint": endpoint})
+    return {"success": True}
+
+
+@api.post("/push/test")
+async def send_push_test(user=Depends(require_permission("view_sessions"))):
+    if webpush is None or not VAPID_PUBLIC_KEY or not VAPID_PRIVATE_KEY:
+        raise HTTPException(status_code=503, detail="Background push notifications are not configured on the server.")
+    count = await _dispatch_staff_alert_push({
+        "type": "session_time_expired",
+        "alert": {"id": f"push-test-{uuid.uuid4().hex}", "game_type": "Test", "table_number": "Test", "customer_name": user.get("name") or "Staff"},
+    }, user_ids=[user["id"]])
+    if count == 0:
+        raise HTTPException(status_code=404, detail="No active push subscription was found for this user on this device.")
+    return {"success": True, "sent": count}
 
 
 @api.websocket("/ws/alerts")
@@ -5516,7 +5680,37 @@ async def start_session(body: SessionStart, user=Depends(require_permission("ses
                     raise HTTPException(status_code=409, detail=f"Walk-ins are closed for this station because the next reservation starts at {reservation_label}.")
                 ps5_auto_end_booking_id = next_booking["id"]
     pricing = await _get_game_pricing()
-    session_started_at = now_utc()
+    # Keep the actual session start (used for history and promotion eligibility)
+    # separate from the live timer anchor (when the staff member submits Start).
+    timer_anchor_at = now_utc()
+    session_started_at = timer_anchor_at
+    adjusted_elapsed_seconds = 0
+    if body.actual_start_time:
+        setting = await db.settings.find_one({"key": "adjust_timing"}, {"_id": 0, "value": 1})
+        adjust = (setting or {}).get("value") or {}
+        game_settings = adjust.get("games") if isinstance(adjust.get("games"), dict) else {}
+        game_enabled = bool(game_settings.get(game_type, adjust.get("enabled", False)))
+        if not game_enabled:
+            raise HTTPException(status_code=400, detail=f"Adjust Timing is disabled for {game_type}")
+        try:
+            requested_local = datetime.fromisoformat(body.actual_start_time)
+            if requested_local.tzinfo is None:
+                requested_local = requested_local.replace(tzinfo=CLUB_TIMEZONE)
+            else:
+                requested_local = requested_local.astimezone(CLUB_TIMEZONE)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="Enter a valid actual start time")
+        current_local = session_started_at.astimezone(CLUB_TIMEZONE)
+        if requested_local > current_local:
+            raise HTTPException(status_code=400, detail="Actual start time cannot be in the future")
+        if requested_local.date() != current_local.date():
+            raise HTTPException(status_code=400, detail="Actual start time must be from today")
+        if body.billing_type != "normal":
+            raise HTTPException(status_code=400, detail="Adjust Timing is only available for normal billing")
+        session_started_at = requested_local.astimezone(timezone.utc)
+        adjusted_elapsed_seconds = max(
+            0, int((timer_anchor_at - session_started_at).total_seconds())
+        )
     eligible_happy_hour = (
         await _active_happy_hour(game_type, session_started_at, int(body.duration_minutes or 30), int(body.player_count or 2), body.pricing_mode)
         if body.billing_type == "normal" and body.apply_happy_hour
@@ -5541,9 +5735,9 @@ async def start_session(body: SessionStart, user=Depends(require_permission("ses
         enabled_modes = game_config.get("enabled_modes") or ["time_based", "fixed_duration"]
         if body.pricing_mode not in enabled_modes:
             raise HTTPException(status_code=400, detail="This pricing mode is disabled for the selected game")
+    duration = int(body.duration_minutes or 30)
     if game_timer_enabled:
-        duration = int(body.duration_minutes or 30)
-        if body.billing_type == "normal":
+        if body.billing_type == "normal" and body.pricing_mode == "fixed_duration":
             allowed_durations = ((game_config.get("fixed_duration") or {}).get("durations") or [])
             if duration not in allowed_durations:
                 raise HTTPException(status_code=400, detail="Choose a configured session duration for this game")
@@ -5574,25 +5768,78 @@ async def start_session(body: SessionStart, user=Depends(require_permission("ses
         if await db.sessions.find_one({"membership_id": body.membership_id, "status": "active"}):
             raise HTTPException(status_code=409, detail="This member already has an active session")
     membership_player_charge = ({1: 0, 2: 70, 3: 170, 4: 240}.get(int(body.player_count or 1), 0) if membership else 0)
+    # Anchor the live countdown as close as possible to session creation, after
+    # validation and membership lookups have completed.
+    timer_anchor_at = now_utc()
+    adjusted_elapsed_seconds = (
+        max(0, int((timer_anchor_at - session_started_at).total_seconds()))
+        if body.actual_start_time else 0
+    )
     effective_timer_seconds = int(duration * 60) if game_timer_enabled else 0
-    initial_billing_segments = []
-    if game_timer_enabled:
-        if game_type == "ps5" and ps5_auto_end_at:
-            available_seconds = max(1, int((ps5_auto_end_at - session_started_at).total_seconds()))
-            effective_timer_seconds = min(effective_timer_seconds, available_seconds)
-            effective_minutes = max(1, math.ceil(effective_timer_seconds / 60))
-            segment = _new_fixed_segment(game_type, int(body.player_count or 1), effective_minutes, session_started_at, pricing, body.pricing_mode if body.billing_type == "normal" else "fixed_duration")
-            segment["duration_seconds"] = effective_timer_seconds
-            segment["duration_minutes"] = effective_minutes
-            segment["amount"] = (
-                round(_time_based_rate("ps5", int(body.player_count or 1), pricing) * effective_minutes, 2)
-                if body.billing_type == "normal" and body.pricing_mode == "time_based"
-                else _fixed_block_price("ps5", int(body.player_count or 1), int(math.ceil(effective_timer_seconds / 1800) * 30), pricing)
+    # A fixed block starts counting down from the remaining duration at the
+    # moment staff confirms the session. The backdated start is already
+    # accounted for here, so it must not also be subtracted by the live timer.
+    if (
+        game_timer_enabled
+        and body.billing_type == "normal"
+        and body.pricing_mode == "fixed_duration"
+        and body.actual_start_time
+    ):
+        effective_timer_seconds = max(0, effective_timer_seconds - adjusted_elapsed_seconds)
+        if effective_timer_seconds <= 0:
+            raise HTTPException(
+                status_code=400,
+                detail="The selected fixed session duration has already elapsed. Choose a longer duration or a later start time.",
             )
-            initial_billing_segments = [segment]
-            duration = effective_minutes
+    initial_billing_segments = []
+    timer_mode = None
+    timer_started_at = None
+    if game_timer_enabled:
+        if body.billing_type == "normal" and body.pricing_mode == "time_based":
+            # Continue Normally: start at 00:00 and bill only for actual elapsed time.
+            # Store the selected billing unit/rate so later settings edits cannot
+            # silently change the price of this already-running session.
+            rate_per_minute = _time_based_rate(game_type, int(body.player_count or 1), pricing)
+            rate_row = (((pricing.get("game_configs") or {}).get(game_type) or {}).get("time_based") or {}).get("players", {}).get(str(int(body.player_count or 1))) or {}
+            initial_billing_segments = [{
+                "id": str(uuid.uuid4()),
+                "kind": "countup",
+                "elapsed_seconds": 0,
+                "started_at": iso(session_started_at),
+                "status": "active",
+                "rate_per_minute": float(rate_per_minute),
+                "billing_unit": rate_row.get("billing_unit", "minute"),
+                "display_rate": float(rate_row.get("per_hour" if rate_row.get("billing_unit") == "hour" else "per_minute", rate_per_minute * 60 if rate_row.get("billing_unit") == "hour" else rate_per_minute) or 0),
+            }]
+            effective_timer_seconds = 0
+            duration = 0
+            timer_mode = "countup"
+            timer_started_at = iso(session_started_at)
         else:
-            initial_billing_segments = [_new_fixed_segment(game_type, int(body.player_count or 2), duration, session_started_at, pricing, body.pricing_mode if body.billing_type == "normal" else "fixed_duration")]
+            if game_type == "ps5" and ps5_auto_end_at:
+                available_seconds = max(1, int((ps5_auto_end_at - timer_anchor_at).total_seconds()))
+                effective_timer_seconds = min(effective_timer_seconds, available_seconds)
+                effective_minutes = max(1, math.ceil(effective_timer_seconds / 60))
+                segment = _new_fixed_segment(game_type, int(body.player_count or 1), effective_minutes, timer_anchor_at, pricing, "fixed_duration")
+                segment["duration_seconds"] = effective_timer_seconds + adjusted_elapsed_seconds
+                segment["duration_minutes"] = effective_minutes
+                segment["played_seconds"] = adjusted_elapsed_seconds
+                segment["amount"] = _fixed_block_price("ps5", int(body.player_count or 1), int(math.ceil(effective_timer_seconds / 1800) * 30), pricing)
+                initial_billing_segments = [segment]
+                duration = effective_minutes
+            else:
+                segment = _new_fixed_segment(
+                    game_type,
+                    int(body.player_count or 2),
+                    duration,
+                    timer_anchor_at,
+                    pricing,
+                    "fixed_duration",
+                )
+                segment["played_seconds"] = adjusted_elapsed_seconds
+                initial_billing_segments = [segment]
+            timer_mode = "countdown"
+            timer_started_at = iso(timer_anchor_at)
         if selected_package:
             initial_billing_segments[0]["amount"] = float(selected_package.get("price", 0))
             initial_billing_segments[0]["package_id"] = selected_package["id"]
@@ -5640,9 +5887,9 @@ async def start_session(body: SessionStart, user=Depends(require_permission("ses
         "happy_hour": happy_hour,
         "happy_hour_discount_amount": 0.0,
         "game_billing_segments": initial_billing_segments,
-        "timer_mode": "countdown" if game_timer_enabled else None,
+        "timer_mode": timer_mode if game_timer_enabled else None,
         "timer_remaining_seconds": effective_timer_seconds if game_timer_enabled else 0,
-        "timer_started_at": iso(session_started_at) if game_timer_enabled else None,
+        "timer_started_at": timer_started_at if game_timer_enabled else None,
         "timer_expired_at": None,
         "table_amount": float(membership_player_charge) if membership else (float(selected_package.get("price", 0)) if selected_package else 0.0),
         "snacks": [],
@@ -5757,19 +6004,28 @@ async def continue_game_timer(session_id: str, user=Depends(require_permission("
     s = await _sync_game_timer(s, now_utc())
     if s.get("timer_mode") != "awaiting_decision":
         raise HTTPException(status_code=409, detail="The current timer has not expired")
-    if _game_type(s) in ("pool", "ps5"):
-        raise HTTPException(status_code=400, detail="This game uses fixed timer extensions. Choose a new block or end the session.")
     now = now_utc()
     segments = list(s.get("game_billing_segments", []))
     pricing = s.get("pricing_snapshot") or await _get_game_pricing()
-    continue_rate = (_time_based_rate(_game_type(s), int(s.get("player_count") or 2), pricing)
-                     if s.get("pricing_mode") == "time_based"
-                     else float(pricing.get(_game_type(s), {}).get("extra_minute", 5) or 0))
-    segments.append({"id": str(uuid.uuid4()), "kind": "countup", "elapsed_seconds": 0, "started_at": iso(now), "status": "active", "rate_per_minute": continue_rate})
+    game_type = _game_type(s)
+    player_count = int(s.get("player_count") or (1 if game_type == "ps5" else 2))
+    continue_rate = _time_based_rate(game_type, player_count, pricing)
+    rate_row = (((pricing.get("game_configs") or {}).get(game_type) or {}).get("time_based") or {}).get("players", {}).get(str(player_count)) or {}
+    new_segment = {
+        "id": str(uuid.uuid4()),
+        "kind": "countup",
+        "elapsed_seconds": 0,
+        "started_at": iso(now),
+        "status": "active",
+        "rate_per_minute": float(continue_rate),
+        "billing_unit": rate_row.get("billing_unit", "minute"),
+        "display_rate": float(rate_row.get("per_hour" if rate_row.get("billing_unit") == "hour" else "per_minute", continue_rate * 60 if rate_row.get("billing_unit") == "hour" else continue_rate) or 0),
+    }
+    segments.append(new_segment)
     result = await db.sessions.update_one(
         {"id": session_id, "status": "active", "timer_mode": "awaiting_decision"},
         {
-            "$push": {"game_billing_segments": segments[-1]},
+            "$push": {"game_billing_segments": new_segment},
             "$set": {"timer_mode": "countup", "timer_started_at": iso(now), "timer_remaining_seconds": 0, "timer_expired_at": None},
         },
     )
@@ -5788,20 +6044,20 @@ async def extend_game_timer(session_id: str, body: TimerExtend, user=Depends(req
         raise HTTPException(status_code=409, detail="The current timer has not expired")
     duration = int(body.duration_minutes)
     game_type = _game_type(s)
+    pricing = s.get("pricing_snapshot") or await _get_game_pricing()
     extension_settings = await db.settings.find_one({"key": "timer_extension_games"}, {"_id": 0, "value": 1})
     enabled_extension_games = _normalize_timer_extension_games((extension_settings or {}).get("value"))
     # This setting controls whether the late-extension formula is applied.
     # It must never block the basic ability to extend a timer.
     apply_extension_formula = game_type in enabled_extension_games
-    if game_type == "pool" and duration not in (30, 60):
-        raise HTTPException(status_code=400, detail="Pool packages are 30 or 60 minutes")
-    if game_type == "ps5" and duration not in (30, 60, 90, 120):
-        raise HTTPException(status_code=400, detail="PS5 extensions must be 30, 60, 90, or 120 minutes")
-    if game_type in ("snooker", "mini_snooker") and duration not in (30, 60):
-        raise HTTPException(status_code=400, detail="Choose a 30 or 60 minute extension")
+    fixed_durations = (
+        (((pricing.get("game_configs") or {}).get(game_type) or {})
+        .get("fixed_duration", {}).get("durations") or [])
+    )
+    if duration not in {int(value) for value in fixed_durations}:
+        raise HTTPException(status_code=400, detail="Choose a configured fixed-duration block for this game")
     now = now_utc()
     segments = list(s.get("game_billing_segments", []))
-    pricing = s.get("pricing_snapshot") or await _get_game_pricing()
     extension_seconds = duration * 60
 
     # Only fixed-duration pricing gets late-extension deduction. The exact
@@ -5827,7 +6083,7 @@ async def extend_game_timer(session_id: str, body: TimerExtend, user=Depends(req
             duration,
             now,
             pricing,
-            session_pricing_mode,
+            "fixed_duration",
         )
         segment["played_seconds"] = duration * 60
         segment["started_at"] = None
@@ -5840,14 +6096,15 @@ async def extend_game_timer(session_id: str, body: TimerExtend, user=Depends(req
             raise HTTPException(status_code=409, detail="The next reservation start time has been reached. This session will end automatically.")
         extension_seconds = min(extension_seconds, remaining_to_cutoff)
         extension_minutes = max(1, math.ceil(extension_seconds / 60))
-        segment = _new_fixed_segment(game_type, int(s.get("player_count") or 1), extension_minutes, now, pricing, session_pricing_mode)
+        segment = _new_fixed_segment(game_type, int(s.get("player_count") or 1), extension_minutes, now, pricing, "fixed_duration")
         segment["duration_seconds"] = extension_seconds
         segment["duration_minutes"] = extension_minutes
         segment["played_seconds"] = elapsed_after_expiry if session_pricing_mode == "fixed_duration" else 0
-        segment["amount"] = (
-            round(_time_based_rate("ps5", int(s.get("player_count") or 1), pricing) * extension_minutes, 2)
-            if session_pricing_mode == "time_based"
-            else _fixed_block_price("ps5", int(s.get("player_count") or 1), int(math.ceil(extension_seconds / 1800) * 30), pricing)
+        segment["amount"] = _fixed_block_price(
+            "ps5",
+            int(s.get("player_count") or 1),
+            int(math.ceil(extension_seconds / 1800) * 30),
+            pricing,
         )
         segments.append(segment)
     else:
@@ -5857,7 +6114,7 @@ async def extend_game_timer(session_id: str, body: TimerExtend, user=Depends(req
             duration,
             now,
             pricing,
-            session_pricing_mode,
+            "fixed_duration",
         )
         if session_pricing_mode == "fixed_duration":
             segment["played_seconds"] = min(duration * 60, elapsed_after_expiry)
@@ -7909,6 +8166,534 @@ async def dashboard_recent(user=Depends(require_permission("view_dashboard"))):
     await set_dashboard_cache("recent", response, 15)
     return response
 
+
+class BillRevisionRequest(BaseModel):
+    snacks: Optional[List[dict]] = None
+    fixed_duration_minutes: int = Field(default=0, ge=0, le=1440)
+    custom_time_minutes: int = Field(default=0, ge=0, le=1440)
+    # Backward compatibility for older Bills UI clients.
+    add_minutes: int = Field(default=0, ge=0, le=1440)
+    custom_amount: float = Field(default=0, ge=0)
+    custom_note: str = ""
+    additional_payment_method: Optional[Literal["cash", "upi", "card", "bank", "credit"]] = None
+    credit_customer_id: Optional[str] = None
+
+
+@api.get("/bills")
+async def list_bills(invoice_no: Optional[str] = None, user=Depends(require_permission("view_sessions"))):
+    query = {"status": "completed"}
+    if invoice_no:
+        query["invoice_no"] = {"$regex": re.escape(invoice_no.strip()), "$options": "i"}
+    current = await db.sessions.find(query, {"_id": 0}).sort("ended_at", -1).limit(100).to_list(100)
+    archived_query = {}
+    if invoice_no:
+        archived_query["invoice_no"] = {"$regex": re.escape(invoice_no.strip()), "$options": "i"}
+    archived = await db.bill_versions.find(archived_query, {"_id": 0}).sort("archived_at", -1).limit(100).to_list(100)
+    rows = []
+    for item in current:
+        item["bill_status"] = "Current"
+        item["is_current"] = True
+        rows.append(item)
+    for item in archived:
+        item["bill_status"] = "Superseded"
+        item["is_current"] = False
+        rows.append(item)
+    rows.sort(key=lambda x: x.get("ended_at") or x.get("archived_at") or "", reverse=True)
+    return rows[:150]
+
+
+@api.get("/bills/by-invoice/{invoice_no}")
+async def get_bill_by_invoice(invoice_no: str, user=Depends(require_permission("view_sessions"))):
+    current = await db.sessions.find_one({"invoice_no": invoice_no, "status": "completed"}, {"_id": 0})
+    if current:
+        current["bill_status"] = "Current"
+        current["is_current"] = True
+        return current
+    archived = await db.bill_versions.find_one({"invoice_no": invoice_no}, {"_id": 0})
+    if archived:
+        archived["bill_status"] = "Superseded"
+        archived["is_current"] = False
+        return archived
+    raise HTTPException(status_code=404, detail="Bill not found")
+
+
+@api.get("/bills/snack-options")
+async def bill_snack_options(user=Depends(require_permission("view_sessions"))):
+    """Return the current snack catalogue for bill revision selection."""
+    snacks = await db.snacks.find(
+        {"stock_quantity": {"$gt": 0}},
+        {"_id": 0, "id": 1, "name": 1, "category": 1, "price": 1, "stock_quantity": 1},
+    ).sort("category", 1).to_list(500)
+    return snacks
+
+
+@api.get("/bills/credit-customers")
+async def bill_credit_customers(search: str = Query(default="", max_length=100), user=Depends(require_permission("sessions_end"))):
+    query = {"status": {"$ne": "deleted"}}
+    if search.strip():
+        escaped = re.escape(search.strip())
+        query["$or"] = [
+            {"name": {"$regex": escaped, "$options": "i"}},
+            {"mobile": {"$regex": escaped, "$options": "i"}},
+            {"customer_code": {"$regex": escaped, "$options": "i"}},
+        ]
+    rows = await db.customers.find(
+        query, {"_id": 0, "id": 1, "name": 1, "mobile": 1, "customer_code": 1}
+    ).sort("name", 1).limit(50).to_list(50)
+    return rows
+
+
+@api.get("/bills/{invoice_no}/revision-options")
+async def bill_revision_options(invoice_no: str, user=Depends(require_permission("view_sessions"))):
+    current = await db.sessions.find_one({"invoice_no": invoice_no, "status": "completed"}, {"_id": 0})
+    if not current:
+        raise HTTPException(status_code=404, detail="Current bill not found")
+    if current.get("billing_type") == "membership":
+        raise HTTPException(status_code=400, detail="Membership bills cannot be revised through this screen yet.")
+    pricing = await _get_game_pricing()
+    game_type = _game_type(current)
+    player_count = int(current.get("player_count") or 2)
+    game_config = (pricing.get("game_configs") or {}).get(game_type) or {}
+    fixed_config = game_config.get("fixed_duration") or {}
+    enabled_modes = game_config.get("enabled_modes") or []
+    durations = fixed_config.get("durations", []) if "fixed_duration" in enabled_modes else []
+    prices = (fixed_config.get("prices") or {}).get(str(player_count), {})
+    fixed_options = [
+        {"duration_minutes": int(duration), "amount": round(float(prices.get(str(duration), 0) or 0), 2)}
+        for duration in durations
+        if str(duration) in prices and float(prices.get(str(duration), 0) or 0) > 0
+    ]
+    rate_per_minute = float(current.get("rate_used") or 0) / 60.0
+    if rate_per_minute <= 0:
+        rate_per_minute = _time_based_rate(game_type, player_count, pricing)
+    return {
+        "game_type": game_type,
+        "player_count": player_count,
+        "fixed_options": fixed_options,
+        "custom_rate_per_minute": round(rate_per_minute, 4),
+        "current_duration_minutes": int(current.get("duration_minutes") or 0),
+    }
+
+
+@api.post("/bills/{invoice_no}/revise")
+async def revise_bill(invoice_no: str, body: BillRevisionRequest, user=Depends(require_permission("sessions_end"))):
+    current = await db.sessions.find_one({"invoice_no": invoice_no, "status": "completed"}, {"_id": 0})
+    if not current:
+        raise HTTPException(status_code=404, detail="Current bill not found. Only the latest bill can be edited.")
+    if current.get("billing_type") == "membership":
+        raise HTTPException(status_code=400, detail="Membership bills cannot be revised through this screen yet.")
+
+    fixed_minutes = int(body.fixed_duration_minutes or 0)
+    custom_minutes = int(body.custom_time_minutes or body.add_minutes or 0)
+    if fixed_minutes < 0 or custom_minutes < 0 or fixed_minutes > 1440 or custom_minutes > 1440:
+        raise HTTPException(status_code=400, detail="Additional time must be between 0 and 1440 minutes.")
+
+    pricing = await _get_game_pricing()
+    game_type = _game_type(current)
+    player_count = int(current.get("player_count") or 2)
+    game_config = (pricing.get("game_configs") or {}).get(game_type) or {}
+    fixed_config = game_config.get("fixed_duration") or {}
+    enabled_modes = game_config.get("enabled_modes") or []
+    fixed_price = 0.0
+    if fixed_minutes:
+        if "fixed_duration" not in enabled_modes or fixed_minutes not in [int(x) for x in fixed_config.get("durations", [])]:
+            raise HTTPException(status_code=400, detail="Selected fixed duration is not configured for this game.")
+        fixed_price = _fixed_block_price(game_type, player_count, fixed_minutes, pricing)
+        if fixed_price <= 0:
+            raise HTTPException(status_code=400, detail="No price is configured for the selected fixed duration.")
+
+    custom_rate_per_minute = float(current.get("rate_used") or 0) / 60.0
+    if custom_rate_per_minute <= 0:
+        custom_rate_per_minute = _time_based_rate(game_type, player_count, pricing)
+    custom_time_amount = round(custom_minutes * custom_rate_per_minute, 2)
+
+    old_snapshot = dict(current)
+    old_snapshot.pop("_id", None)
+    old_snapshot.update({"archived_at": iso(now_utc()), "superseded_by": None, "bill_status": "Superseded"})
+
+    revised = dict(current)
+    revised.pop("_id", None)
+    revised_invoice = await _next_session_invoice_number()
+    snacks = [dict(x) for x in (body.snacks if body.snacks is not None else current.get("snacks", []))]
+    snacks_amount = round(sum(float(x.get("subtotal", float(x.get("price", 0)) * int(x.get("quantity", 1)))) for x in snacks), 2)
+
+    added_minutes = fixed_minutes + custom_minutes
+    added_seconds = added_minutes * 60
+    duration_seconds = int(current.get("duration_seconds") or int(current.get("duration_minutes", 0)) * 60) + added_seconds
+    duration_minutes = int(duration_seconds // 60)
+    fixed_price = round(fixed_price, 2)
+    added_time_amount = round(fixed_price + custom_time_amount, 2)
+    table_amount_before_custom = round(float(current.get("table_amount") or 0) + added_time_amount, 2)
+    rd_amount = float(current.get("rd_amount") or 0)
+    hh_discount = float(current.get("happy_hour_discount_amount") or 0)
+    net_table = max(0.0, round(table_amount_before_custom - hh_discount, 2))
+    table_amount = round(table_amount_before_custom + float(body.custom_amount), 2)
+    net_table = round(net_table + float(body.custom_amount), 2)
+    subtotal = round(net_table + rd_amount + snacks_amount - float(current.get("discount") or 0), 2)
+    tax_percent = float(current.get("tax_percent") or 0)
+    tax_amount = round(max(0, subtotal) * tax_percent / 100, 2)
+    grand_exact = round(max(0, subtotal) + tax_amount, 2)
+    grand_total = int(round(grand_exact))
+
+    additions = list(current.get("revision_additions") or [])
+    if fixed_minutes:
+        additions.append({"kind": "fixed_time", "label": f"Additional fixed time ({fixed_minutes} min)", "duration_minutes": fixed_minutes, "amount": fixed_price})
+    if custom_minutes:
+        additions.append({"kind": "custom_time", "label": f"Additional custom time ({custom_minutes} min)", "duration_minutes": custom_minutes, "rate_per_minute": round(custom_rate_per_minute, 4), "amount": custom_time_amount})
+    if float(body.custom_amount):
+        additions.append({"kind": "custom_charge", "label": body.custom_note.strip() or "Additional charge", "amount": round(float(body.custom_amount), 2)})
+
+    revised.update({
+        "invoice_no": revised_invoice, "snacks": snacks, "snacks_amount": snacks_amount,
+        "duration_seconds": duration_seconds, "duration_minutes": duration_minutes,
+        "table_amount": table_amount, "net_table_amount": net_table,
+        "tax_amount": tax_amount, "grand_total_exact": grand_exact, "grand_total": grand_total,
+        "bill_revision": int(current.get("bill_revision", 0)) + 1,
+        "previous_invoice_no": invoice_no,
+        "revision_additions": additions,
+        "last_revision_addition": {
+            "fixed_duration_minutes": fixed_minutes,
+            "fixed_duration_amount": fixed_price,
+            "custom_time_minutes": custom_minutes,
+            "custom_time_rate_per_minute": round(custom_rate_per_minute, 4),
+            "custom_time_amount": custom_time_amount,
+            "custom_charge_amount": round(float(body.custom_amount), 2),
+            "custom_charge_note": body.custom_note.strip(),
+        },
+        "custom_bill_note": body.custom_note.strip(),
+        "custom_bill_amount": round(float(body.custom_amount), 2),
+        "revised_at": iso(now_utc()), "revised_by": user.get("id"), "revised_by_name": user.get("name", ""),
+    })
+    old_snapshot["superseded_by"] = revised_invoice
+    old_snapshot["bill_revision"] = int(current.get("bill_revision", 0))
+
+    # Collect only the incremental difference. Existing payment rows and amounts
+    # are immutable; the new collection is recorded separately.
+    old_total = round(float(current.get("grand_total", 0) or 0), 2)
+    additional_due = round(max(0.0, grand_total - old_total), 2)
+    payment_method = body.additional_payment_method
+    if additional_due > 0.005 and not payment_method:
+        raise HTTPException(status_code=400, detail="Select how the additional amount will be paid.")
+    if payment_method == "credit" and not body.credit_customer_id:
+        raise HTTPException(status_code=400, detail="Select an existing Credit Management customer.")
+    if payment_method != "credit" and body.credit_customer_id:
+        raise HTTPException(status_code=400, detail="A credit customer is only required when Credit is selected.")
+
+    now_value = iso(now_utc())
+    new_payment = None
+    credit_invoice_id = None
+    credit_reference = None
+    credit_customer_name = None
+    credit_remaining = 0.0
+    advance_applied_amount = 0.0
+
+    async with await client.start_session() as mongo_session:
+        async with mongo_session.start_transaction():
+            latest = await db.sessions.find_one(
+                {"id": current["id"], "invoice_no": invoice_no, "status": "completed"},
+                {"_id": 0}, session=mongo_session,
+            )
+            if not latest:
+                raise HTTPException(status_code=409, detail="This bill was already revised. Reload the latest bill.")
+
+            if additional_due > 0.005 and payment_method == "credit":
+                customer = await _khata_customer_or_404(body.credit_customer_id, mongo_session)
+                credit_invoice_id = str(uuid.uuid4())
+                credit_reference = _khata_ref("CRD")
+                credit_paise = _money_to_paise(additional_due)
+                credit_invoice = {
+                    "id": credit_invoice_id,
+                    "credit_reference": credit_reference,
+                    "customer_id": body.credit_customer_id,
+                    "bill_revision_invoice_no": revised_invoice,
+                    "source_type": "bill_revision",
+                    "source_invoice_no": revised_invoice,
+                    # Do not set session_id: customer_credit_invoices has a
+                    # unique partial index on session_id and a session may have
+                    # more than one bill-revision credit entry.
+                    "source_session_id": current["id"],
+                    "session_game_type": current.get("game_type"),
+                    "table_number": current.get("table_number"),
+                    "customer_name_at_time": customer.get("name", ""),
+                    "amount_paise": credit_paise,
+                    "remaining_paise": credit_paise,
+                    "status": "open",
+                    "idempotency_key": f"bill-revision:{revised_invoice}",
+                    "created_at": now_value,
+                    "created_by": user.get("id"),
+                    "created_by_name": user.get("name", ""),
+                }
+                await db.customer_credit_invoices.insert_one(credit_invoice, session=mongo_session)
+                await db.customer_ledger.insert_one({
+                    "id": str(uuid.uuid4()),
+                    "transaction_id": credit_reference,
+                    "customer_id": body.credit_customer_id,
+                    "type": "credit_add",
+                    "amount_paise": credit_paise,
+                    "invoice_id": credit_invoice_id,
+                    "bill_revision_invoice_no": revised_invoice,
+                    "session_id": current["id"],
+                    "table_number": current.get("table_number"),
+                    "game_type": current.get("game_type"),
+                    "sequence": 1,
+                    "created_at": now_value,
+                    "created_by": user.get("id"),
+                    "created_by_name": user.get("name", ""),
+                }, session=mongo_session)
+                advance_applied_paise = await _khata_apply_advance_to_invoice(
+                    body.credit_customer_id, credit_invoice_id, credit_paise, user, mongo_session,
+                    session_id=current["id"], table_number=current.get("table_number"),
+                    game_type=current.get("game_type"), created_at=now_utc(),
+                )
+                advance_applied_amount = _paise_to_money(advance_applied_paise)
+                invoice_after = await db.customer_credit_invoices.find_one(
+                    {"id": credit_invoice_id}, {"_id": 0, "remaining_paise": 1}, session=mongo_session
+                )
+                credit_remaining = _paise_to_money((invoice_after or {}).get("remaining_paise", credit_paise))
+                credit_customer_name = customer.get("name", "")
+                revised["credit_customer_id"] = body.credit_customer_id
+                revised["credit_customer_name"] = credit_customer_name
+                revised["credit_invoice_id"] = credit_invoice_id
+                revised["credit_reference"] = credit_reference
+                revised["credit_remaining"] = round(float(revised.get("credit_remaining", 0) or 0) + credit_remaining, 2)
+                revised["revision_credit_entries"] = list(current.get("revision_credit_entries") or []) + [{
+                    "invoice_id": credit_invoice_id,
+                    "credit_reference": credit_reference,
+                    "customer_id": body.credit_customer_id,
+                    "customer_name": credit_customer_name,
+                    "amount": additional_due,
+                    "remaining": credit_remaining,
+                    "invoice_no": revised_invoice,
+                }]
+                await _khata_refresh_account(body.credit_customer_id, mongo_session)
+
+            elif additional_due > 0.005:
+                new_payment = {
+                    "id": str(uuid.uuid4()),
+                    "session_id": current["id"],
+                    "invoice_no": revised_invoice,
+                    "amount": additional_due,
+                    "method": payment_method,
+                    "notes": f"Additional payment for revised bill {revised_invoice}",
+                    "table_number": current.get("table_number"),
+                    "customer_name": current.get("customer_name") or "",
+                    "created_at": now_value,
+                    "source_type": "bill_revision_payment",
+                    "source_id": revised_invoice,
+                }
+                await db.payments.insert_one(new_payment, session=mongo_session)
+
+            existing_breakdown = [dict(p) for p in (current.get("payments") or [])]
+            if additional_due > 0.005:
+                # Keep one visible row per method/customer while retaining each
+                # actual cash transaction separately in db.payments.
+                merge_target = next((p for p in existing_breakdown
+                    if str(p.get("method", "")).lower() == payment_method
+                    and (payment_method != "credit" or p.get("credit_customer_id") == body.credit_customer_id)), None)
+                if merge_target:
+                    merge_target["amount"] = round(float(merge_target.get("amount", 0) or 0) + additional_due, 2)
+                    merge_target["source"] = "combined"
+                else:
+                    existing_breakdown.append({
+                        "method": payment_method,
+                        "amount": additional_due,
+                        "source": "bill_revision",
+                        "invoice_no": revised_invoice,
+                        "credit_customer_id": body.credit_customer_id if payment_method == "credit" else None,
+                        "credit_customer_name": credit_customer_name if payment_method == "credit" else None,
+                        "credit_reference": credit_reference if payment_method == "credit" else None,
+                    })
+            methods = {str(p.get("method", "")).lower() for p in existing_breakdown if float(p.get("amount", 0) or 0) > 0}
+            revised["payment_method"] = "split" if len(methods) > 1 else (next(iter(methods)) if methods else None)
+            revised["payments"] = existing_breakdown
+            previous_cash_received = float(current.get("payment_received_amount", 0) or 0)
+            if "payment_received_amount" not in current:
+                previous_cash_received = sum(float(p.get("amount", 0) or 0) for p in (current.get("payments") or []) if str(p.get("method", "")).lower() != "credit")
+            actual_received = round(previous_cash_received + (additional_due if payment_method and payment_method != "credit" else 0), 2)
+            revised["payment_received_amount"] = actual_received
+            revised["advance_applied"] = round(float(current.get("advance_applied", 0) or 0) + advance_applied_amount, 2)
+            revised["credit_amount"] = round(float(current.get("credit_amount", 0) or 0) + (additional_due if payment_method == "credit" else 0), 2)
+            revised["payment_status"] = (
+                "paid" if actual_received + float(revised.get("advance_applied", 0) or 0) >= grand_total - 0.005
+                else ("partially_paid" if actual_received > 0 or float(revised.get("advance_applied", 0) or 0) > 0 else ("on_credit" if float(revised.get("credit_remaining", 0) or 0) > 0 else "unpaid"))
+            )
+            revised["additional_payment_method"] = payment_method
+            revised["additional_payment_amount"] = additional_due
+            revised["revision_payment_recorded_at"] = now_value
+
+            # Snapshot, session update and new payment/credit ledger writes commit together.
+            await db.bill_versions.insert_one(old_snapshot, session=mongo_session)
+            update_result = await db.sessions.update_one(
+                {"id": current["id"], "invoice_no": invoice_no, "status": "completed"},
+                {"$set": {k: v for k, v in revised.items() if k != "id"}},
+                session=mongo_session,
+            )
+            if update_result.modified_count != 1:
+                raise HTTPException(status_code=409, detail="This bill was already revised. Reload the latest bill.")
+            await db.payments.update_many(
+                {"session_id": current["id"], "source_type": {"$ne": "customer_credit_payment"}},
+                {"$set": {"invoice_no": revised_invoice, "revised_at": revised["revised_at"]}},
+                session=mongo_session,
+            )
+
+    await invalidate_app_cache_namespace("financial_reports")
+    if payment_method == "credit" and body.credit_customer_id:
+        await invalidate_app_cache_namespace("credit")
+    result = await db.sessions.find_one({"id": current["id"]}, {"_id": 0})
+    result["additional_due"] = additional_due
+    result["additional_payment_method"] = payment_method
+    result["credit_remaining"] = credit_remaining
+    return result
+
+class BillPaymentCorrectionRequest(BaseModel):
+    scope: Literal["whole_bill", "payment_row"]
+    payment_id: Optional[str] = None
+    new_method: Literal["cash", "upi", "card", "bank", "credit"]
+    credit_customer_id: Optional[str] = None
+    reason: str = Field(default="", max_length=500)
+
+
+@api.get("/bills/{invoice_no}/payment-correction-options")
+async def bill_payment_correction_options(
+    invoice_no: str,
+    user=Depends(require_permission("view_sessions")),
+):
+    current = await db.sessions.find_one(
+        {"invoice_no": invoice_no, "status": "completed"}, {"_id": 0, "id": 1}
+    )
+    if not current:
+        raise HTTPException(status_code=404, detail="Current bill not found. Reload the latest bill.")
+    rows = await db.payments.find(
+        {"session_id": current["id"], "source_type": {"$ne": "customer_credit_payment"}},
+        {"_id": 0, "id": 1, "method": 1, "amount": 1, "source_type": 1},
+    ).sort("created_at", 1).to_list(1000)
+    return {"payments": rows}
+
+
+@api.post("/bills/{invoice_no}/correct-payment")
+async def correct_bill_payment(
+    invoice_no: str,
+    body: BillPaymentCorrectionRequest,
+    user=Depends(require_permission("sessions_end")),
+):
+    """Reclassify an existing bill payment without recording a new collection.
+
+    Cash/UPI/card/bank reclassification is supported here. Credit transitions
+    are deliberately rejected until the associated Khata invoice and repayment
+    allocation can be reconciled safely; changing only the payment method would
+    corrupt the customer's outstanding balance.
+    """
+    if body.new_method == "credit" or body.credit_customer_id:
+        raise HTTPException(
+            status_code=409,
+            detail="Customer Credit corrections require Khata ledger reconciliation and are not enabled in this correction endpoint yet.",
+        )
+    current = await db.sessions.find_one(
+        {"invoice_no": invoice_no, "status": "completed"}, {"_id": 0}
+    )
+    if not current:
+        raise HTTPException(status_code=404, detail="Current bill not found. Reload the latest bill.")
+
+    payment_rows = await db.payments.find(
+        {"session_id": current["id"], "source_type": {"$ne": "customer_credit_payment"}},
+        {"_id": 0},
+    ).sort("created_at", 1).to_list(1000)
+    if not payment_rows:
+        raise HTTPException(status_code=409, detail="No collected payment rows were found for this bill.")
+
+    if body.scope == "payment_row":
+        if not body.payment_id:
+            raise HTTPException(status_code=400, detail="Select a payment row to correct.")
+        selected_rows = [row for row in payment_rows if row.get("id") == body.payment_id]
+        if not selected_rows:
+            raise HTTPException(status_code=404, detail="Payment row not found on this bill.")
+    else:
+        if body.payment_id:
+            raise HTTPException(status_code=400, detail="Do not send payment_id when correcting the whole bill.")
+        selected_rows = payment_rows
+
+    # Never silently turn a credit balance into collected money or vice versa.
+    # This guard also catches mixed split bills where some amount is already on Khata.
+    if any(str(row.get("method") or "").lower() == "credit" for row in selected_rows):
+        raise HTTPException(status_code=409, detail="This payment is Customer Credit. Correct it through the Khata-aware correction flow.")
+
+    selected_ids = {row["id"] for row in selected_rows}
+    now_value = iso(now_utc())
+    correction = {
+        "id": str(uuid.uuid4()),
+        "scope": body.scope,
+        "payment_ids": list(selected_ids),
+        "from_methods": sorted({str(row.get("method") or "cash").lower() for row in selected_rows}),
+        "to_method": body.new_method,
+        "amount": round(sum(float(row.get("amount") or 0) for row in selected_rows), 2),
+        "reason": body.reason.strip(),
+        "corrected_at": now_value,
+        "corrected_by": user.get("id"),
+        "corrected_by_name": user.get("name", ""),
+    }
+
+    async with await client.start_session() as mongo_session:
+        async with mongo_session.start_transaction():
+            latest = await db.sessions.find_one(
+                {"id": current["id"], "invoice_no": invoice_no, "status": "completed"},
+                {"_id": 0}, session=mongo_session,
+            )
+            if not latest:
+                raise HTTPException(status_code=409, detail="Bill changed while correcting payment. Reload and try again.")
+            live_rows = await db.payments.find(
+                {"id": {"$in": list(selected_ids)}, "session_id": current["id"]},
+                {"_id": 0}, session=mongo_session,
+            ).to_list(1000)
+            if len(live_rows) != len(selected_ids):
+                raise HTTPException(status_code=409, detail="Payment rows changed. Reload the bill before correcting it.")
+            if any(str(row.get("method") or "").lower() == "credit" for row in live_rows):
+                raise HTTPException(status_code=409, detail="Customer Credit rows cannot be reclassified as collected payments.")
+
+            await db.payments.update_many(
+                {"id": {"$in": list(selected_ids)}, "session_id": current["id"]},
+                {"$set": {"method": body.new_method, "corrected_at": now_value,
+                          "corrected_by": user.get("id"), "correction_id": correction["id"]}},
+                session=mongo_session,
+            )
+
+            # Rebuild the session's visible split-payment breakdown from the
+            # authoritative payment documents, retaining any existing credit rows.
+            all_live_rows = await db.payments.find(
+                {"session_id": current["id"], "source_type": {"$ne": "customer_credit_payment"}},
+                {"_id": 0}, session=mongo_session,
+            ).to_list(1000)
+            totals = {}
+            for row in all_live_rows:
+                method = str(row.get("method") or "cash").lower()
+                totals[method] = round(totals.get(method, 0.0) + float(row.get("amount") or 0), 2)
+            credit_rows = [dict(row) for row in (latest.get("payments") or [])
+                           if str(row.get("method") or "").lower() == "credit"]
+            breakdown = [{"method": method, "amount": amount} for method, amount in totals.items() if amount > 0.005]
+            breakdown.extend(credit_rows)
+            methods = {str(row.get("method") or "").lower() for row in breakdown if float(row.get("amount") or 0) > 0.005}
+            primary_method = "split" if len(methods) > 1 else (next(iter(methods)) if methods else None)
+            await db.sessions.update_one(
+                {"id": current["id"], "invoice_no": invoice_no, "status": "completed"},
+                {"$set": {"payments": breakdown, "payment_method": primary_method,
+                          "payment_corrections": list(latest.get("payment_corrections") or []) + [correction]}},
+                session=mongo_session,
+            )
+
+    await invalidate_app_cache_namespace("financial_reports")
+    # Dashboard caches are maintained separately from the shared app cache.
+    if redis_client is not None:
+        try:
+            await redis_client.delete(
+                f"sadda_adda:dashboard:{db.name}:stats",
+                f"sadda_adda:dashboard:{db.name}:charts",
+                f"sadda_adda:dashboard:{db.name}:recent",
+            )
+        except Exception:
+            logger.warning("Dashboard cache invalidation failed after payment correction", exc_info=True)
+    result = await db.sessions.find_one({"id": current["id"]}, {"_id": 0})
+    return {"success": True, "correction": correction, "bill": result}
+
+
 # ---- Reports ----
 @api.get("/reports")
 async def reports(
@@ -9669,6 +10454,8 @@ async def on_startup():
     await db.customer_ledger.create_index([("customer_id", 1), ("created_at", -1)], name="idx_customer_ledger_customer_date")
     await db.timer_alerts.create_index("timer_block_id", unique=True)
     await db.timer_alerts.create_index("created_at")
+    await db.push_subscriptions.create_index("endpoint", unique=True, name="idx_push_subscriptions_endpoint")
+    await db.push_subscriptions.create_index("user_id", name="idx_push_subscriptions_user")
     await db.sessions.create_index(
         [("status", 1), ("session_ended_alert_sent", 1), ("ended_at", 1)],
         name="idx_recent_session_end_alerts",

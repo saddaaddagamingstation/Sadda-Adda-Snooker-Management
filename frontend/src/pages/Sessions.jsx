@@ -536,7 +536,11 @@ export default function Sessions() {
     if (!canResume) return;
     try {
       await api.post(`/sessions/${session.id}/timer/continue`);
-      toast.success("Count-up timer started · ₹5 per minute");
+      const rateRow = session.pricing_snapshot?.game_configs?.[session.game_type]?.time_based?.players?.[String(session.player_count || (session.game_type === "ps5" ? 1 : 2))] || {};
+      const rateLabel = rateRow.billing_unit === "hour"
+        ? `${inr(rateRow.per_hour || 0)}/hour`
+        : `${inr(rateRow.per_minute || 0)}/minute`; 
+      toast.success(`Count-up timer started · ${rateLabel}`);
       dismissedTimerPromptIdsRef.current.add(session.id);
       setTimerPromptTargets((current) => current.filter((x) => x.id !== session.id));
       await load();
@@ -893,7 +897,7 @@ export default function Sessions() {
                 </div>
                 <div className="text-right">
                   <div className="text-xs uppercase tracking-wider text-gray-500">
-                    {s.billing_type === "membership" ? "Daily time left" : s.game_timer_enabled ? (s.timer_mode === "countdown" ? "Time remaining" : s.timer_mode === "awaiting_decision" ? "Timer finished" : "Extra time") : "Elapsed"}
+                    {s.billing_type === "membership" ? "Daily time left" : s.game_timer_enabled ? (s.timer_mode === "countdown" ? "Time remaining" : s.timer_mode === "awaiting_decision" ? "Timer finished" : "Elapsed time") : "Elapsed"}
                   </div>
                   <div className={`text-3xl font-mono font-bold ${timerColor?.text || "text-amber-300"}`}>
                     {s.billing_type === "membership" ? `${String(Math.floor(membershipRemaining / 60)).padStart(2, "0")}:${String(membershipRemaining % 60).padStart(2, "0")}` : timerDisplay}
@@ -1099,17 +1103,40 @@ export default function Sessions() {
                     <p className="text-sm text-gray-300">
                       The selected time has ended. Billing for this block is frozen. Ask the customer whether they want to stop or continue.
                     </p>
-                    <div className="grid grid-cols-2 gap-3">
-                      {canExtend && <button onClick={() => extendTimer(sessionTimerPromptTarget, 30)} className="h-11 rounded-xl bg-green-700 hover:bg-green-800 text-white font-semibold">
-                        Add 30 min
-                      </button>}
-                      {canExtend && <button onClick={() => extendTimer(sessionTimerPromptTarget, 60)} className="h-11 rounded-xl bg-green-700 hover:bg-green-800 text-white font-semibold">
-                        Add 60 min
-                      </button>}
-                    </div>
-                    {canResume && sessionTimerPromptTarget.game_type !== "pool" && sessionTimerPromptTarget.game_type !== "ps5" && (
+                    {canExtend && (() => {
+                      const game = sessionTimerPromptTarget.game_type;
+                      const playerCount = Number(sessionTimerPromptTarget.player_count || (game === "ps5" ? 1 : 2));
+                      const pricing = sessionTimerPromptTarget.pricing_snapshot || {};
+                      const fixed = pricing.game_configs?.[game]?.fixed_duration || {};
+                      const configured = fixed.durations;
+                      const fallback = game === "ps5" ? [30, 60, 90, 120] : [30, 60];
+                      const durations = (Array.isArray(configured) && configured.length ? configured : fallback)
+                        .map(Number).filter((value) => Number.isInteger(value) && value > 0).sort((a, b) => a - b);
+                      const fixedPrice = (minutes) => {
+                        const matrixPrice = fixed.prices?.[String(playerCount)]?.[String(minutes)];
+                        if (matrixPrice !== undefined && matrixPrice !== null) return Number(matrixPrice);
+                        if (game === "ps5") {
+                          const legacy = pricing.ps5 || {};
+                          const half = Number(legacy.package_30?.[String(playerCount)] || 0);
+                          const hour = Number(legacy.package_60?.[String(playerCount)] || 0);
+                          return Math.floor(minutes / 60) * hour + (minutes % 60 === 30 ? half : 0);
+                        }
+                        if (game === "pool") return minutes === 60 ? Number(pricing.pool?.package_60 || 0) : Number(pricing.pool?.package_30 || 0);
+                        return null;
+                      };
+                      return <div className="grid grid-cols-2 gap-3">
+                        {durations.map((minutes) => <button key={minutes} onClick={() => extendTimer(sessionTimerPromptTarget, minutes)} className="min-h-11 rounded-xl bg-green-700 hover:bg-green-800 text-white font-semibold px-2 py-2">
+                          <span className="block">Add {minutes >= 60 && minutes % 60 === 0 ? `${minutes / 60} ${minutes === 60 ? "hour" : "hours"}` : `${minutes} min`}</span>
+                          {fixedPrice(minutes) !== null && <span className="block text-xs text-green-100/80">{inr(fixedPrice(minutes))}</span>}
+                        </button>)}
+                      </div>;
+                    })()}
+                    {canResume && (
                       <button onClick={() => continueTimer(sessionTimerPromptTarget)} className="w-full h-11 rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-200 font-semibold">
-                        Continue normally · ₹5/min
+                        Continue normally · {(() => {
+                          const row = sessionTimerPromptTarget.pricing_snapshot?.game_configs?.[sessionTimerPromptTarget.game_type]?.time_based?.players?.[String(sessionTimerPromptTarget.player_count || (sessionTimerPromptTarget.game_type === "ps5" ? 1 : 2))] || {};
+                          return row.billing_unit === "hour" ? `${inr(row.per_hour || 0)}/hour` : `${inr(row.per_minute || 0)}/minute`;
+                        })()}
                       </button>
                     )}
                     {canEnd && <button onClick={() => endExpiredTimer(sessionTimerPromptTarget)} className="w-full h-11 rounded-xl bg-red-900/50 hover:bg-red-900/70 border border-red-800 text-red-100 font-semibold">

@@ -11,7 +11,7 @@ import {
 import { jsPDF } from "jspdf";
 
 export default function Bill() {
-  const { id } = useParams();
+  const { id, invoice_no } = useParams();
   const navigate = useNavigate();
   const location = useLocation();
   const autoDownloadTriggered = useRef(false);
@@ -22,12 +22,18 @@ export default function Bill() {
   const [customerPhone, setCustomerPhone] = useState("");
 
   useEffect(() => {
-    api.get(`/sessions/${id}`).then((r) => setS(r.data));
+    const billRequest = invoice_no
+      ? api.get(`/bills/by-invoice/${encodeURIComponent(invoice_no)}`)
+      : api.get(`/sessions/${id}`);
+    billRequest.then((r) => setS(r.data)).catch((error) => {
+      console.error("Invoice could not be loaded:", error);
+      setS(null);
+    });
     api
       .get("/club")
       .then((r) => setClub(r.data.name))
       .catch(() => {});
-  }, [id]);
+  }, [id, invoice_no]);
 
   useEffect(() => {
     if (!s || !location.state?.autoDownload || autoDownloadTriggered.current) {
@@ -259,6 +265,23 @@ export default function Bill() {
         .filter((payment) => String(payment.method || "").toLowerCase() !== "credit")
         .reduce((total, payment) => total + Number(payment.amount || 0), 0),
   );
+  // Preserve actual money received. A revised invoice can have a higher
+  // grand total than the original payment, so never label it fully paid merely
+  // because the original session was marked as paid.
+  const regularAmountPaid = Number(
+    s.payment_received_amount ??
+      (s.payments || [])
+        .filter((payment) => String(payment.method || "").toLowerCase() !== "credit")
+        .reduce((total, payment) => total + Number(payment.amount || 0), 0),
+  );
+  const appliedCustomerAdvance = Number(s.advance_applied || 0);
+  const regularOutstanding = Math.max(0, Number(s.grand_total || 0) - regularAmountPaid - appliedCustomerAdvance);
+  const regularPaymentStatus =
+    regularOutstanding <= 0.005
+      ? "Paid"
+      : regularAmountPaid > 0
+        ? "Partially Paid"
+        : "Unpaid";
   const creditPaymentStatus = creditRemainingAmount > 0
     ? amountPaidAtCheckout > 0 ? "Partially Paid · Remaining on Credit" : "Added to Credit"
     : "Paid";
@@ -273,7 +296,7 @@ export default function Bill() {
     : 0;
 
   const downloadInvoicePdf = async () => {
-    const invoiceNumber = String(s.invoice_no || id).replace(
+    const invoiceNumber = String(s.invoice_no || invoice_no || id).replace(
       /[^a-zA-Z0-9_-]/g,
       "_",
     );
@@ -530,6 +553,10 @@ export default function Bill() {
 
       // Totals and payment details
       summaryRow("Table Charge", moneyText(tableChargeDisplay));
+      (s.revision_additions || []).forEach((addition) => {
+        const durationLabel = addition.duration_minutes ? ` · ${addition.duration_minutes} min` : "";
+        summaryRow(`${addition.label || "Bill revision addition"}${durationLabel} (included above)`, moneyText(addition.amount || 0));
+      });
       if (s.rd_selected) summaryRow("R.D. Add-on", moneyText(rdAmount));
       summaryRow("Snacks Total", moneyText(s.snacks_amount));
       if (happyHourDiscount > 0) {
@@ -541,15 +568,26 @@ export default function Bill() {
         y += 2;
         line();
         sectionTitle("Payment Details");
-        if (s.billing_type === "credit" && creditRemainingAmount > 0) {
+        if (creditRemainingAmount > 0) {
           summaryRow("Added to Customer Credit", moneyText(creditRemainingAmount), [160, 105, 25], true);
         }
         (s.payments || [])
-          .filter((payment) => s.billing_type !== "credit" || String(payment.method || "").toLowerCase() !== "credit")
+          .filter((payment) => String(payment.method || "").toLowerCase() !== "credit")
           .forEach((payment) => {
             summaryRow(`Amount Paid (${String(payment.method || "Payment").toUpperCase()})`, moneyText(payment.amount));
           });
-        summaryRow("Status", s.billing_type === "credit" ? creditPaymentStatus : "Paid", creditRemainingAmount > 0 ? [160, 105, 25] : [20, 125, 67], true);
+        if (s.billing_type !== "credit") {
+          summaryRow("Outstanding Balance", moneyText(regularOutstanding), regularOutstanding > 0.005 ? [190, 115, 30] : [20, 125, 67], true);
+        }
+        const displayedPaymentStatus = creditRemainingAmount > 0
+          ? (regularAmountPaid > 0 ? "Partially Paid · Remaining on Credit" : "Added to Credit")
+          : regularPaymentStatus;
+        summaryRow(
+          "Status",
+          displayedPaymentStatus,
+          creditRemainingAmount > 0 ? [160, 105, 25] : (regularOutstanding > 0.005 ? [190, 115, 30] : [20, 125, 67]),
+          true,
+        );
       }
       if (s.payment_notes) summaryRow("Payment Note", s.payment_notes);
       if (s.ended_by_name) summaryRow("Processed By", s.ended_by_name);
@@ -936,6 +974,12 @@ export default function Bill() {
           <div data-testid="bill-table-charge">
             <Row label="Table Charge" value={inr(tableChargeDisplay)} />
           </div>
+          {(s.revision_additions || []).map((addition, index) => (
+            <div key={`${addition.kind || "addition"}-${index}`} className="pl-3 text-xs text-gray-500 flex items-center justify-between gap-3">
+              <span>{addition.label || "Bill revision addition"}{addition.duration_minutes ? ` · ${addition.duration_minutes} min` : ""} <span className="text-gray-600">(included in table charge)</span></span>
+              <span className="font-mono shrink-0">{inr(addition.amount || 0)}</span>
+            </div>
+          ))}
           {s.rd_selected && (
             <div data-testid="bill-rd-charge">
               <Row label="R.D. Add-on" value={inr(rdAmount)} />
@@ -957,14 +1001,14 @@ export default function Bill() {
               Payment Details
             </div>
             <div className="space-y-1.5 text-sm">
-              {s.billing_type === "credit" && creditRemainingAmount > 0 && (
+              {creditRemainingAmount > 0 && (
                 <div className="flex items-center justify-between">
                   <span className="text-amber-300 uppercase tracking-wider text-xs font-bold">Added to Customer Credit</span>
                   <span className="font-mono text-amber-300">{inr(creditRemainingAmount)}</span>
                 </div>
               )}
               {(s.payments || [])
-                .filter((p) => s.billing_type !== "credit" || String(p.method || "").toLowerCase() !== "credit")
+                .filter((p) => String(p.method || "").toLowerCase() !== "credit")
                 .map((p, i) => (
                 <div key={i} className="flex items-center justify-between">
                   <span className="text-gray-300 uppercase tracking-wider text-xs font-bold">
@@ -973,12 +1017,24 @@ export default function Bill() {
                   <span className="font-mono">{inr(p.amount)}</span>
                 </div>
               ))}
+              {s.billing_type !== "credit" && (
+                <div className="flex items-center justify-between pt-2 mt-2 border-t border-[#262626]">
+                  <span className="text-gray-400 uppercase tracking-wider text-xs font-bold">
+                    Outstanding Balance
+                  </span>
+                  <span className={`font-mono font-bold ${regularOutstanding > 0.005 ? "text-amber-300" : "text-green-400"}`}>
+                    {inr(regularOutstanding)}
+                  </span>
+                </div>
+              )}
               <div className="flex items-center justify-between pt-2 mt-2 border-t border-[#262626]">
                 <span className="text-green-400 uppercase tracking-wider text-xs font-bold">
                   Status
                 </span>
-                <span className={`font-bold text-xs uppercase tracking-wider ${s.billing_type === "credit" && creditRemainingAmount > 0 ? "text-amber-300" : "text-green-400"}`}>
-                  {s.billing_type === "credit" ? creditPaymentStatus : "Paid"}
+                <span className={`font-bold text-xs uppercase tracking-wider ${creditRemainingAmount > 0 || regularOutstanding > 0.005 ? "text-amber-300" : "text-green-400"}`}>
+                  {creditRemainingAmount > 0
+                    ? (regularAmountPaid > 0 ? "Partially Paid · Remaining on Credit" : "Added to Credit")
+                    : regularPaymentStatus}
                 </span>
               </div>
             </div>

@@ -1,6 +1,6 @@
 import { Outlet, NavLink, Link, useNavigate } from "react-router-dom";
 import { useAuth } from "@/lib/auth";
-import { ArrowLeft, Settings, Timer, Clock3, Gamepad2, LogOut, Menu, X } from "lucide-react";
+import { ArrowLeft, Settings, Timer, Clock3, Gamepad2, LogOut, Menu, X, SlidersHorizontal } from "lucide-react";
 import { useEffect, useState } from "react";
 import { prefetchSettings } from "./settingsData";
 
@@ -10,6 +10,7 @@ const links = [
   { to: "/settings/timer-extension", label: "Timer Extension", icon: Clock3 },
   { to: "/settings/happy-hours", label: "Happy Hours", icon: Clock3 },
   { to: "/settings/game-pricing", label: "Game Pricing", icon: Gamepad2 },
+  { to: "/settings/adjust-timing", label: "Adjust Timing", icon: SlidersHorizontal },
 ];
 
 export default function SettingsLayout() {

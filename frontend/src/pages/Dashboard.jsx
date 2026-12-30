@@ -433,7 +433,7 @@ export default function Dashboard() {
         {showRevenue && (
           <StatCard
             icon={Wallet}
-            label="Cash Collected"
+            label="Total Money Received"
             showFinancialValues={showFinancialValues}
             value={inr(stats?.cash_collected || 0)}
             accent="green"

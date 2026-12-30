@@ -552,6 +552,7 @@ export default function Tables() {
           duration_minutes: Number(form.duration_minutes || 30),
           apply_happy_hour: Boolean(form.apply_happy_hour),
           happy_hour_rule_id: form.happy_hour_rule_id || null,
+          actual_start_time: form.actual_start_time || null,
         });
 
         data = response.data;
@@ -1212,6 +1213,12 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
   const [memberships, setMemberships] = useState([]);
   const [customerPackages, setCustomerPackages] = useState([]);
   const [currentPricing, setCurrentPricing] = useState(pricing || {});
+  const [adjustTimingGames, setAdjustTimingGames] = useState({});
+  const [adjustChoice, setAdjustChoice] = useState("0");
+  const [customAdjustTime, setCustomAdjustTime] = useState(false);
+  const [actualStartTime, setActualStartTime] = useState(() => { const d = new Date(Date.now() - new Date().getTimezoneOffset() * 60000); return d.toISOString().slice(0, 16); });
+  useEffect(() => { let active = true; api.get("/settings/adjust-timing").then(({data}) => { if (active) setAdjustTimingGames(data?.games || {}); }).catch(() => { if (active) setAdjustTimingGames({}); }); return () => { active = false; }; }, []);
+  const needsAdjustTimingStep = !!adjustTimingGames[gameType] && f.billing_type === "normal";
   const [membershipSearch, setMembershipSearch] = useState("");
 
   // Refresh the saved pricing when the Start Session form opens so stale
@@ -1309,6 +1316,17 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
   const ps5FullHours = Math.floor(Number(f.duration_minutes) / 60);
   const ps5HasHalfHour = Number(f.duration_minutes) % 60 === 30;
   const legacyPs5Price = ps5FullHours * ps5Price60 + (ps5HasHalfHour ? ps5Price30 : 0);
+  const fixedPriceForDuration = (minutes) => {
+    const configured = selectedFixedPrices[String(minutes)];
+    if (configured !== undefined && configured !== null) return Number(configured);
+    if (isPS5) {
+      const fullHours = Math.floor(Number(minutes) / 60);
+      const hasHalfHour = Number(minutes) % 60 === 30;
+      return fullHours * ps5Price60 + (hasHalfHour ? ps5Price30 : 0);
+    }
+    if (isPool) return Number(minutes) === 60 ? pool60 : pool30;
+    return null;
+  };
   const validateStepOne = () => {
     if (f.billing_type === "package") {
       if (!f.package_id || !selectedPackage) {
@@ -1325,8 +1343,9 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
         toast.error("Select a valid number of players");
         return false;
       }
-      if (!Number.isInteger(Number(f.duration_minutes)) || !availableDurations.includes(Number(f.duration_minutes))) {
-        toast.error("Select a valid session duration");
+      if (f.pricing_mode === "fixed_duration" &&
+          (!Number.isInteger(Number(f.duration_minutes)) || !availableDurations.includes(Number(f.duration_minutes)))) {
+        toast.error("Select a valid fixed session duration");
         return false;
       }
     }
@@ -1338,7 +1357,7 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
     : f.billing_type === "normal" && f.pricing_mode === "fixed_duration"
       ? (hasFixedMatrixPrice ? fixedMatrixPrice : isPS5 ? legacyPs5Price : isPool ? (Number(f.duration_minutes) === 60 ? pool60 : pool30) : 0)
       : f.billing_type === "normal" && f.pricing_mode === "time_based"
-        ? Math.round(timeRatePerMinute * Number(f.duration_minutes || 0) * 100) / 100 + (f.rd_selected ? rdPrice : 0)
+        ? null
         : isPS5
           ? ps5FullHours * ps5Price60 + (ps5HasHalfHour ? ps5Price30 : 0)
           : isPool
@@ -1348,63 +1367,98 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
     <form
       onSubmit={(e) => {
         e.preventDefault();
-        if (step !== 2) {
+        if (step === 1) {
           if (!validateStepOne()) return;
           setStep(2);
           return;
         }
-        if (!validateStepOne()) {
-          setStep(1);
+        if (step === 2 && needsAdjustTimingStep) {
+          setStep(3);
           return;
         }
+        if (!validateStepOne()) { setStep(1); return; }
         const playerNames = (f.player_names || []).map((name) => String(name || "").trim()).filter(Boolean);
         const customerName = playerNames.join(", ");
-        onSubmit({ ...f, customer_name: customerName, player_names: playerNames, phone: f.phone, game_type: gameType });
+        // Capture the adjustment at the exact final Start Session click.
+        // Keep seconds so the backend does not round the selected delay down
+        // to the start of the minute and subtract extra time.
+        const adjustedStart = step === 3 ? (() => {
+          const clickedAt = new Date();
+          const startAt = adjustChoice === "custom"
+            ? new Date(actualStartTime)
+            : new Date(clickedAt.getTime() - Number(adjustChoice) * 60 * 1000);
+          if (!Number.isFinite(startAt.getTime())) {
+            toast.error("Enter a valid custom start time");
+            return null;
+          }
+          const pad = (value) => String(value).padStart(2, "0");
+          return `${startAt.getFullYear()}-${pad(startAt.getMonth() + 1)}-${pad(startAt.getDate())}T${pad(startAt.getHours())}:${pad(startAt.getMinutes())}:${pad(startAt.getSeconds())}`;
+        })() : null;
+        if (step === 3 && !adjustedStart) return;
+        onSubmit({ ...f, actual_start_time: adjustedStart, customer_name: customerName, player_names: playerNames, phone: f.phone, game_type: gameType });
       }}
       className="space-y-2.5"
       data-testid="start-session-form"
     >
       {step === 1 && <>
       {!isPS5 && (
-        <Field label="Select Game">
-          <select value={f.game_type} onChange={(e) => { const nextGame = e.target.value; const hasPackages = customerPackages.some((pkg) => pkg.is_active !== false && (!(pkg.games || []).length || (pkg.games || []).includes(nextGame))); const nextConfig = currentPricing?.game_configs?.[nextGame]; const nextModes = nextConfig?.enabled_modes?.length ? nextConfig.enabled_modes : ["time_based", "fixed_duration"]; const { durations: nextDurations, playerCounts: nextPlayers } = getConfiguredGameOptions(currentPricing, nextGame); setF({ ...f, game_type: nextGame, billing_type: f.billing_type === "package" && !hasPackages ? "normal" : f.billing_type, pricing_mode: nextModes.includes(f.pricing_mode) ? f.pricing_mode : nextModes[0], package_id: "", player_count: nextPlayers[0] || 2, duration_minutes: Number(nextDurations[0] || 30), rd_selected: false }); }} className="form-input" data-testid="start-game-type">
-            {supportedGames.map((g) => <option key={g} value={g}>{g.replaceAll("_", " ").replace(/\b\w/g, (c) => c.toUpperCase())}</option>)}
-          </select>
-        </Field>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <Field label="Select Game">
+            {supportedGames.length > 1 ? <select value={f.game_type} onChange={(e) => { const nextGame = e.target.value; const hasPackages = customerPackages.some((pkg) => pkg.is_active !== false && (!(pkg.games || []).length || (pkg.games || []).includes(nextGame))); const nextConfig = currentPricing?.game_configs?.[nextGame]; const nextModes = nextConfig?.enabled_modes?.length ? nextConfig.enabled_modes : ["time_based", "fixed_duration"]; const { durations: nextDurations, playerCounts: nextPlayers } = getConfiguredGameOptions(currentPricing, nextGame); setF({ ...f, game_type: nextGame, billing_type: f.billing_type === "package" && !hasPackages ? "normal" : f.billing_type, pricing_mode: nextModes.includes(f.pricing_mode) ? f.pricing_mode : nextModes[0], package_id: "", player_count: nextPlayers[0] || 2, duration_minutes: Number(nextDurations[0] || 30), rd_selected: false }); }} className="form-input" data-testid="start-game-type">
+              {supportedGames.map((g) => <option key={g} value={g}>{g.replaceAll("_", " ").replace(/\b\w/g, (c) => c.toUpperCase())}</option>)}
+            </select> : <div className="form-input flex items-center" data-testid="start-game-type">{(supportedGames[0] || f.game_type).replaceAll("_", " ").replace(/\b\w/g, (c) => c.toUpperCase())}</div>}
+          </Field>
+          <Field label="Billing Type">
+            {gamePackages.length > 0 ? <select value={f.billing_type} onChange={(e) => setF({ ...f, billing_type: e.target.value, package_id: "" })} className="form-input">
+              <option value="normal">Timer-based billing</option><option value="package">Package</option>
+            </select> : <div className="form-input flex items-center">Timer-based billing</div>}
+          </Field>
+        </div>
       )}
-      {!isPS5 && (
-        <>
-        <Field label="Billing Type">
-          <select value={f.billing_type} onChange={(e) => setF({ ...f, billing_type: e.target.value, package_id: "" })} className="form-input">
-            <option value="normal">Timer-based billing</option>
-            {gamePackages.length > 0 && <option value="package">Package</option>}
-          </select>
-        </Field>
-        {f.billing_type === "normal" && enabledPricingModes.length > 1 && <Field label="Timer-based pricing mode">
-          <select value={f.pricing_mode} onChange={(e)=>setF({...f,pricing_mode:e.target.value,duration_minutes:availableDurations[0] || 30})} className="form-input">
-            {enabledPricingModes.includes("time_based") && <option value="time_based">Continue normally · Per-minute / hourly rates</option>}
-            {enabledPricingModes.includes("fixed_duration") && <option value="fixed_duration">Fixed duration · Prepaid price</option>}
-          </select>
-        </Field>}
-        </>
+      {!isPS5 && f.billing_type === "normal" && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {enabledPricingModes.length > 1 && <Field label="Timer-based pricing mode">
+            <select value={f.pricing_mode} onChange={(e)=>setF({...f,pricing_mode:e.target.value,duration_minutes:availableDurations[0] || 30})} className="form-input">
+              {enabledPricingModes.includes("time_based") && <option value="time_based">Continue normally</option>}
+              {enabledPricingModes.includes("fixed_duration") && <option value="fixed_duration">Fixed timing</option>}
+            </select>
+          </Field>}
+          <Field label="Number of Players">
+            {availablePlayerCounts.length > 1 ? <select value={f.player_count} onChange={(e) => setF({ ...f, player_count: Number(e.target.value) })} className="form-input">
+              {availablePlayerCounts.map((n) => <option key={n} value={n}>{n} players</option>)}
+            </select> : <div className="form-input flex items-center">{availablePlayerCounts[0] || f.player_count} players</div>}
+          </Field>
+        </div>
       )}
       {isPS5 && (
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <Field label="Billing Type">
-            <select
+            {gamePackages.length > 0 ? <select
               value={f.billing_type}
               onChange={(e) => setF({ ...f, billing_type: e.target.value, membership_id: "", player_count: e.target.value === "membership" ? 1 : 2 })}
               className="form-input"
             >
               <option value="normal">Timer-based billing</option>
-              {gamePackages.length > 0 && <option value="package">Package</option>}
+              <option value="package">Package</option>
               <option value="membership">Membership</option>
-            </select>
+            </select> : <select
+              value={f.billing_type}
+              onChange={(e) => setF({ ...f, billing_type: e.target.value, membership_id: "", player_count: e.target.value === "membership" ? 1 : 2 })}
+              className="form-input"
+            >
+              <option value="normal">Timer-based billing</option>
+              <option value="membership">Membership</option>
+            </select>}
           </Field>
-          {f.billing_type === "normal" && enabledPricingModes.length > 1 && <Field label="Timer-based pricing mode">
+          {f.billing_type !== "membership" && <Field label="Number of Players">
+            {availablePlayerCounts.length > 1 ? <select value={f.player_count} onChange={(e) => setF({ ...f, player_count: Number(e.target.value) })} className="form-input">
+              {availablePlayerCounts.map((n) => <option key={n} value={n}>{n} {n === 1 ? "player" : "players"}</option>)}
+            </select> : <div className="form-input flex items-center">{availablePlayerCounts[0] || f.player_count} players</div>}
+          </Field>}
+          {f.billing_type === "normal" && enabledPricingModes.length > 1 && <Field label="Timer-based pricing mode" className="sm:col-span-2">
             <select value={f.pricing_mode} onChange={(e)=>setF({...f,pricing_mode:e.target.value,duration_minutes:availableDurations[0] || 30})} className="form-input">
-              {enabledPricingModes.includes("time_based") && <option value="time_based">Continue normally · Per-minute / hourly rates</option>}
-              {enabledPricingModes.includes("fixed_duration") && <option value="fixed_duration">Fixed duration · Prepaid price</option>}
+              {enabledPricingModes.includes("time_based") && <option value="time_based">Continue normally</option>}
+              {enabledPricingModes.includes("fixed_duration") && <option value="fixed_duration">Fixed timing</option>}
             </select>
           </Field>}
         </div>
@@ -1430,24 +1484,9 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
           </Field>
         )}
         <div className="space-y-2.5">
-          <div className="p-3 rounded-xl bg-[#0f0f0f] border border-[#262626]">
-            <div className="text-xs uppercase tracking-wider text-gray-500">Game</div>
-            <div className="text-xl font-bold text-green-400 mt-1 capitalize">{gameType.replaceAll("_", " ")}</div>
-            {isPS5 ? (
-              <div className="text-xs text-gray-400 mt-1">Player-based rates · configured session durations</div>
-            ) : isPool ? (
-              <div className="text-xs text-gray-400 mt-1">Player-based rates · configured session durations</div>
-            ) : (
-              <div className="text-xs text-gray-400 mt-1">Player-based rates · choose the configured billing mode and duration</div>
-            )}
-          </div>
+
           {isPS5 ? (
             <>
-            {f.billing_type !== "package" && <Field label="Number of Players">
-              <select value={f.player_count} onChange={(e) => setF({ ...f, player_count: Number(e.target.value) })} className="form-input">
-                {availablePlayerCounts.map((n) => <option key={n} value={n}>{n} {n === 1 ? "player" : "players"}</option>)}
-              </select>
-            </Field>}
             {f.billing_type !== "package" && f.pricing_mode === "fixed_duration" && <Field label="Initial Countdown Duration">
               <select
                 value={f.duration_minutes}
@@ -1457,6 +1496,7 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
                 {availableDurations.map((n) => (
                   <option key={n} value={n}>
                     {n === 30 ? "30 minutes" : n % 60 === 0 ? `${n / 60} ${n === 60 ? "hour" : "hours"}` : `${Math.floor(n / 60)} hour 30 minutes`}
+                    {fixedPriceForDuration(n) !== null ? ` — ${inr(fixedPriceForDuration(n))}` : ""}
                   </option>
                 ))}
               </select>
@@ -1464,35 +1504,27 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
             </>
           ) : isPool ? (
             <>
-            {f.billing_type !== "package" && <Field label="Number of Players"><select value={f.player_count} onChange={(e)=>setF({...f,player_count:Number(e.target.value)})} className="form-input">{availablePlayerCounts.map((n)=><option key={n} value={n}>{n} {n===1?"player":"players"}</option>)}</select></Field>}
+
             {f.billing_type !== "package" && f.pricing_mode === "fixed_duration" && <Field label="Initial Package">
               <select
                 value={f.duration_minutes}
                 onChange={(e) => setF({ ...f, duration_minutes: Number(e.target.value) })}
                 className="form-input"
               >
-                {availableDurations.map((n) => <option key={n} value={n}>{n} minutes — ₹{f.pricing_mode === "fixed_duration" ? (selectedFixedPrices[String(n)] ?? 0) : Math.round(timeRatePerMinute * n * 100) / 100}</option>)}
+                {availableDurations.map((n) => <option key={n} value={n}>{n} minutes — {inr(fixedPriceForDuration(n) ?? 0)}</option>)}
               </select>
             </Field>}
             </>
           ) : (
             <>
-              {f.billing_type !== "package" && <Field label="Number of Players">
-                <select
-                  value={f.player_count}
-                  onChange={(e) => setF({ ...f, player_count: Number(e.target.value) })}
-                  className="form-input"
-                >
-                  {availablePlayerCounts.map((n) => <option key={n} value={n}>{n} players</option>)}
-                </select>
-              </Field>}
+
               {f.billing_type !== "package" && f.pricing_mode === "fixed_duration" && <Field label="Initial Timer Duration">
                 <select
                   value={f.duration_minutes}
                   onChange={(e) => setF({ ...f, duration_minutes: Number(e.target.value) })}
                   className="form-input"
                 >
-                  {availableDurations.map((n) => <option key={n} value={n}>{n} minutes</option>)}
+                  {availableDurations.map((n) => <option key={n} value={n}>{n} minutes{fixedPriceForDuration(n) !== null ? ` — ${inr(fixedPriceForDuration(n))}` : ""}</option>)}
                 </select>
               </Field>}
               <label className="flex items-center gap-3 p-3 rounded-xl bg-[#0f0f0f] border border-[#262626] text-sm">
@@ -1507,10 +1539,7 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
               </label>
             </>
           )}
-          <div className="p-2.5 rounded-xl bg-green-900/10 border border-green-700/30 flex items-center justify-between">
-            <span className="text-sm text-gray-300">{f.pricing_mode === "fixed_duration" ? "Initial block charge" : "Estimated charge (30 min)"}</span>
-            <span className="text-lg font-bold text-green-400">{inr(previewAmount)}</span>
-          </div>
+
         </div>
         </>
       ) : (
@@ -1735,12 +1764,47 @@ function StartSessionForm({ table, onSubmit, foodOrderId, pricing }) {
           data-testid="confirm-start-session"
           className="sticky bottom-0 z-10 w-full h-11 rounded-xl bg-green-700 hover:bg-green-800 disabled:opacity-40 text-white font-semibold shadow-[0_-8px_18px_rgba(20,20,20,0.9)]"
         >
-          {isPS5 && f.billing_type === "membership"
+          {needsAdjustTimingStep ? "Next: Adjust Timing" : (isPS5 && f.billing_type === "membership"
             ? "Start PS5 with Membership"
-            : `Start ${gameType.replaceAll("_", " ")} Timer`}
+            : `Start ${gameType.replaceAll("_", " ")} Timer`)}
         </button>
       </div>
       </>}
+      {step === 3 && <>
+        <div className="rounded-xl border border-amber-700/30 bg-amber-900/10 p-4 space-y-4">
+          <div><h3 className="font-semibold text-white">Adjust actual start time</h3><p className="mt-1 text-xs text-gray-400">Choose a preset or select a custom start time.</p></div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">{[0, 5, 10, 15].map(minutes => <button key={minutes} type="button" onClick={() => { setAdjustChoice(String(minutes)); setCustomAdjustTime(false); }} className={`rounded-xl border px-2 py-3 text-sm font-semibold ${adjustChoice === String(minutes) && !customAdjustTime ? "border-green-500 bg-green-900/30 text-green-300" : "border-[#383838] bg-[#101010] text-gray-300"}`}>{minutes === 0 ? "Just now" : `${minutes} minutes ago`}</button>)}</div>
+          <button type="button" onClick={() => { setAdjustChoice("custom"); setCustomAdjustTime(true); setActualStartTime(() => { const d = new Date(Date.now() - new Date().getTimezoneOffset() * 60000); return d.toISOString().slice(0, 16); }); }} className={`w-full rounded-xl border px-4 py-3 text-sm font-semibold ${customAdjustTime ? "border-green-500 bg-green-900/30 text-green-300" : "border-[#383838] bg-[#101010] text-gray-300"}`}>Choose custom date & time</button>
+          {customAdjustTime && <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-xl border border-[#333] bg-[#101010] p-3">
+            <Field label="Session date"><input type="date" value={actualStartTime.slice(0, 10)} max={(() => { const d = new Date(Date.now() - new Date().getTimezoneOffset() * 60000); return d.toISOString().slice(0, 10); })()} onChange={e => setActualStartTime(`${e.target.value}T${actualStartTime.slice(11, 16) || "00:00"}`)} className="form-input w-full min-h-11" style={{ colorScheme: "dark" }} /></Field>
+            <Field label="Start time"><input type="time" value={actualStartTime.slice(11, 16)} onChange={e => setActualStartTime(`${actualStartTime.slice(0, 10)}T${e.target.value}`)} className="form-input w-full min-h-11" style={{ colorScheme: "dark" }} /></Field>
+            <p className="sm:col-span-2 text-[11px] text-gray-500">Choose the date and time the session actually began. Future times are not allowed.</p>
+          </div>}
+          {!customAdjustTime && <p className="text-xs text-gray-500">{adjustChoice === "0" ? "Session will start from the current time." : `Session start will be set to ${adjustChoice} minutes before now.`}</p>}
+        </div>
+        <div className="grid grid-cols-2 gap-3"><button type="button" onClick={() => setStep(2)} className="h-11 rounded-xl border border-[#333] bg-[#1b1b1b] text-gray-200 font-semibold">Previous</button><button type="submit" disabled={customAdjustTime && !actualStartTime} className="h-11 rounded-xl bg-green-700 hover:bg-green-800 text-white font-semibold">Start session</button></div>
+      </>}
+      {step === 1 && ["normal", "package"].includes(f.billing_type) && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#262626] bg-[#0f0f0f] px-3 py-2.5">
+          <div className="min-w-0">
+            <div className="text-[10px] uppercase tracking-wider text-gray-500">Selected game</div>
+            <div className="text-base font-bold text-green-400 capitalize">{gameType.replaceAll("_", " ")}</div>
+            <div className="text-[11px] text-gray-500">{f.pricing_mode === "fixed_duration" ? `${f.duration_minutes} minute fixed session` : "Timer-based session"}</div>
+          </div>
+          <div className="text-right shrink-0">
+            <div className="text-[10px] uppercase tracking-wider text-gray-500">{f.pricing_mode === "fixed_duration" ? "Session price" : "Rate"}</div>
+            <div className="text-lg font-bold text-green-400">
+              {f.billing_type === "package" && selectedPackage
+                ? inr(Number(selectedPackage.price || 0))
+                : f.pricing_mode === "fixed_duration"
+                  ? inr(previewAmount)
+                  : selectedPlayerRates.billing_unit === "hour"
+                    ? `${inr(Number(selectedPlayerRates.per_hour || 0))}/hour`
+                    : `${inr(Number(selectedPlayerRates.per_minute || 0))}/minute`}
+            </div>
+          </div>
+        </div>
+      )}
       {step === 1 && (
         <button
           type="button"
@@ -1766,3 +1830,4 @@ function Field({ label, children }) {
     </div>
   );
 }
+ 

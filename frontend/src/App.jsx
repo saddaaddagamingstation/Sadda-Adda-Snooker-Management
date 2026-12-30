@@ -29,6 +29,7 @@ const SettingsOverview = lazy(() => import("@/pages/settings/SettingsOverview"))
 const TimerAlerts = lazy(() => import("@/pages/settings/TimerAlerts"));
 const HappyHours = lazy(() => import("@/pages/settings/HappyHours"));
 const GamePricing = lazy(() => import("@/pages/settings/GamePricing"));
+const AdjustTiming = lazy(() => import("@/pages/settings/AdjustTiming"));
 const TimerExtension = lazy(() => import("@/pages/settings/TimerExtension"));
 const CreditLayout = lazy(() => import("@/pages/credit/CreditLayout"));
 const CreditOverview = lazy(() => import("@/pages/credit/CreditOverview"));
@@ -48,6 +49,8 @@ const PS5Overview = lazy(() => import("@/pages/ps5/PS5Overview"));
 const PS5BookingPage = lazy(() => import("@/pages/ps5/PS5BookingPage"));
 const PS5Reservations = lazy(() => import("@/pages/ps5/PS5Reservations"));
 const PS5LiveSessions = lazy(() => import("@/pages/ps5/PS5LiveSessions"));
+const BillsLayout = lazy(() => import("@/pages/bills/BillsLayout"));
+const BillsRegister = lazy(() => import("@/pages/bills/BillsRegister"));
 
 function Protected({ children, perm }) {
   const { user, authStatus, can, refresh } = useAuth();
@@ -74,6 +77,12 @@ export default function App() {
       <Route path="/expenses" element={<Protected perm="view_expenses"><Expenses /></Protected>} />
       <Route path="/staff" element={<Protected perm="view_staff"><Staff /></Protected>} />
       <Route path="/bill/:id" element={<Bill />} />
+      <Route path="/bill-invoice/:invoice_no" element={<Bill />} />
+      <Route path="/bills" element={<Protected perm="view_sessions"><BillsLayout /></Protected>}>
+        <Route index element={<BillsRegister />} />
+        <Route path="search" element={<BillsRegister />} />
+        <Route path="history" element={<Navigate to="/bills/search" replace />} />
+      </Route>
       <Route path="/food-orders" element={<Protected perm="view_food_orders"><FoodOrders /></Protected>} />
       <Route path="/packages" element={<Protected perm="view_packages"><Packages /></Protected>} />
       {DEVELOPER_SETTINGS_ENABLED && <Route path="/developer-settings" element={<DeveloperSettings />} />}
@@ -83,6 +92,7 @@ export default function App() {
       <Route path="timer-alerts" element={<TimerAlerts />} />
       <Route path="happy-hours" element={<HappyHours />} />
       <Route path="game-pricing" element={<GamePricing />} />
+      <Route path="adjust-timing" element={<AdjustTiming />} />
       <Route path="timer-extension" element={<TimerExtension />} />
     </Route>
     <Route path="/credit" element={<Protected perm="view_credit"><CreditLayout /></Protected>}>
