@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import api, { getStoredToken } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
@@ -7,6 +7,8 @@ export default function GlobalNotifications() {
   const { user, can } = useAuth();
   const audioContextRef = useRef(null);
   const qrOrderAlertsRef = useRef(new Map());
+  const [centerAlert, setCenterAlert] = useState(null);
+  const repeatTimerRef = useRef(null);
 
   useEffect(() => {
     const unlockAudio = async () => {
@@ -79,6 +81,63 @@ export default function GlobalNotifications() {
       });
     } catch (error) { console.warn("QR order alert sound failed", error); }
   };
+
+
+  const decodeVapidKey = (key) => {
+    const padding = "=".repeat((4 - (key.length % 4)) % 4);
+    const base64 = (key + padding).replace(/-/g, "+").replace(/_/g, "/");
+    const raw = window.atob(base64);
+    return Uint8Array.from([...raw].map((char) => char.charCodeAt(0)));
+  };
+
+  const enablePhonePush = async () => {
+    if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
+      toast.error("Push notifications are not supported by this browser.");
+      return;
+    }
+    try {
+      const permission = await Notification.requestPermission();
+      if (permission !== "granted") {
+        toast.error("Notification permission was not granted. Enable it in your browser settings.");
+        return;
+      }
+      const registration = await navigator.serviceWorker.ready;
+      const { data } = await api.get("/push/vapid-public-key");
+      let subscription = await registration.pushManager.getSubscription();
+      if (!subscription) {
+        subscription = await registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: decodeVapidKey(data.public_key),
+        });
+      }
+      await api.post("/push/subscribe", subscription.toJSON());
+      localStorage.setItem("cueops_push_setup_complete", "true");
+      toast.success("Phone notifications enabled on this device.");
+    } catch (error) {
+      console.error("Could not enable phone push notifications", error);
+      toast.error(error?.response?.data?.detail || "Could not enable phone notifications. Check HTTPS and server push configuration.");
+    }
+  };
+
+  useEffect(() => {
+    if (!user?.id || !can("view_sessions")) return undefined;
+    if (!("Notification" in window) || Notification.permission !== "default") return undefined;
+    if (localStorage.getItem("cueops_push_setup_complete") === "true" ||
+        localStorage.getItem("cueops_push_setup_dismissed") === "true") return undefined;
+
+    const id = "cueops-enable-phone-push";
+    toast.custom(() => (
+      <div className="w-[min(390px,calc(100vw-24px))] rounded-xl border border-sky-500/40 bg-[#171a17] p-4 text-white shadow-2xl">
+        <div className="font-bold">Enable phone notifications?</div>
+        <p className="mt-1 text-sm text-gray-300">Receive session and timer alerts even when Cue Ops is in the background.</p>
+        <div className="mt-3 flex gap-2">
+          <button type="button" onClick={enablePhonePush} className="flex-1 rounded-lg bg-sky-600 px-3 py-2 text-sm font-semibold">Enable notifications</button>
+          <button type="button" onClick={() => { localStorage.setItem("cueops_push_setup_dismissed", "true"); toast.dismiss(id); }} className="rounded-lg bg-white/10 px-3 py-2 text-sm">Later</button>
+        </div>
+      </div>
+    ), { id, duration: Infinity });
+    return () => toast.dismiss(id);
+  }, [user?.id, can]);
 
   const handleQrOrderDecision = async (orderId, decision) => {
     try {
@@ -202,7 +261,7 @@ export default function GlobalNotifications() {
           "",
           "Please inform the customer.",
         ].join("\n");
-        toast.warning(title, { description: body, duration: 15000 });
+        setCenterAlert({ id: stableId, type: message.type, title, body, alert, repeatCount: 0 });
         showDesktopNotification(title, body, `cueops-timer-${stableId}`);
         playTimerAlertSound();
         return;
@@ -220,7 +279,7 @@ export default function GlobalNotifications() {
           `Customer: ${alert.customer_name || "Customer"}`,
           "Scheduled time has ended. Please attend to the customer.",
         ].join("\n");
-        toast.warning(title, { description: body, duration: 20000 });
+        setCenterAlert({ id: stableId, type: message.type, title, body, alert, repeatCount: 0 });
         showDesktopNotification(title, body, `cueops-session-time-expired-${stableId}`);
         playTimerAlertSound();
         return;
@@ -238,7 +297,8 @@ export default function GlobalNotifications() {
           `Customer: ${alert.customer_name}`,
           `Total: ₹${Number(alert.grand_total || 0).toLocaleString("en-IN")}`,
         ].join("\n");
-        toast.success(title, { description: body, duration: 15000 });
+        setCenterAlert({ id: stableId, type: message.type, title, body, alert, repeatCount: 0 });
+        playTimerAlertSound();
         showDesktopNotification(title, body, `cueops-session-ended-${stableId}`);
       }
     };
@@ -287,5 +347,67 @@ export default function GlobalNotifications() {
     };
   }, [user?.id, can]);
 
-  return null;
+  const handleCenterAlertClose = () => {
+    if (!centerAlert) return;
+
+    // Only the final session-ended alert is repeated when staff closes it.
+    // Timer warnings and scheduled-expiry alerts remain one-time alerts.
+    if (centerAlert.type === "session_ended" && centerAlert.repeatCount < 5) {
+      if (repeatTimerRef.current) window.clearTimeout(repeatTimerRef.current);
+      const nextAlert = { ...centerAlert, repeatCount: centerAlert.repeatCount + 1 };
+      setCenterAlert(null);
+      repeatTimerRef.current = window.setTimeout(() => {
+        setCenterAlert(nextAlert);
+        playTimerAlertSound();
+        repeatTimerRef.current = null;
+      }, 10000);
+      return;
+    }
+
+    setCenterAlert(null);
+  };
+
+  const handleCenterAlertSeen = () => {
+    if (repeatTimerRef.current) {
+      window.clearTimeout(repeatTimerRef.current);
+      repeatTimerRef.current = null;
+    }
+    if (centerAlert?.id) {
+      const key = centerAlert.type === "session_ended"
+        ? `cueops_seen_session_end_${centerAlert.id}`
+        : centerAlert.type === "session_time_expired"
+          ? `cueops_seen_session_time_expired_${centerAlert.id}`
+          : `cueops_seen_timer_alert_${centerAlert.id}`;
+      localStorage.setItem(key, "true");
+    }
+    setCenterAlert(null);
+  };
+
+  useEffect(() => () => {
+    if (repeatTimerRef.current) window.clearTimeout(repeatTimerRef.current);
+  }, []);
+
+  return centerAlert ? (
+    <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm" role="alertdialog" aria-modal="true" aria-labelledby="cueops-alert-title">
+      <div className="w-full max-w-md rounded-2xl border border-amber-400/40 bg-[#151815] p-6 text-white shadow-2xl">
+        <div className="mb-3 flex items-center gap-3">
+          <div className="flex h-11 w-11 items-center justify-center rounded-full bg-amber-500/15 text-2xl" aria-hidden="true">🔔</div>
+          <div className="min-w-0 flex-1">
+            <div className="text-xs font-semibold uppercase tracking-wider text-amber-300">Sadda Adda · Staff alert</div>
+            <h2 id="cueops-alert-title" className="mt-1 text-lg font-bold">{centerAlert.title}</h2>
+          </div>
+        </div>
+        <div className="whitespace-pre-line rounded-xl bg-white/5 p-4 text-sm leading-6 text-gray-200">{centerAlert.body}</div>
+        <div className="mt-5 grid grid-cols-2 gap-3">
+          <button type="button" autoFocus onClick={handleCenterAlertSeen} className="h-11 rounded-xl bg-amber-500 font-bold text-black transition hover:bg-amber-400">Seen</button>
+          <button type="button" onClick={handleCenterAlertClose} className="h-11 rounded-xl border border-white/20 bg-white/10 font-semibold text-white transition hover:bg-white/15">Close</button>
+        </div>
+        {centerAlert.type === "session_ended" && centerAlert.repeatCount > 0 && (
+          <p className="mt-3 text-center text-xs text-gray-400">
+            Reminder {centerAlert.repeatCount} of 5. Close to remind again in 10 seconds.
+          </p>
+        )}
+      </div>
+    </div>
+  ) : null;
 }
