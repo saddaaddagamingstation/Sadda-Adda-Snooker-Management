@@ -18,6 +18,8 @@ import {
   RotateCcw,
   Eye,
   EyeOff,
+  CalendarDays,
+  Clock,
 } from "lucide-react";
 import {
   ResponsiveContainer,
@@ -173,7 +175,29 @@ export default function Dashboard() {
   const [loadError, setLoadError] = useState(false);
   const [showFinancialValues, setShowFinancialValues] = useState(false);
   const [retryKey, setRetryKey] = useState(0);
+  const [currentDateTime, setCurrentDateTime] = useState(() => new Date());
   const hasStatsRef = useRef(stats !== null);
+
+  // Keep the dashboard clock live using the club's India timezone.
+  useEffect(() => {
+    const clockInterval = setInterval(() => setCurrentDateTime(new Date()), 1000);
+    return () => clearInterval(clockInterval);
+  }, []);
+
+  const dashboardDate = new Intl.DateTimeFormat("en-IN", {
+    timeZone: "Asia/Kolkata",
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+  }).format(currentDateTime);
+  const dashboardTime = new Intl.DateTimeFormat("en-IN", {
+    timeZone: "Asia/Kolkata",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: true,
+  }).format(currentDateTime);
 
   // Automatically conceal financial values 10 seconds after they are revealed.
   // The default state is hidden, so a page refresh also starts concealed.
@@ -320,6 +344,20 @@ export default function Dashboard() {
             <p className="text-sm sm:text-base text-gray-400 mt-2">
               Live snapshot of your club. Auto-refreshes every 30s.
             </p>
+            <div
+              className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs sm:text-sm text-gray-300"
+              data-testid="dashboard-date-time"
+              aria-live="off"
+            >
+              <span className="inline-flex items-center gap-2">
+                <CalendarDays className="w-4 h-4 text-green-400" aria-hidden="true" />
+                <span>{dashboardDate}</span>
+              </span>
+              <span className="inline-flex items-center gap-2 tabular-nums">
+                <Clock className="w-4 h-4 text-green-400" aria-hidden="true" />
+                <span>{dashboardTime} IST</span>
+              </span>
+            </div>
           </div>
 
           {showRevenue && (

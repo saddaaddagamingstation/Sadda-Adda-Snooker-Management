@@ -55,7 +55,7 @@ const navItems = [
   { to: "/food-orders", icon: ClipboardList, label: "Food Orders", perm: "view_food_orders" },
   { to: "/expenses", icon: Wallet, label: "Expenses", perm: "view_expenses" },
   { to: "/credit", icon: CreditCard, label: "Credit Management", perm: "view_credit" },
-  { to: "/bills", icon: ReceiptText, label: "Bills", perm: "view_sessions" },
+  { to: "/bills", icon: ReceiptText, label: "Bills", perm: "view_bills" },
   { to: "/reports", icon: BarChart3, label: "Reports", perm: "view_reports" },
   { to: "/staff", icon: Users, label: "Staff", perm: "view_staff" },
   { to: "/settings", icon: Settings, label: "Settings", perm: "view_settings" },

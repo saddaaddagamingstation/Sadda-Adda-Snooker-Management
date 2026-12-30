@@ -894,6 +894,12 @@ export default function Sessions() {
                   <div className="text-sm text-gray-400 mt-1">
                     {s.customer_name || "Walk-in"} · {s.billing_type === "membership" ? `${s.membership_state?.plan || "Membership"} · ${s.membership_state?.member_name || "Member"}` : s.game_timer_enabled ? `${(s.game_type || "snooker").replaceAll("_", " ")} · ${s.player_count ? `${s.player_count} players` : "Package"}${s.rd_selected ? " · R.D." : ""}` : `@${inr(s.rate_used)}/hr`}
                   </div>
+                  <div className="mt-2 flex items-center gap-1.5 text-base text-gray-500" data-testid={`session-started-at-${s.table_number}`}>
+                    <Clock className="w-3.5 h-3.5 shrink-0" />
+                    <span>Session started at {s.start_time && Number.isFinite(new Date(s.start_time).getTime())
+                      ? new Date(s.start_time).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", hour12: true })
+                      : "—"}</span>
+                  </div>
                 </div>
                 <div className="text-right">
                   <div className="text-xs uppercase tracking-wider text-gray-500">

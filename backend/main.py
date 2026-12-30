@@ -1380,6 +1380,7 @@ DEFAULT_STAFF_PERMISSIONS = {
     "view_settings": True,
     "view_credit": True,
     "view_packages": True,
+    "view_bills": True,
     "view_staff": False,  # Staff management remains admin-only.
 
     # Tables
@@ -1398,6 +1399,10 @@ DEFAULT_STAFF_PERMISSIONS = {
     # Packages
     "packages_manage": False,
     "packages_sell": False,
+
+    # Bills
+    "bills_revise": False,
+    "bills_record_payment": False,
 
     # Memberships
     "memberships_create_member": False,
@@ -1454,6 +1459,7 @@ PERMISSION_PARENT = {
     **{key: "view_ps5" for key in ("ps5_create_booking", "ps5_cancel_booking", "ps5_stations_create", "ps5_stations_edit", "ps5_stations_delete")},
     **{key: "view_memberships" for key in ("memberships_create_member", "memberships_edit_member", "memberships_delete_member", "memberships_manage_packages")},
     **{key: "view_packages" for key in ("packages_manage", "packages_sell")},
+    **{key: "view_bills" for key in ("bills_revise", "bills_record_payment")},
     **{key: "view_sessions" for key in ("sessions_start", "sessions_pause", "sessions_resume", "sessions_extend", "sessions_end", "sessions_clear", "sessions_add_snacks", "sessions_remove_snacks")},
     **{key: "view_snacks" for key in ("snacks_create", "snacks_edit", "snacks_delete", "snacks_manage_categories")},
     **{key: "view_food_orders" for key in ("food_orders_create", "food_orders_complete", "food_orders_cancel", "food_orders_attach", "food_orders_start_table")},
@@ -5395,6 +5401,9 @@ async def active_sessions(user=Depends(require_permission("view_sessions"))):
             "membership_exhausted": 1,
             "game_type": 1,
             "game_timer_enabled": 1,
+            # Sessions.jsx needs the saved pricing matrix to display the
+            # correct Continue normally rate for this game and player count.
+            "pricing_snapshot": 1,
             "player_count": 1,
             "rd_selected": 1,
             "rd_amount": 1,
@@ -6876,7 +6885,7 @@ async def _khata_refresh_account(customer_id, mongo_session=None, persist=True):
     invoice_count = 0
     async for invoice in invoices:
         outstanding_paise += int(invoice.get("remaining_paise", invoice.get("amount_paise", 0)) or 0)
-        lifetime_credit_paise += int(invoice.get("amount_paise", 0) or 0)
+        lifetime_credit_paise += max(0, int(invoice.get("amount_paise", 0) or 0) - int(invoice.get("reversed_paise", 0) or 0))
         invoice_count += 1
 
     ledger = db.customer_ledger.find({"customer_id": customer_id}, {"_id": 0}, session=mongo_session)
@@ -8176,7 +8185,7 @@ class BillRevisionRequest(BaseModel):
 
 
 @api.get("/bills")
-async def list_bills(invoice_no: Optional[str] = None, user=Depends(require_permission("view_sessions"))):
+async def list_bills(invoice_no: Optional[str] = None, user=Depends(require_permission("view_bills"))):
     query = {"status": "completed"}
     if invoice_no:
         query["invoice_no"] = {"$regex": re.escape(invoice_no.strip()), "$options": "i"}
@@ -8199,7 +8208,7 @@ async def list_bills(invoice_no: Optional[str] = None, user=Depends(require_perm
 
 
 @api.get("/bills/by-invoice/{invoice_no}")
-async def get_bill_by_invoice(invoice_no: str, user=Depends(require_permission("view_sessions"))):
+async def get_bill_by_invoice(invoice_no: str, user=Depends(require_permission("view_bills"))):
     current = await db.sessions.find_one({"invoice_no": invoice_no, "status": "completed"}, {"_id": 0})
     if current:
         current["bill_status"] = "Current"
@@ -8214,7 +8223,7 @@ async def get_bill_by_invoice(invoice_no: str, user=Depends(require_permission("
 
 
 @api.get("/bills/snack-options")
-async def bill_snack_options(user=Depends(require_permission("view_sessions"))):
+async def bill_snack_options(user=Depends(require_permission("bills_revise"))):
     """Return the current snack catalogue for bill revision selection."""
     snacks = await db.snacks.find(
         {"stock_quantity": {"$gt": 0}},
@@ -8224,7 +8233,7 @@ async def bill_snack_options(user=Depends(require_permission("view_sessions"))):
 
 
 @api.get("/bills/credit-customers")
-async def bill_credit_customers(search: str = Query(default="", max_length=100), user=Depends(require_permission("sessions_end"))):
+async def bill_credit_customers(search: str = Query(default="", max_length=100), user=Depends(require_permission("bills_record_payment"))):
     query = {"status": {"$ne": "deleted"}}
     if search.strip():
         escaped = re.escape(search.strip())
@@ -8240,7 +8249,7 @@ async def bill_credit_customers(search: str = Query(default="", max_length=100),
 
 
 @api.get("/bills/{invoice_no}/revision-options")
-async def bill_revision_options(invoice_no: str, user=Depends(require_permission("view_sessions"))):
+async def bill_revision_options(invoice_no: str, user=Depends(require_permission("bills_revise"))):
     current = await db.sessions.find_one({"invoice_no": invoice_no, "status": "completed"}, {"_id": 0})
     if not current:
         raise HTTPException(status_code=404, detail="Current bill not found")
@@ -8272,7 +8281,7 @@ async def bill_revision_options(invoice_no: str, user=Depends(require_permission
 
 
 @api.post("/bills/{invoice_no}/revise")
-async def revise_bill(invoice_no: str, body: BillRevisionRequest, user=Depends(require_permission("sessions_end"))):
+async def revise_bill(invoice_no: str, body: BillRevisionRequest, user=Depends(require_permission("bills_revise"))):
     current = await db.sessions.find_one({"invoice_no": invoice_no, "status": "completed"}, {"_id": 0})
     if not current:
         raise HTTPException(status_code=404, detail="Current bill not found. Only the latest bill can be edited.")
@@ -8367,6 +8376,8 @@ async def revise_bill(invoice_no: str, body: BillRevisionRequest, user=Depends(r
     # are immutable; the new collection is recorded separately.
     old_total = round(float(current.get("grand_total", 0) or 0), 2)
     additional_due = round(max(0.0, grand_total - old_total), 2)
+    if additional_due > 0.005 and not has_permission(user, "bills_record_payment"):
+        raise HTTPException(status_code=403, detail="Permission denied: bills_record_payment")
     payment_method = body.additional_payment_method
     if additional_due > 0.005 and not payment_method:
         raise HTTPException(status_code=400, detail="Select how the additional amount will be paid.")
@@ -8552,17 +8563,28 @@ class BillPaymentCorrectionRequest(BaseModel):
 @api.get("/bills/{invoice_no}/payment-correction-options")
 async def bill_payment_correction_options(
     invoice_no: str,
-    user=Depends(require_permission("view_sessions")),
+    user=Depends(require_permission("bills_record_payment")),
 ):
     current = await db.sessions.find_one(
-        {"invoice_no": invoice_no, "status": "completed"}, {"_id": 0, "id": 1}
+        {"invoice_no": invoice_no, "status": "completed"}, {"_id": 0}
     )
     if not current:
         raise HTTPException(status_code=404, detail="Current bill not found. Reload the latest bill.")
+
     rows = await db.payments.find(
         {"session_id": current["id"], "source_type": {"$ne": "customer_credit_payment"}},
         {"_id": 0, "id": 1, "method": 1, "amount": 1, "source_type": 1},
     ).sort("created_at", 1).to_list(1000)
+
+    # Older completed bills may only have the payment breakdown on the session.
+    # Expose those rows with stable synthetic IDs so they can be corrected too.
+    if not rows:
+        rows = [
+            {"id": f"legacy:{index}", "method": str(row.get("method") or "cash").lower(),
+             "amount": round(float(row.get("amount") or 0), 2), "source_type": "session_breakdown"}
+            for index, row in enumerate(current.get("payments") or [])
+            if float(row.get("amount") or 0) > 0
+        ]
     return {"payments": rows}
 
 
@@ -8570,20 +8592,9 @@ async def bill_payment_correction_options(
 async def correct_bill_payment(
     invoice_no: str,
     body: BillPaymentCorrectionRequest,
-    user=Depends(require_permission("sessions_end")),
+    user=Depends(require_permission("bills_record_payment")),
 ):
-    """Reclassify an existing bill payment without recording a new collection.
-
-    Cash/UPI/card/bank reclassification is supported here. Credit transitions
-    are deliberately rejected until the associated Khata invoice and repayment
-    allocation can be reconciled safely; changing only the payment method would
-    corrupt the customer's outstanding balance.
-    """
-    if body.new_method == "credit" or body.credit_customer_id:
-        raise HTTPException(
-            status_code=409,
-            detail="Customer Credit corrections require Khata ledger reconciliation and are not enabled in this correction endpoint yet.",
-        )
+    """Correct the recorded method, reconciling untouched Khata credit invoices."""
     current = await db.sessions.find_one(
         {"invoice_no": invoice_no, "status": "completed"}, {"_id": 0}
     )
@@ -8594,8 +8605,16 @@ async def correct_bill_payment(
         {"session_id": current["id"], "source_type": {"$ne": "customer_credit_payment"}},
         {"_id": 0},
     ).sort("created_at", 1).to_list(1000)
+    legacy_rows = not payment_rows
+    if legacy_rows:
+        payment_rows = [
+            {"id": f"legacy:{index}", "method": str(row.get("method") or "cash").lower(),
+             "amount": round(float(row.get("amount") or 0), 2), "source_type": "session_breakdown"}
+            for index, row in enumerate(current.get("payments") or [])
+            if float(row.get("amount") or 0) > 0
+        ]
     if not payment_rows:
-        raise HTTPException(status_code=409, detail="No collected payment rows were found for this bill.")
+        raise HTTPException(status_code=409, detail="No payment breakdown was found for this bill.")
 
     if body.scope == "payment_row":
         if not body.payment_id:
@@ -8608,24 +8627,52 @@ async def correct_bill_payment(
             raise HTTPException(status_code=400, detail="Do not send payment_id when correcting the whole bill.")
         selected_rows = payment_rows
 
-    # Never silently turn a credit balance into collected money or vice versa.
-    # This guard also catches mixed split bills where some amount is already on Khata.
-    if any(str(row.get("method") or "").lower() == "credit" for row in selected_rows):
-        raise HTTPException(status_code=409, detail="This payment is Customer Credit. Correct it through the Khata-aware correction flow.")
+    credit_rows = [row for row in selected_rows if str(row.get("method") or "").lower() == "credit"]
+    credit_invoice = None
+    if credit_rows:
+        credit_invoice_id = current.get("credit_invoice_id")
+        if not credit_invoice_id:
+            raise HTTPException(status_code=409, detail="The bill's credit invoice reference is missing; reconcile this bill manually.")
+        credit_invoice = await db.customer_credit_invoices.find_one(
+            {"id": credit_invoice_id, "customer_id": current.get("credit_customer_id")}, {"_id": 0}
+        )
+        if not credit_invoice:
+            raise HTTPException(status_code=409, detail="The linked Khata invoice was not found.")
+        credit_amount_paise = sum(_money_to_paise(row.get("amount", 0)) for row in credit_rows)
+        if credit_amount_paise != int(credit_invoice.get("amount_paise", 0) or 0):
+            raise HTTPException(status_code=409, detail="This bill has a split or partially reconciled credit balance. It needs manual Khata reconciliation.")
+        if int(credit_invoice.get("remaining_paise", 0) or 0) != int(credit_invoice.get("amount_paise", 0) or 0):
+            raise HTTPException(status_code=409, detail="This credit has already been partly settled or adjusted. Reverse its linked Khata transactions before changing the method.")
+        linked_activity = await db.customer_ledger.find_one({
+            "customer_id": current.get("credit_customer_id"),
+            "$or": [
+                {"type": "advance_applied", "invoice_id": credit_invoice_id},
+                {"type": "payment_received", "allocations.invoice_id": credit_invoice_id},
+            ],
+        }, {"_id": 1})
+        if linked_activity:
+            raise HTTPException(status_code=409, detail="This credit invoice has linked Khata payments or advance allocations and cannot be safely reclassified automatically.")
 
-    selected_ids = {row["id"] for row in selected_rows}
+    if body.new_method == "credit" and credit_rows:
+        raise HTTPException(status_code=409, detail="The selected payment already contains Customer Credit. Choose a non-credit method to reverse it, or correct the original credit separately.")
+
+    if body.new_method == "credit" and not credit_rows:
+        if not body.credit_customer_id:
+            raise HTTPException(status_code=400, detail="Select an existing Credit Management customer.")
+        if any(str(row.get("method") or "").lower() == "credit" for row in payment_rows):
+            raise HTTPException(status_code=409, detail="This bill already contains a credit payment. Correct the credit row separately.")
+
+    selected_ids = {row["id"] for row in selected_rows if not str(row.get("id", "")).startswith("legacy:")}
     now_value = iso(now_utc())
     correction = {
-        "id": str(uuid.uuid4()),
-        "scope": body.scope,
-        "payment_ids": list(selected_ids),
+        "id": str(uuid.uuid4()), "scope": body.scope,
+        "payment_ids": [row.get("id") for row in selected_rows],
         "from_methods": sorted({str(row.get("method") or "cash").lower() for row in selected_rows}),
         "to_method": body.new_method,
+        "credit_customer_id": body.credit_customer_id if body.new_method == "credit" else None,
         "amount": round(sum(float(row.get("amount") or 0) for row in selected_rows), 2),
-        "reason": body.reason.strip(),
-        "corrected_at": now_value,
-        "corrected_by": user.get("id"),
-        "corrected_by_name": user.get("name", ""),
+        "reason": body.reason.strip(), "corrected_at": now_value,
+        "corrected_by": user.get("id"), "corrected_by_name": user.get("name", ""),
     }
 
     async with await client.start_session() as mongo_session:
@@ -8636,37 +8683,154 @@ async def correct_bill_payment(
             )
             if not latest:
                 raise HTTPException(status_code=409, detail="Bill changed while correcting payment. Reload and try again.")
-            live_rows = await db.payments.find(
-                {"id": {"$in": list(selected_ids)}, "session_id": current["id"]},
-                {"_id": 0}, session=mongo_session,
-            ).to_list(1000)
-            if len(live_rows) != len(selected_ids):
-                raise HTTPException(status_code=409, detail="Payment rows changed. Reload the bill before correcting it.")
-            if any(str(row.get("method") or "").lower() == "credit" for row in live_rows):
-                raise HTTPException(status_code=409, detail="Customer Credit rows cannot be reclassified as collected payments.")
 
-            await db.payments.update_many(
-                {"id": {"$in": list(selected_ids)}, "session_id": current["id"]},
-                {"$set": {"method": body.new_method, "corrected_at": now_value,
-                          "corrected_by": user.get("id"), "correction_id": correction["id"]}},
-                session=mongo_session,
-            )
+            if selected_ids:
+                live_rows = await db.payments.find(
+                    {"id": {"$in": list(selected_ids)}, "session_id": current["id"]},
+                    {"_id": 0}, session=mongo_session,
+                ).to_list(1000)
+                if len(live_rows) != len(selected_ids):
+                    raise HTTPException(status_code=409, detail="Payment rows changed. Reload the bill before correcting it.")
+                await db.payments.update_many(
+                    {"id": {"$in": list(selected_ids)}, "session_id": current["id"]},
+                    {"$set": {"method": body.new_method, "corrected_at": now_value,
+                              "corrected_by": user.get("id"), "correction_id": correction["id"]}},
+                    session=mongo_session,
+                )
 
-            # Rebuild the session's visible split-payment breakdown from the
-            # authoritative payment documents, retaining any existing credit rows.
-            all_live_rows = await db.payments.find(
+            # Legacy rows and credit rows live in the session breakdown. Update
+            # that source as well; never rely solely on db.payments.
+            updated_breakdown = []
+            for index, row in enumerate(latest.get("payments") or []):
+                selected_legacy_indexes = [int(str(x["id"]).split(":")[1]) for x in selected_rows if str(x.get("id", "")).startswith("legacy:")]
+                selected_real_ids = {str(x.get("id")) for x in selected_rows if not str(x.get("id", "")).startswith("legacy:")}
+                row_id = str(row.get("id") or "")
+                should_change = (
+                    (legacy_rows and index in selected_legacy_indexes)
+                    or (row_id and row_id in selected_real_ids)
+                    or (str(row.get("method") or "").lower() == "credit" and bool(credit_rows))
+                )
+                updated_breakdown.append({**row, "method": body.new_method} if should_change else row)
+
+            if body.new_method == "credit" and not credit_rows:
+                customer = await _khata_customer_or_404(body.credit_customer_id, mongo_session)
+                credit_amount_paise = sum(_money_to_paise(row.get("amount", 0)) for row in selected_rows)
+                if credit_amount_paise <= 0:
+                    raise HTTPException(status_code=400, detail="Selected payment amount must be greater than zero.")
+                credit_invoice_id = str(uuid.uuid4())
+                credit_reference = _khata_ref("CRD")
+                credit_invoice = {
+                    "id": credit_invoice_id,
+                    "credit_reference": credit_reference,
+                    "customer_id": body.credit_customer_id,
+                    "source_type": "bill_payment_correction",
+                    "source_invoice_no": invoice_no,
+                    "source_session_id": current["id"],
+                    "session_game_type": current.get("game_type"),
+                    "table_number": current.get("table_number"),
+                    "customer_name_at_time": customer.get("name", ""),
+                    "amount_paise": credit_amount_paise,
+                    "remaining_paise": credit_amount_paise,
+                    "status": "open",
+                    "idempotency_key": f"bill-payment-correction:{correction['id']}",
+                    "created_at": now_value,
+                    "created_by": user.get("id"),
+                    "created_by_name": user.get("name", ""),
+                    "correction_id": correction["id"],
+                }
+                await db.customer_credit_invoices.insert_one(credit_invoice, session=mongo_session)
+                await db.customer_ledger.insert_one({
+                    "id": str(uuid.uuid4()),
+                    "transaction_id": credit_reference,
+                    "customer_id": body.credit_customer_id,
+                    "type": "credit_add",
+                    "amount_paise": credit_amount_paise,
+                    "invoice_id": credit_invoice_id,
+                    "session_id": current["id"],
+                    "invoice_no": invoice_no,
+                    "table_number": current.get("table_number"),
+                    "game_type": current.get("game_type"),
+                    "sequence": 1,
+                    "reason": body.reason.strip(),
+                    "correction_id": correction["id"],
+                    "created_at": now_value,
+                    "created_by": user.get("id"),
+                    "created_by_name": user.get("name", ""),
+                }, session=mongo_session)
+                await db.sessions.update_one(
+                    {"id": current["id"], "invoice_no": invoice_no},
+                    {"$set": {"credit_customer_id": body.credit_customer_id,
+                              "credit_customer_name": customer.get("name", ""),
+                              "credit_invoice_id": credit_invoice_id,
+                              "credit_reference": credit_reference,
+                              "credit_remaining": _paise_to_money(credit_amount_paise)}},
+                    session=mongo_session,
+                )
+                correction["credit_invoice_id"] = credit_invoice_id
+                correction["credit_reference"] = credit_reference
+                await _khata_refresh_account(body.credit_customer_id, mongo_session)
+                await invalidate_app_cache_namespace("credit")
+
+            if credit_rows:
+                invoice_id = credit_invoice["id"]
+                amount_paise = int(credit_invoice.get("amount_paise", 0) or 0)
+                changed = await db.customer_credit_invoices.update_one(
+                    {"id": invoice_id, "remaining_paise": amount_paise, "status": {"$in": ["open", "partial"]}},
+                    {"$set": {"remaining_paise": 0, "status": "reversed",
+                              "reversed_paise": amount_paise, "reversed_at": now_value,
+                              "reversed_by": user.get("id"), "reversal_reason": body.reason.strip(),
+                              "reversal_correction_id": correction["id"]}},
+                    session=mongo_session,
+                )
+                if changed.modified_count != 1:
+                    raise HTTPException(status_code=409, detail="Khata invoice changed during correction. Reload and retry.")
+                await db.customer_ledger.insert_one({
+                    "id": str(uuid.uuid4()), "transaction_id": _khata_ref("REV"),
+                    "customer_id": current["credit_customer_id"], "type": "reversal",
+                    "amount_paise": amount_paise, "invoice_id": invoice_id,
+                    "session_id": current["id"], "reason": body.reason.strip(),
+                    "correction_id": correction["id"], "created_at": now_value,
+                    "created_by": user.get("id"), "created_by_name": user.get("name", ""),
+                }, session=mongo_session)
+                customer_doc = await db.customers.find_one(
+                    {"id": current["credit_customer_id"]}, {"_id": 0, "name": 1}, session=mongo_session
+                )
+                new_payment_id = str(uuid.uuid4())
+                await db.payments.insert_one({
+                    "id": new_payment_id, "source_type": "bill_payment_correction",
+                    "source_id": current["id"], "session_id": current["id"],
+                    "invoice_no": invoice_no, "amount": _paise_to_money(amount_paise),
+                    "method": body.new_method, "notes": f"Reclassified from Customer Credit. {body.reason.strip()}",
+                    "table_number": current.get("table_number", ""),
+                    "customer_name": (customer_doc or {}).get("name", ""),
+                    "created_at": now_value, "correction_id": correction["id"],
+                }, session=mongo_session)
+                await _khata_refresh_account(current["credit_customer_id"], mongo_session)
+                await invalidate_app_cache_namespace("credit")
+
+            # Rebuild totals from payment documents, then include the session's
+            # remaining credit breakdown for mixed-payment bills.
+            all_rows = await db.payments.find(
                 {"session_id": current["id"], "source_type": {"$ne": "customer_credit_payment"}},
                 {"_id": 0}, session=mongo_session,
             ).to_list(1000)
             totals = {}
-            for row in all_live_rows:
+            for row in all_rows:
                 method = str(row.get("method") or "cash").lower()
                 totals[method] = round(totals.get(method, 0.0) + float(row.get("amount") or 0), 2)
-            credit_rows = [dict(row) for row in (latest.get("payments") or [])
-                           if str(row.get("method") or "").lower() == "credit"]
+            if legacy_rows:
+                totals = {}
+                for row in updated_breakdown:
+                    method = str(row.get("method") or "cash").lower()
+                    totals[method] = round(totals.get(method, 0.0) + float(row.get("amount") or 0), 2)
+            else:
+                # Retain credit only when it was not the selected row.
+                for row in updated_breakdown:
+                    method = str(row.get("method") or "").lower()
+                    if method == "credit" and not credit_rows:
+                        totals[method] = round(totals.get(method, 0.0) + float(row.get("amount") or 0), 2)
             breakdown = [{"method": method, "amount": amount} for method, amount in totals.items() if amount > 0.005]
-            breakdown.extend(credit_rows)
-            methods = {str(row.get("method") or "").lower() for row in breakdown if float(row.get("amount") or 0) > 0.005}
+            methods = {row["method"] for row in breakdown}
             primary_method = "split" if len(methods) > 1 else (next(iter(methods)) if methods else None)
             await db.sessions.update_one(
                 {"id": current["id"], "invoice_no": invoice_no, "status": "completed"},
@@ -8676,7 +8840,6 @@ async def correct_bill_payment(
             )
 
     await invalidate_app_cache_namespace("financial_reports")
-    # Dashboard caches are maintained separately from the shared app cache.
     if redis_client is not None:
         try:
             await redis_client.delete(

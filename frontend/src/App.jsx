@@ -78,7 +78,7 @@ export default function App() {
       <Route path="/staff" element={<Protected perm="view_staff"><Staff /></Protected>} />
       <Route path="/bill/:id" element={<Bill />} />
       <Route path="/bill-invoice/:invoice_no" element={<Bill />} />
-      <Route path="/bills" element={<Protected perm="view_sessions"><BillsLayout /></Protected>}>
+      <Route path="/bills" element={<Protected perm="view_bills"><BillsLayout /></Protected>}>
         <Route index element={<BillsRegister />} />
         <Route path="search" element={<BillsRegister />} />
         <Route path="history" element={<Navigate to="/bills/search" replace />} />

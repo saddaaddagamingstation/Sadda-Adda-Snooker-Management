@@ -25,6 +25,10 @@ const PERMISSION_CATEGORIES = [
     { key: "memberships_delete_member", label: "Delete members", desc: "Remove a member record" },
     { key: "memberships_manage_packages", label: "Manage packages", desc: "Create, edit, activate or delete packages" },
   ] },
+  { key: "view_packages", label: "Packages", desc: "Access package catalogue and sales", children: [
+    { key: "packages_manage", label: "Manage packages", desc: "Create, edit, activate or delete packages" },
+    { key: "packages_sell", label: "Sell packages", desc: "Create package sales" },
+  ] },
   { key: "view_sessions", label: "Sessions", desc: "Access the Sessions page and session history", children: [
     { key: "sessions_start", label: "Start sessions", desc: "Start a new table or game session" },
     { key: "sessions_pause", label: "Pause sessions", desc: "Pause an active session" },
@@ -34,6 +38,10 @@ const PERMISSION_CATEGORIES = [
     { key: "sessions_clear", label: "Clear sessions", desc: "Permanently delete session records and details" },
     { key: "sessions_add_snacks", label: "Add snacks to sessions", desc: "Add items to an active session" },
     { key: "sessions_remove_snacks", label: "Remove snacks from sessions", desc: "Remove items from an active session" },
+  ] },
+  { key: "view_bills", label: "Bills", desc: "Access the Bills register and individual bill details", children: [
+    { key: "bills_revise", label: "Revise bills", desc: "Change eligible completed bills" },
+    { key: "bills_record_payment", label: "Correct / record bill payments", desc: "Correct payment methods or record additional payment during bill revision" },
   ] },
   { key: "view_snacks", label: "Snacks", desc: "Access snacks, drinks and categories", children: [
     { key: "snacks_create", label: "Create snacks", desc: "Add products to the menu" },

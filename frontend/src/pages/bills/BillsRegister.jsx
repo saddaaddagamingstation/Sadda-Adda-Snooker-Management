@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Search, Download, Pencil, Plus, RefreshCw, History } from "lucide-react";
+import { Search, Download, Eye, Pencil, Plus, RefreshCw, History } from "lucide-react";
 import { toast } from "sonner";
 import api, { inr } from "@/lib/api";
+import { useAuth } from "@/lib/auth";
 
 export default function Bills() {
   const navigate = useNavigate();
+  const { can } = useAuth();
+  const canReviseBills = can("bills_revise");
+  const canRecordBillPayments = can("bills_record_payment");
   const [query, setQuery] = useState("");
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -31,6 +35,10 @@ export default function Bills() {
   const [correctionScope, setCorrectionScope] = useState("whole_bill");
   const [correctionPaymentId, setCorrectionPaymentId] = useState("");
   const [correctionMethod, setCorrectionMethod] = useState("upi");
+  const [correctionCreditQuery, setCorrectionCreditQuery] = useState("");
+  const [correctionCreditCustomers, setCorrectionCreditCustomers] = useState([]);
+  const [correctionCreditCustomerId, setCorrectionCreditCustomerId] = useState("");
+  const [correctionCreditLoading, setCorrectionCreditLoading] = useState(false);
   const [correctionReason, setCorrectionReason] = useState("");
   const [correctionLoading, setCorrectionLoading] = useState(false);
 
@@ -54,14 +62,16 @@ export default function Bills() {
   useEffect(() => { search(""); }, []);
 
   useEffect(() => {
+    if (!canReviseBills) return undefined;
     let active = true;
     api.get("/bills/snack-options")
       .then(({ data }) => { if (active) setSnackCatalogue(Array.isArray(data) ? data : []); })
       .catch((error) => toast.error(error.response?.data?.detail || "Could not load snack menu"));
     return () => { active = false; };
-  }, []);
+  }, [canReviseBills]);
 
   const openEdit = (bill) => {
+    if (!canReviseBills) return toast.error("You do not have permission to revise bills.");
     if (!bill.is_current) return toast.error("Only the latest bill can be edited.");
     setSelected(bill);
     setSnacks((bill.snacks || []).map((x) => {
@@ -80,7 +90,7 @@ export default function Bills() {
   };
 
   useEffect(() => {
-    if (!selected || additionalPaymentMethod !== "credit") return;
+    if (!selected || additionalPaymentMethod !== "credit" || !canRecordBillPayments) return;
     let active = true;
     setCreditCustomersLoading(true);
     api.get("/bills/credit-customers", { params: { search: creditCustomerQuery, limit: 50 } })
@@ -88,7 +98,7 @@ export default function Bills() {
       .catch((error) => toast.error(error.response?.data?.detail || "Could not load credit customers"))
       .finally(() => { if (active) setCreditCustomersLoading(false); });
     return () => { active = false; };
-  }, [selected, additionalPaymentMethod, creditCustomerQuery]);
+  }, [selected, additionalPaymentMethod, creditCustomerQuery, canRecordBillPayments]);
 
   const updateSnack = (index, key, value) => setSnacks((items) => items.map((item, i) => {
     if (i !== index) return item;
@@ -121,9 +131,11 @@ export default function Bills() {
 
 
   const openPaymentCorrection = async (bill) => {
+    if (!canRecordBillPayments) return toast.error("You do not have permission to correct bill payments.");
     if (!bill.is_current) return toast.error("Only the latest bill can be corrected.");
     setCorrectionBill(bill); setCorrectionRows([]); setCorrectionScope("whole_bill");
     setCorrectionPaymentId(""); setCorrectionReason(""); setCorrectionMethod("upi");
+    setCorrectionCreditQuery(""); setCorrectionCreditCustomers([]); setCorrectionCreditCustomerId("");
     setCorrectionLoading(true);
     try {
       const { data } = await api.get(`/bills/${encodeURIComponent(bill.invoice_no)}/payment-correction-options`);
@@ -137,15 +149,29 @@ export default function Bills() {
     } finally { setCorrectionLoading(false); }
   };
 
+  useEffect(() => {
+    if (!correctionBill || correctionMethod !== "credit" || !canRecordBillPayments) return undefined;
+    let active = true;
+    setCorrectionCreditLoading(true);
+    api.get("/bills/credit-customers", { params: { search: correctionCreditQuery, limit: 50 } })
+      .then(({ data }) => { if (active) setCorrectionCreditCustomers(Array.isArray(data) ? data : []); })
+      .catch((error) => toast.error(error.response?.data?.detail || "Could not load credit customers"))
+      .finally(() => { if (active) setCorrectionCreditLoading(false); });
+    return () => { active = false; };
+  }, [correctionBill, correctionMethod, correctionCreditQuery, canRecordBillPayments]);
+
   const savePaymentCorrection = async () => {
+    if (!canRecordBillPayments) return toast.error("You do not have permission to correct bill payments.");
     if (!correctionBill) return;
     if (correctionScope === "payment_row" && !correctionPaymentId) return toast.error("Select a payment row.");
+    if (correctionMethod === "credit" && !correctionCreditCustomerId) return toast.error("Select a Khata customer.");
     if (!correctionReason.trim()) return toast.error("Enter a reason for the correction.");
     setCorrectionLoading(true);
     try {
       const { data } = await api.post(`/bills/${encodeURIComponent(correctionBill.invoice_no)}/correct-payment`, {
         scope: correctionScope, payment_id: correctionScope === "payment_row" ? correctionPaymentId : null,
-        new_method: correctionMethod, reason: correctionReason.trim(),
+        new_method: correctionMethod, credit_customer_id: correctionMethod === "credit" ? correctionCreditCustomerId : null,
+        reason: correctionReason.trim(),
       });
       toast.success(`Payment corrected: ${inr(data?.correction?.amount || 0)} reclassified as ${correctionMethod.toUpperCase()}`);
       setCorrectionBill(null);
@@ -155,6 +181,8 @@ export default function Bills() {
   };
 
   const saveRevision = async () => {
+    if (!canReviseBills) return toast.error("You do not have permission to revise bills.");
+    if (additionalDuePreview > 0.005 && !canRecordBillPayments) return toast.error("This revision requires additional payment permission.");
     if (!selected) return;
     if (Number(fixedMinutes) < 0 || Number(customMinutes) < 0 || Number(customAmount) < 0 || snacks.some((x) => !String(x.name || "").trim() || Number(x.quantity) < 0 || Number(x.price) < 0)) return toast.error("Check time, snack details and amounts.");
     if (Number(fixedMinutes) > 0 && !revisionOptions.fixed_options.some((x) => Number(x.duration_minutes) === Number(fixedMinutes))) return toast.error("Select a configured fixed duration.");
@@ -167,7 +195,7 @@ export default function Bills() {
       toast.success(`New bill generated: ${data.invoice_no}`);
       setSelected(null);
       await search("");
-      navigate(`/bill/${data.id}`, { state: { autoDownload: true } });
+      navigate(`/bill-invoice/${encodeURIComponent(data.invoice_no)}`, { state: { autoDownload: true } });
     } catch (error) { toast.error(error.response?.data?.detail || "Could not revise bill"); }
     finally { setSaving(false); }
   };
@@ -184,7 +212,7 @@ export default function Bills() {
     </form>
     <div className="rounded-2xl border border-[#262626] overflow-hidden bg-[#111]">
       <div className="p-4 border-b border-[#262626] flex items-center gap-2"><History className="w-4 h-4 text-green-400"/><span className="font-semibold">Bill history</span><span className="text-xs text-gray-500">{visibleRows.length} records</span></div>
-      {loading ? <div className="p-8 text-center text-gray-400">Loading bills…</div> : visibleRows.length === 0 ? <div className="p-8 text-center text-gray-500">No bills found.</div> : <div className="overflow-x-auto"><table className="w-full text-sm"><thead className="text-gray-500 bg-[#171717]"><tr>{["Bill number","Customer","Date","Amount","Status","Actions"].map((x) => <th key={x} className="text-left p-3 font-semibold">{x}</th>)}</tr></thead><tbody>{visibleRows.map((bill) => <tr key={`${bill.invoice_no}-${bill.id || bill.archived_at}`} className="border-t border-[#242424]"><td className="p-3 font-mono">{bill.invoice_no}</td><td className="p-3">{bill.customer_name || "Walk-in"}</td><td className="p-3 text-gray-400">{bill.ended_at ? new Date(bill.ended_at).toLocaleDateString("en-IN") : "—"}</td><td className="p-3 font-semibold">{inr(bill.grand_total || 0)}</td><td className="p-3"><span className={`text-xs rounded-full px-2 py-1 ${bill.is_current ? "bg-green-500/10 text-green-400" : "bg-amber-500/10 text-amber-300"}`}>{bill.bill_status}</span></td><td className="p-3"><div className="flex gap-2"><button title="Download bill" onClick={() => navigate(`/bill-invoice/${encodeURIComponent(bill.invoice_no)}`, { state: { autoDownload: true } })} className="p-2 rounded-lg bg-[#202020] hover:bg-[#303030]"><Download className="w-4 h-4"/></button>{bill.is_current && <><button title="Correct payment method" onClick={() => openPaymentCorrection(bill)} className="px-2 py-2 rounded-lg bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 text-xs">Correct payment</button><button title="Edit bill" onClick={() => openEdit(bill)} className="p-2 rounded-lg bg-[#202020] hover:bg-[#303030]"><Pencil className="w-4 h-4"/></button></>}</div></td></tr>)}</tbody></table></div>}
+      {loading ? <div className="p-8 text-center text-gray-400">Loading bills…</div> : visibleRows.length === 0 ? <div className="p-8 text-center text-gray-500">No bills found.</div> : <div className="overflow-x-auto"><table className="w-full text-sm"><thead className="text-gray-500 bg-[#171717]"><tr>{["Bill number","Customer","Date","Amount","Status","Actions"].map((x) => <th key={x} className="text-left p-3 font-semibold">{x}</th>)}</tr></thead><tbody>{visibleRows.map((bill) => <tr key={`${bill.invoice_no}-${bill.id || bill.archived_at}`} className="border-t border-[#242424]"><td className="p-3 font-mono">{bill.invoice_no}</td><td className="p-3">{bill.customer_name || "Walk-in"}</td><td className="p-3 text-gray-400">{bill.ended_at ? new Date(bill.ended_at).toLocaleDateString("en-IN") : "—"}</td><td className="p-3 font-semibold">{inr(bill.grand_total || 0)}</td><td className="p-3"><span className={`text-xs rounded-full px-2 py-1 ${bill.is_current ? "bg-green-500/10 text-green-400" : "bg-amber-500/10 text-amber-300"}`}>{bill.bill_status}</span></td><td className="p-3"><div className="flex gap-2"><button type="button" title="View bill" aria-label={`View bill ${bill.invoice_no}`} onClick={() => navigate(`/bill-invoice/${encodeURIComponent(bill.invoice_no)}`)} className="p-2 rounded-lg bg-[#202020] hover:bg-[#303030]"><Eye className="w-4 h-4"/></button><button type="button" title="Download bill" aria-label={`Download bill ${bill.invoice_no}`} onClick={() => navigate(`/bill-invoice/${encodeURIComponent(bill.invoice_no)}`, { state: { autoDownload: true } })} className="p-2 rounded-lg bg-[#202020] hover:bg-[#303030]"><Download className="w-4 h-4"/></button>{bill.is_current && <>{canRecordBillPayments && <button title="Correct payment method" onClick={() => openPaymentCorrection(bill)} className="px-2 py-2 rounded-lg bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 text-xs">Correct payment</button>}{canReviseBills && <button title="Edit bill" onClick={() => openEdit(bill)} className="p-2 rounded-lg bg-[#202020] hover:bg-[#303030]"><Pencil className="w-4 h-4"/></button>}</>}</div></td></tr>)}</tbody></table></div>}
     </div>
 
     {correctionBill && <div className="fixed inset-0 z-[60] bg-black/75 p-3 sm:p-8 overflow-y-auto"><div className="max-w-xl mx-auto my-8 rounded-2xl border border-[#333] bg-[#151515] p-5 sm:p-7 space-y-4">
@@ -192,11 +220,12 @@ export default function Bills() {
       {correctionLoading && correctionRows.length === 0 ? <p className="text-sm text-gray-400">Loading payment records…</p> : <>
       <label className="block text-sm text-gray-300">Correction scope<select value={correctionScope} onChange={(e) => setCorrectionScope(e.target.value)} className="mt-1 w-full h-10 rounded-lg bg-[#0c0c0c] border border-[#333] px-3 text-white"><option value="whole_bill">Entire bill</option><option value="payment_row">One payment row only</option></select></label>
       {correctionScope === "payment_row" && <label className="block text-sm text-gray-300">Payment row<select value={correctionPaymentId} onChange={(e) => setCorrectionPaymentId(e.target.value)} className="mt-1 w-full h-10 rounded-lg bg-[#0c0c0c] border border-[#333] px-3 text-white"><option value="">Select payment row</option>{correctionRows.map((row, index) => <option key={row.id} value={row.id}>#{index + 1} · {String(row.method || "cash").toUpperCase()} · {inr(row.amount || 0)}</option>)}</select></label>}
-      <div className="rounded-lg border border-[#303030] bg-[#0d0d0d] p-3 space-y-2"><div className="text-xs text-gray-400">Existing collected payments</div>{correctionRows.length ? correctionRows.map((row, index) => <div key={row.id || index} className="flex justify-between text-sm"><span className="capitalize">{row.method} <span className="text-gray-500">{row.source_type === "customer_credit_payment" ? "(credit repayment)" : ""}</span></span><strong>{inr(row.amount || 0)}</strong></div>) : <p className="text-xs text-gray-500">No collected payment rows found.</p>}</div>
-      <label className="block text-sm text-gray-300">Correct method<select value={correctionMethod} onChange={(e) => setCorrectionMethod(e.target.value)} className="mt-1 w-full h-10 rounded-lg bg-[#0c0c0c] border border-[#333] px-3 text-white"><option value="cash">Cash</option><option value="upi">UPI</option><option value="card">Card</option><option value="bank">Bank transfer</option></select></label>
+      <div className="rounded-lg border border-[#303030] bg-[#0d0d0d] p-3 space-y-2"><div className="text-xs text-gray-400">Recorded bill payment breakdown</div>{correctionRows.length ? correctionRows.map((row, index) => <div key={row.id || index} className="flex justify-between text-sm"><span className="capitalize">{row.method} <span className="text-gray-500">{row.source_type === "customer_credit_payment" ? "(credit repayment)" : ""}</span></span><strong>{inr(row.amount || 0)}</strong></div>) : <p className="text-xs text-gray-500">No collected payment rows found.</p>}</div>
+      <label className="block text-sm text-gray-300">Correct method<select value={correctionMethod} onChange={(e) => { setCorrectionMethod(e.target.value); setCorrectionCreditCustomerId(""); }} className="mt-1 w-full h-10 rounded-lg bg-[#0c0c0c] border border-[#333] px-3 text-white"><option value="cash">Cash</option><option value="upi">UPI</option><option value="card">Card</option><option value="bank">Bank transfer</option><option value="credit">Credit (Khata)</option></select></label>
+      {correctionMethod === "credit" && <div className="space-y-2 rounded-lg border border-amber-700/30 bg-[#0d0d0d] p-3"><label className="block text-sm text-gray-300">Search Khata customer<input value={correctionCreditQuery} onChange={(e) => setCorrectionCreditQuery(e.target.value)} placeholder="Name, mobile or customer code" className="mt-1 w-full h-10 rounded-lg bg-[#151515] border border-[#333] px-3 text-white" /></label><label className="block text-sm text-gray-300">Select customer<select value={correctionCreditCustomerId} onChange={(e) => setCorrectionCreditCustomerId(e.target.value)} className="mt-1 w-full h-10 rounded-lg bg-[#151515] border border-[#333] px-3 text-white"><option value="">{correctionCreditLoading ? "Loading customers…" : "Select Khata customer"}</option>{correctionCreditCustomers.map((customer) => <option key={customer.id} value={customer.id}>{customer.name} · {customer.mobile || customer.customer_code || "No mobile"}</option>)}</select></label><p className="text-xs text-amber-300">The selected amount will be added to this customer's outstanding Khata balance. No money will be recorded as received.</p></div>}
       <label className="block text-sm text-gray-300">Reason for correction<input value={correctionReason} onChange={(e) => setCorrectionReason(e.target.value)} maxLength={500} placeholder="e.g. Customer paid by UPI, but Cash was selected" className="mt-1 w-full h-10 rounded-lg bg-[#0c0c0c] border border-[#333] px-3 text-white"/></label>
-      <p className="text-xs text-amber-300">Customer Credit is not available in this screen yet because it requires Khata ledger reconciliation. Existing credit entries will not be silently reclassified.</p>
-      <div className="flex justify-end gap-2 pt-2 border-t border-[#303030]"><button type="button" onClick={() => setCorrectionBill(null)} className="h-10 px-4 rounded-lg border border-[#333]">Cancel</button><button type="button" disabled={correctionLoading || !correctionRows.length} onClick={savePaymentCorrection} className="h-10 px-5 rounded-lg bg-amber-700 hover:bg-amber-600 font-semibold disabled:opacity-50">{correctionLoading ? "Saving…" : "Confirm correction"}</button></div>
+      <p className="text-xs text-amber-300">An untouched Customer Credit entry can be reclassified and reversed in Khata. Credit already settled partly, paid against, or offset by advance requires manual reconciliation and will be blocked.</p>
+      <div className="flex justify-end gap-2 pt-2 border-t border-[#303030]"><button type="button" onClick={() => setCorrectionBill(null)} className="h-10 px-4 rounded-lg border border-[#333]">Cancel</button><button type="button" disabled={correctionLoading || !correctionRows.length || (correctionMethod === "credit" && (!correctionCreditCustomerId || correctionCreditLoading))} onClick={savePaymentCorrection} className="h-10 px-5 rounded-lg bg-amber-700 hover:bg-amber-600 font-semibold disabled:opacity-50">{correctionLoading ? "Saving…" : "Confirm correction"}</button></div>
       </>}</div></div>}
     {selected && <div className="fixed inset-0 z-50 bg-black/70 p-3 sm:p-8 overflow-y-auto"><div className="max-w-3xl mx-auto my-6 rounded-2xl border border-[#333] bg-[#151515] p-5 sm:p-7 space-y-5"><div className="flex justify-between gap-3"><div><h2 className="text-xl font-bold">Revise {selected.invoice_no}</h2><p className="text-xs text-gray-400 mt-1">Saving creates a new invoice number. This version stays in bill history.</p></div><button onClick={() => setSelected(null)} className="text-gray-400">✕</button></div>
       <div className="flex items-center gap-2">
@@ -235,7 +264,11 @@ export default function Bills() {
       </div>
              </>}
        {revisionStep === 2 && <>
-       <section className="rounded-xl border border-[#303030] bg-[#0d0d0d] p-4 space-y-3">
+       {!canRecordBillPayments ? <section className="rounded-xl border border-amber-700/40 bg-amber-950/20 p-4 space-y-2">
+         <div className="font-semibold text-amber-300">Payment permission not granted</div>
+         <p className="text-sm text-gray-300">You can revise bill details, but you cannot record or correct payments. This revision can only be saved if it does not create any additional amount due.</p>
+         <div className="flex justify-between text-sm"><span className="text-gray-400">Estimated additional amount due</span><strong>{inr(additionalDuePreview)}</strong></div>
+       </section> : <section className="rounded-xl border border-[#303030] bg-[#0d0d0d] p-4 space-y-3">
         <div className="font-semibold">Payment for additional amount</div>
         <p className="text-xs text-gray-400">Only the increase in this revised bill is collected here. Previous payments remain unchanged.</p>
         <div className="grid sm:grid-cols-2 gap-3">
@@ -264,7 +297,7 @@ export default function Bills() {
           {creditCustomersLoading && <p className="text-xs text-gray-500">Loading customers…</p>}
           <p className="text-xs text-gray-500">The additional amount will be added to this customer's Khata ledger, not recorded as cash received.</p>
         </div>}
-      </section>
+      </section>}
              </>}
        <div className="flex justify-between gap-2 pt-3 border-t border-[#303030]">
          <div>{revisionStep === 2 && <button type="button" onClick={() => setRevisionStep(1)} className="h-10 px-4 rounded-lg border border-[#333]">Back to bill changes</button>}</div>
@@ -272,7 +305,7 @@ export default function Bills() {
            <button type="button" onClick={() => setSelected(null)} className="h-10 px-4 rounded-lg border border-[#333]">Cancel</button>
            {revisionStep === 1
              ? <button type="button" onClick={() => setRevisionStep(2)} className="h-10 px-5 rounded-lg bg-green-700 hover:bg-green-600 font-semibold">Next: Payment</button>
-             : <button type="button" disabled={saving} onClick={saveRevision} className="h-10 px-5 rounded-lg bg-green-700 hover:bg-green-600 font-semibold disabled:opacity-50">{saving ? "Generating…" : "Generate new bill"}</button>}
+             : <button type="button" disabled={saving || (additionalDuePreview > 0.005 && !canRecordBillPayments)} onClick={saveRevision} className="h-10 px-5 rounded-lg bg-green-700 hover:bg-green-600 font-semibold disabled:opacity-50">{saving ? "Generating…" : "Generate new bill"}</button>}
          </div>
        </div>
     </div></div>}

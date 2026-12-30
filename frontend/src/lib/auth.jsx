@@ -32,6 +32,7 @@ const PERMISSION_PARENT = {
   tables_create: "view_tables",
   tables_edit: "view_tables",
   tables_delete: "view_tables",
+  tables_recreate_qr: "view_tables",
 
   ps5_create_booking: "view_ps5",
   ps5_cancel_booking: "view_ps5",
@@ -45,6 +46,9 @@ const PERMISSION_PARENT = {
   memberships_manage_packages: "view_memberships",
   packages_manage: "view_packages",
   packages_sell: "view_packages",
+
+  bills_revise: "view_bills",
+  bills_record_payment: "view_bills",
 
   sessions_start: "view_sessions",
   sessions_pause: "view_sessions",
@@ -139,11 +143,14 @@ const PERMISSION_KEYS = [
   "view_reports",
   "view_settings",
   "view_credit",
+  "view_packages",
+  "view_bills",
   "view_staff",
 
   "tables_create",
   "tables_edit",
   "tables_delete",
+  "tables_recreate_qr",
 
   "ps5_create_booking",
   "ps5_cancel_booking",
@@ -189,6 +196,12 @@ const PERMISSION_KEYS = [
   "credit_edit_customer",
   "credit_delete_customer",
   "credit_record_payment",
+
+  "packages_manage",
+  "packages_sell",
+
+  "bills_revise",
+  "bills_record_payment",
 ];
 
 const ADMIN_PERMS = Object.fromEntries(
