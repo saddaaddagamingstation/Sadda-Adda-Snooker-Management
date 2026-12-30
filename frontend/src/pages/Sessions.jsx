@@ -534,6 +534,14 @@ export default function Sessions() {
 
   const continueTimer = async (session) => {
     if (!canResume) return;
+    const gameConfig = session.pricing_snapshot?.game_configs?.[session.game_type] || {};
+    const enabledModes = Array.isArray(gameConfig.enabled_modes)
+      ? gameConfig.enabled_modes
+      : ["time_based", "fixed_duration"];
+    if (!enabledModes.includes("time_based")) {
+      toast.error("Continue normally is disabled for this game's pricing.");
+      return;
+    }
     try {
       await api.post(`/sessions/${session.id}/timer/continue`);
       const rateRow = session.pricing_snapshot?.game_configs?.[session.game_type]?.time_based?.players?.[String(session.player_count || (session.game_type === "ps5" ? 1 : 2))] || {};
@@ -1137,14 +1145,23 @@ export default function Sessions() {
                         </button>)}
                       </div>;
                     })()}
-                    {canResume && (
+                    {canResume && (() => {
+                      const gameConfig = sessionTimerPromptTarget.pricing_snapshot?.game_configs?.[sessionTimerPromptTarget.game_type] || {};
+                      // enabled_modes is the authoritative per-game pricing toggle.
+                      // Older snapshots without it retain the previous behaviour.
+                      const enabledModes = Array.isArray(gameConfig.enabled_modes)
+                        ? gameConfig.enabled_modes
+                        : ["time_based", "fixed_duration"];
+                      if (!enabledModes.includes("time_based")) return null;
+                      return (
                       <button onClick={() => continueTimer(sessionTimerPromptTarget)} className="w-full h-11 rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-200 font-semibold">
                         Continue normally · {(() => {
                           const row = sessionTimerPromptTarget.pricing_snapshot?.game_configs?.[sessionTimerPromptTarget.game_type]?.time_based?.players?.[String(sessionTimerPromptTarget.player_count || (sessionTimerPromptTarget.game_type === "ps5" ? 1 : 2))] || {};
                           return row.billing_unit === "hour" ? `${inr(row.per_hour || 0)}/hour` : `${inr(row.per_minute || 0)}/minute`;
                         })()}
                       </button>
-                    )}
+                      );
+                    })()}
                     {canEnd && <button onClick={() => endExpiredTimer(sessionTimerPromptTarget)} className="w-full h-11 rounded-xl bg-red-900/50 hover:bg-red-900/70 border border-red-800 text-red-100 font-semibold">
                       Stop and generate bill
                     </button>}

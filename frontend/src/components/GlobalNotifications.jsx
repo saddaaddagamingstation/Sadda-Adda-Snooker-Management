@@ -10,38 +10,59 @@ export default function GlobalNotifications() {
   const [centerAlert, setCenterAlert] = useState(null);
   const repeatTimerRef = useRef(null);
 
-  useEffect(() => {
-    const unlockAudio = async () => {
-      try {
-        const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-        if (!AudioContextClass) return;
-        if (!audioContextRef.current || audioContextRef.current.state === "closed") {
-          audioContextRef.current = new AudioContextClass();
-        }
-        if (audioContextRef.current.state !== "running") await audioContextRef.current.resume();
-      } catch (error) {
-        console.warn("Could not unlock timer alert audio", error);
-      }
-    };
-    window.addEventListener("cueops-unlock-timer-audio", unlockAudio);
-    return () => window.removeEventListener("cueops-unlock-timer-audio", unlockAudio);
-  }, []);
-
-  const playTimerAlertSound = () => {
-    if (localStorage.getItem("cueops_timer_alerts_enabled") === "false") return;
-    if (localStorage.getItem("cueops_timer_alert_sound") === "false") return;
+  // Keep one AudioContext and resume it after a real user gesture. Browsers can
+  // suspend audio after inactivity; requesting resume and immediately returning
+  // drops the alert sound, so playback waits for resume to finish.
+  const getRunningAudioContext = async () => {
     const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-    if (!AudioContextClass) return;
+    if (!AudioContextClass) return null;
+
     try {
       if (!audioContextRef.current || audioContextRef.current.state === "closed") {
         audioContextRef.current = new AudioContextClass();
       }
+
       const ctx = audioContextRef.current;
       if (ctx.state !== "running") {
-        ctx.resume().catch(() => {});
-        return;
+        await ctx.resume();
       }
-      const startAt = ctx.currentTime;
+
+      return ctx.state === "running" ? ctx : null;
+    } catch (error) {
+      console.warn("Could not resume notification audio", error);
+      return null;
+    }
+  };
+
+  useEffect(() => {
+    const unlockAudio = () => {
+      // This runs directly from a user interaction, satisfying browser
+      // autoplay policies before a WebSocket alert arrives.
+      void getRunningAudioContext();
+    };
+
+    window.addEventListener("cueops-unlock-timer-audio", unlockAudio);
+    window.addEventListener("pointerdown", unlockAudio);
+    window.addEventListener("keydown", unlockAudio);
+    return () => {
+      window.removeEventListener("cueops-unlock-timer-audio", unlockAudio);
+      window.removeEventListener("pointerdown", unlockAudio);
+      window.removeEventListener("keydown", unlockAudio);
+    };
+  }, []);
+
+  const playTimerAlertSound = async () => {
+    if (localStorage.getItem("cueops_timer_alerts_enabled") === "false") return;
+    if (localStorage.getItem("cueops_timer_alert_sound") === "false") return;
+
+    const ctx = await getRunningAudioContext();
+    if (!ctx) {
+      console.warn("Timer alert sound skipped: browser audio is not unlocked.");
+      return;
+    }
+
+    try {
+      const startAt = ctx.currentTime + 0.03;
       [0, 0.22, 0.44].forEach((offset) => {
         const oscillator = ctx.createOscillator();
         const gain = ctx.createGain();
@@ -60,14 +81,15 @@ export default function GlobalNotifications() {
     }
   };
 
-  const playQrOrderSound = () => {
-    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-    if (!AudioContextClass) return;
+  const playQrOrderSound = async () => {
+    const ctx = await getRunningAudioContext();
+    if (!ctx) {
+      console.warn("QR order sound skipped: browser audio is not unlocked.");
+      return;
+    }
+
     try {
-      if (!audioContextRef.current || audioContextRef.current.state === "closed") audioContextRef.current = new AudioContextClass();
-      const ctx = audioContextRef.current;
-      if (ctx.state !== "running") { ctx.resume().catch(() => {}); return; }
-      const startAt = ctx.currentTime;
+      const startAt = ctx.currentTime + 0.03;
       [0, 0.18, 0.36, 0.54].forEach((offset) => {
         const oscillator = ctx.createOscillator();
         const gain = ctx.createGain();
@@ -76,12 +98,15 @@ export default function GlobalNotifications() {
         gain.gain.setValueAtTime(0.0001, startAt + offset);
         gain.gain.exponentialRampToValueAtTime(0.24, startAt + offset + 0.02);
         gain.gain.exponentialRampToValueAtTime(0.0001, startAt + offset + 0.14);
-        oscillator.connect(gain); gain.connect(ctx.destination);
-        oscillator.start(startAt + offset); oscillator.stop(startAt + offset + 0.15);
+        oscillator.connect(gain);
+        gain.connect(ctx.destination);
+        oscillator.start(startAt + offset);
+        oscillator.stop(startAt + offset + 0.15);
       });
-    } catch (error) { console.warn("QR order alert sound failed", error); }
+    } catch (error) {
+      console.warn("QR order alert sound failed", error);
+    }
   };
-
 
   const decodeVapidKey = (key) => {
     const padding = "=".repeat((4 - (key.length % 4)) % 4);
@@ -285,22 +310,7 @@ export default function GlobalNotifications() {
         return;
       }
 
-      if (message.type === "session_ended") {
-        const stableId = alert.session_id || alert.id;
-        const seenKey = `cueops_seen_session_end_${stableId}`;
-        if (stableId && localStorage.getItem(seenKey) === "true") return;
-        if (stableId) localStorage.setItem(seenKey, "true");
 
-        const title = `Session Ended – ${alert.game_type || "Session"}`;
-        const body = [
-          `Table: ${alert.table_number}`,
-          `Customer: ${alert.customer_name}`,
-          `Total: ₹${Number(alert.grand_total || 0).toLocaleString("en-IN")}`,
-        ].join("\n");
-        setCenterAlert({ id: stableId, type: message.type, title, body, alert, repeatCount: 0 });
-        playTimerAlertSound();
-        showDesktopNotification(title, body, `cueops-session-ended-${stableId}`);
-      }
     };
 
     const connect = () => {
@@ -348,22 +358,10 @@ export default function GlobalNotifications() {
   }, [user?.id, can]);
 
   const handleCenterAlertClose = () => {
-    if (!centerAlert) return;
-
-    // Only the final session-ended alert is repeated when staff closes it.
-    // Timer warnings and scheduled-expiry alerts remain one-time alerts.
-    if (centerAlert.type === "session_ended" && centerAlert.repeatCount < 5) {
-      if (repeatTimerRef.current) window.clearTimeout(repeatTimerRef.current);
-      const nextAlert = { ...centerAlert, repeatCount: centerAlert.repeatCount + 1 };
-      setCenterAlert(null);
-      repeatTimerRef.current = window.setTimeout(() => {
-        setCenterAlert(nextAlert);
-        playTimerAlertSound();
-        repeatTimerRef.current = null;
-      }, 10000);
-      return;
+    if (repeatTimerRef.current) {
+      window.clearTimeout(repeatTimerRef.current);
+      repeatTimerRef.current = null;
     }
-
     setCenterAlert(null);
   };
 
@@ -373,11 +371,9 @@ export default function GlobalNotifications() {
       repeatTimerRef.current = null;
     }
     if (centerAlert?.id) {
-      const key = centerAlert.type === "session_ended"
-        ? `cueops_seen_session_end_${centerAlert.id}`
-        : centerAlert.type === "session_time_expired"
-          ? `cueops_seen_session_time_expired_${centerAlert.id}`
-          : `cueops_seen_timer_alert_${centerAlert.id}`;
+      const key = centerAlert.type === "session_time_expired"
+        ? `cueops_seen_session_time_expired_${centerAlert.id}`
+        : `cueops_seen_timer_alert_${centerAlert.id}`;
       localStorage.setItem(key, "true");
     }
     setCenterAlert(null);
@@ -402,11 +398,6 @@ export default function GlobalNotifications() {
           <button type="button" autoFocus onClick={handleCenterAlertSeen} className="h-11 rounded-xl bg-amber-500 font-bold text-black transition hover:bg-amber-400">Seen</button>
           <button type="button" onClick={handleCenterAlertClose} className="h-11 rounded-xl border border-white/20 bg-white/10 font-semibold text-white transition hover:bg-white/15">Close</button>
         </div>
-        {centerAlert.type === "session_ended" && centerAlert.repeatCount > 0 && (
-          <p className="mt-3 text-center text-xs text-gray-400">
-            Reminder {centerAlert.repeatCount} of 5. Close to remind again in 10 seconds.
-          </p>
-        )}
       </div>
     </div>
   ) : null;

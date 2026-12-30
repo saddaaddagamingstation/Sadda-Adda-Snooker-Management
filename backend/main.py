@@ -759,6 +759,10 @@ async def _sync_game_timer(session, now=None):
                 "timer_remaining_seconds": 0,
                 "timer_started_at": None,
                 "timer_expired_at": iso(scheduled_expiry),
+                # Reset the one-time notification marker for this timer block.
+                # Without this, a later fixed block can expire silently after
+                # an earlier block already sent its alert.
+                "timer_expiry_alert_sent": False,
                 "game_billing_segments": segments,
             }
             await db.sessions.update_one({"id": session["id"], "status": "active"}, {"$set": updates})
@@ -4950,7 +4954,7 @@ async def _dispatch_staff_alert_push(message: dict, user_ids=None) -> int:
         return 0
     alert = message.get("alert") or {}
     event_type = message.get("type")
-    if event_type not in {"timer_warning", "session_time_expired", "session_ended"}:
+    if event_type not in {"timer_warning", "session_time_expired"}:
         return 0
     if event_type == "timer_warning":
         title = f"Timer Alert – {alert.get('remaining_display', 'Time remaining')}"
@@ -4958,9 +4962,6 @@ async def _dispatch_staff_alert_push(message: dict, user_ids=None) -> int:
     elif event_type == "session_time_expired":
         title = f"Session Time Expired – {alert.get('game_type', 'Game')}"
         body = f"Table {alert.get('table_number', 'Unknown')} · {alert.get('customer_name', 'Customer')} · Please attend."
-    else:
-        title = f"Session Ended – {alert.get('game_type', 'Session')}"
-        body = f"Table {alert.get('table_number', 'Unknown')} · {alert.get('customer_name', 'Customer')} · Total ₹{alert.get('grand_total', 0)}"
     push_payload = {
         "id": alert.get("id") or alert.get("session_id") or uuid.uuid4().hex,
         "title": title,
@@ -5029,13 +5030,8 @@ class StaffAlertConnections:
                 publish_ms = (time.perf_counter() - publish_started) * 1000
         # Web Push is an independent background channel. Do not block session
         # completion or billing on third-party push service latency.
-        if payload.get("type") in {"timer_warning", "session_time_expired", "session_ended"}:
+        if payload.get("type") in {"timer_warning", "session_time_expired"}:
             asyncio.create_task(_dispatch_staff_alert_push_safely(payload))
-        if payload.get("type") == "session_ended":
-            logger.info(
-                "SESSION_END_SUBTIMING operation=ended_alert_broadcast local_websocket_ms=%.2f redis_publish_ms=%.2f connections=%s",
-                local_ms, publish_ms, len(self.connections),
-            )
 
 
 async def _staff_alert_redis_subscriber():
@@ -5080,22 +5076,6 @@ staff_alert_connections = StaffAlertConnections()
 
 async def _send_timer_alert(alert: dict):
     await staff_alert_connections.broadcast({"type": "timer_warning", "alert": alert})
-
-
-async def _send_session_ended_alert(session: dict):
-    payload = {
-        "type": "session_ended",
-        "alert": {
-            "id": f"session-ended-{session.get('id')}",
-            "session_id": session.get("id"),
-            "game_type": "PS5" if (session.get("game_type") or "").lower() == "ps5" else (session.get("game_type") or "snooker").replace("_", " ").title(),
-            "table_number": session.get("table_number") or "Unknown",
-            "customer_name": session.get("customer_name") or "Customer",
-            "grand_total": session.get("grand_total", 0),
-            "ended_at": session.get("ended_at") or session.get("end_time") or iso(now_utc()),
-        },
-    }
-    await staff_alert_connections.broadcast(payload)
 
 
 async def _send_session_time_expired_alert(session: dict, segment: dict):
@@ -5194,24 +5174,6 @@ async def staff_alerts_websocket(websocket: WebSocket):
         ).sort("created_at", -1).to_list(100)
         for alert in reversed(recent_timer_alerts):
             await websocket.send_json({"type": "timer_warning", "alert": alert})
-
-        recent_ended_sessions = await db.sessions.find(
-            {"status": "completed", "session_ended_alert_sent": True, "ended_at": {"$gte": cutoff}},
-            {"_id": 0, "id": 1, "game_type": 1, "table_number": 1, "customer_name": 1, "grand_total": 1, "ended_at": 1, "end_time": 1},
-        ).sort("ended_at", -1).to_list(100)
-        for session in reversed(recent_ended_sessions):
-            await websocket.send_json({
-                "type": "session_ended",
-                "alert": {
-                    "id": f"session-ended-{session.get('id')}",
-                    "session_id": session.get("id"),
-                    "game_type": "PS5" if (session.get("game_type") or "").lower() == "ps5" else (session.get("game_type") or "snooker").replace("_", " ").title(),
-                    "table_number": session.get("table_number") or "Unknown",
-                    "customer_name": session.get("customer_name") or "Customer",
-                    "grand_total": session.get("grand_total", 0),
-                    "ended_at": session.get("ended_at") or session.get("end_time"),
-                },
-            })
 
         recent_expired_sessions = await db.sessions.find(
             {"status": "active", "timer_mode": "awaiting_decision", "timer_expiry_alert_sent": True, "timer_expired_at": {"$gte": cutoff}},
@@ -6814,16 +6776,6 @@ async def end_session(session_id: str, body: SessionEnd, user=Depends(require_pe
         {"_id": 0}
     )
     _log_end_stage("reload_completed_session")
-    # Atomic marker guarantees the realtime event is broadcast once even if
-    # the end request is retried or two staff devices submit close together.
-    alert_marker = await db.sessions.update_one(
-        {"id": session_id, "status": "completed", "session_ended_alert_sent": {"$ne": True}},
-        {"$set": {"session_ended_alert_sent": True}},
-    )
-    if alert_marker.modified_count:
-        s["session_ended_alert_sent"] = True
-        await _send_session_ended_alert(s)
-    _log_end_stage("ended_alert_marker_and_broadcast")
     await _session_with_details(s)
     _log_end_stage("session_details_enrichment")
     logger.info("SESSION_END_TIMING session_id=%s stage=complete total_ms=%.2f", session_id, (time.perf_counter() - _end_timing_started) * 1000)
@@ -7707,10 +7659,6 @@ async def end_session_to_customer_credit(session_id: str, body: EndSessionToCred
     await invalidate_app_cache_namespace("credit")
     completed = await db.sessions.find_one({"id": session_id}, {"_id": 0})
     await _clear_qr_customer_pin(session_id)
-    marker = await db.sessions.update_one({"id": session_id, "status": "completed", "session_ended_alert_sent": {"$ne": True}}, {"$set": {"session_ended_alert_sent": True}})
-    if marker.modified_count:
-        completed["session_ended_alert_sent"] = True
-        await _send_session_ended_alert(completed)
     return {
         "success": True, "id": session_id, "session_id": session_id, "invoice_no": invoice_no,
         "customer_id": body.customer_id, "customer_name": customer.get("name", ""),
