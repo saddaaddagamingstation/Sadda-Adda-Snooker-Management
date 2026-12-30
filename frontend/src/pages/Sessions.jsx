@@ -855,7 +855,7 @@ export default function Sessions() {
         </div>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <div className="columns-1 lg:columns-2 gap-6">
         {sessions.map((s) => {
           const e = computeBill(
             s.rate_used,
@@ -885,7 +885,7 @@ export default function Sessions() {
             <div
               key={s.id}
               data-testid={`active-session-${s.table_number}`}
-              className={`relative bg-[#141414] border ${timerColor?.border || "border-amber-500/30"} rounded-2xl overflow-hidden ${timerColor?.shadow || "shadow-[0_0_30px_rgba(245,158,11,0.05)]"}`}
+              className={`relative inline-flex w-full break-inside-avoid mb-6 align-top flex-col bg-[#141414] border ${timerColor?.border || "border-amber-500/30"} rounded-2xl overflow-hidden ${timerColor?.shadow || "shadow-[0_0_30px_rgba(245,158,11,0.05)]"}`}
             >
               <div className={`p-6 border-b border-[#262626] flex items-center justify-between gap-4 flex-wrap bg-gradient-to-r ${timerColor?.header || "from-amber-500/5"} to-transparent`}>
                 <div>
@@ -894,10 +894,16 @@ export default function Sessions() {
                     LIVE
                   </div>
                   <div className="text-2xl font-bold mt-1">
-                    Table {s.table_number}{" "}
-                    <span className="text-gray-500 text-base font-normal">
-                      · {s.table?.table_name}
-                    </span>
+                    {String(s.game_type || "").trim().toLowerCase() === "ps5"
+                      ? s.table_number
+                      : `Table ${s.table_number}`}
+                    {String(s.game_type || "").trim().toLowerCase() !== "ps5" &&
+                      s.table?.table_name &&
+                      s.table.table_name !== s.table_number && (
+                        <span className="text-gray-500 text-base font-normal">
+                          · {s.table.table_name}
+                        </span>
+                      )}
                   </div>
                   <div className="text-sm text-gray-400 mt-1">
                     {s.customer_name || "Walk-in"} · {s.billing_type === "membership" ? `${s.membership_state?.plan || "Membership"} · ${s.membership_state?.member_name || "Member"}` : s.game_timer_enabled ? `${(s.game_type || "snooker").replaceAll("_", " ")} · ${s.player_count ? `${s.player_count} players` : "Package"}${s.rd_selected ? " · R.D." : ""}` : `@${inr(s.rate_used)}/hr`}
@@ -957,7 +963,7 @@ export default function Sessions() {
                 </div>
               )}
               <div className="p-6 grid grid-cols-3 gap-3">
-                <Stat label="Table" value={inr(tableAmount)} />
+                <Stat label={s.game_type === "ps5" ? "PS5" : "Table"} value={inr(tableAmount)} />
                 <Stat label="Snacks" value={inr(snacksAmount)} />
                 <Stat label="Est. Bill" value={inr(bill)} accent="green" />
               </div>
@@ -1011,7 +1017,7 @@ export default function Sessions() {
                 <div className="text-xs uppercase tracking-wider text-gray-500 font-bold mb-2">
                   Snacks ({s.snacks?.length || 0})
                 </div>
-                <div className="snack-list space-y-1.5 max-h-44 overflow-y-auto">
+                <div className="snack-list space-y-1.5 h-auto max-h-44 overflow-y-auto overscroll-contain">
                   {(!s.snacks || s.snacks.length === 0) && (
                     <div key="empty-snacks" className="snack-empty text-sm text-gray-600 italic">
                       No snacks added.
@@ -1045,7 +1051,7 @@ export default function Sessions() {
                   })}
                 </div>
               </div>
-              <div className="p-6 pt-2 flex gap-3 flex-wrap">
+              <div className="mt-auto p-6 pt-2 flex gap-3 flex-wrap">
                 {can("sessions_start") && ["snooker", "mini_snooker", "pool", "ps5"].includes(s.game_type) && <button
                   onClick={() => openPlayerCountEditor(s)}
                   data-testid={`edit-players-${s.table_number}`}
@@ -1113,7 +1119,7 @@ export default function Sessions() {
                 <div className="absolute inset-0 z-[75] bg-black/65 backdrop-blur-sm flex items-center justify-center p-4">
                   <div className="w-full max-w-md rounded-2xl border border-amber-500/40 bg-[#141414] p-6 space-y-4 shadow-2xl">
                     <div className="text-xs uppercase tracking-[0.2em] text-amber-400 font-bold">Timer completed</div>
-                    <h3 className="text-xl font-bold">Table {sessionTimerPromptTarget.table_number} · Continue playing?</h3>
+                    <h3 className="text-xl font-bold">{sessionTimerPromptTarget.game_type === "ps5" ? sessionTimerPromptTarget.table_number : `Table ${sessionTimerPromptTarget.table_number}`} · Continue playing?</h3>
                     <p className="text-sm text-gray-300">
                       The selected time has ended. Billing for this block is frozen. Ask the customer whether they want to stop or continue.
                     </p>
@@ -1175,7 +1181,7 @@ export default function Sessions() {
 
 
       {playerCountTarget && (
-        <Modal title={`Edit players · Table ${playerCountTarget.table_number}`} onClose={() => setPlayerCountTarget(null)}>
+        <Modal title={`Edit players · ${playerCountTarget.game_type === "ps5" ? playerCountTarget.table_number : `Table ${playerCountTarget.table_number}`}`} onClose={() => setPlayerCountTarget(null)}>
           <div className="p-5 space-y-4">
             <p className="text-sm text-gray-400">
               Completed time keeps its original price. The new player rate applies from the moment you save.
@@ -1216,7 +1222,7 @@ export default function Sessions() {
                   : "Daily membership time finished"}
             </h3>
             <p className="text-sm text-gray-300">
-              {exhaustionTarget.membership_state?.member_name || exhaustionTarget.customer_name || "Member"}'s PS5 membership allowance is exhausted on Table {exhaustionTarget.table_number}. The session is paused. Choose a paid PS5 time block or stop and close.
+              {exhaustionTarget.membership_state?.member_name || exhaustionTarget.customer_name || "Member"}'s PS5 membership allowance is exhausted on {exhaustionTarget.table_number}. The session is paused. Choose a paid PS5 time block or stop and close.
             </p>
             <div className="flex gap-3">
               {canResume && exhaustionTarget.game_type === "ps5" && !exhaustionTarget.membership_state?.is_expired && Number(exhaustionTarget.membership_state?.remaining_total_seconds || 0) > 0 && <>
@@ -1262,7 +1268,7 @@ export default function Sessions() {
 
       {addSnack && canAddSnacks && (
         <Modal
-          title={`Add snack · Table ${addSnack.table_number}`}
+          title={`Add snack · ${addSnack.game_type === "ps5" ? addSnack.table_number : `Table ${addSnack.table_number}`}`}
           onClose={() => setAddSnack(null)}
         >
           <SnackPicker
@@ -1406,7 +1412,7 @@ export default function Sessions() {
         >
           <div className="p-5">
             <p className="text-white font-semibold text-base">
-              Clear Table {clearSessionTarget.table_number}?
+              Clear {clearSessionTarget.game_type === "ps5" ? clearSessionTarget.table_number : `Table ${clearSessionTarget.table_number}`}?
             </p>
 
             <p className="text-gray-400 text-sm mt-2 leading-6">
@@ -1953,7 +1959,7 @@ function EndForm({ session, snapshot, onSubmit }) {
         )}
         <div className="grid grid-cols-2 gap-3">
           <Stat label="Duration" value={frozenDisplay} />
-          <Stat label="Table" value={inr(tableAmount)} />
+          <Stat label={session.game_type === "ps5" ? "PS5" : "Table"} value={inr(tableAmount)} />
           <Stat label="Snacks" value={inr(snacksAmount)} />
           <Stat label="Subtotal" value={inr(tableAmount + snacksAmount)} />
         </div>
