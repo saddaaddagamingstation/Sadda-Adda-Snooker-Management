@@ -7916,30 +7916,20 @@ async def dashboard_stats(user=Depends(require_permission("view_dashboard"))):
         ),
     )
 
-    session_ids = [s.get("id") for s in completed_today if s.get("id")]
-    session_payments, credit_recovery_payments, all_credit_payments = await asyncio.gather(
-        timed_dashboard_query(
-            "session_cash_collections",
-            db.payments.find(
-                {"session_id": {"$in": session_ids}, "source_type": {"$ne": "customer_credit_payment"}, "created_at": {"$gte": today_start_iso, "$lt": today_end_iso}},
-                {"_id": 0, "amount": 1},
-            ).to_list(5000),
-        ),
-        timed_dashboard_query(
-            "credit_recovery_collections",
-            db.payments.find(
-                {"source_type": "customer_credit_payment", "session_id": {"$in": [None]}, "created_at": {"$gte": today_start_iso, "$lt": today_end_iso}},
-                {"_id": 0, "amount": 1},
-            ).to_list(5000),
-        ),
-        timed_dashboard_query(
-            "all_credit_collections",
-            db.payments.find(
-                {"source_type": "customer_credit_payment", "created_at": {"$gte": today_start_iso, "$lt": today_end_iso}},
-                {"_id": 0, "amount": 1},
-            ).to_list(5000),
-        ),
+    # All payment documents represent money actually received today. Do not
+    # restrict this query to completed-session IDs: active sessions can receive
+    # payments before they are closed. Credit repayments are included here too.
+    all_payments_today = await timed_dashboard_query(
+        "all_cash_collections_today",
+        db.payments.find(
+            {"created_at": {"$gte": today_start_iso, "$lt": today_end_iso}},
+            {"_id": 0, "amount": 1, "source_type": 1},
+        ).to_list(10000),
     )
+    credit_recovery_payments = [
+        payment for payment in all_payments_today
+        if payment.get("source_type") == "customer_credit_payment"
+    ]
 
     table_revenue_today = round(sum(float(s.get("grand_total", 0) or 0) for s in completed_today), 2)
     table_summary = tables[0] if tables else {}
@@ -7961,23 +7951,29 @@ async def dashboard_stats(user=Depends(require_permission("view_dashboard"))):
     )
     game_revenue_today = round(table_revenue_today - session_snack_revenue, 2)
     today_snacks_revenue = round(session_snack_revenue + food_only_revenue, 2)
-    today_revenue = round(game_revenue_today + today_snacks_revenue + membership_revenue_today, 2)
-
     credit_added_today = round(sum(
         int(x.get("amount_paise", 0) or 0) for x in credit_ledger_today
     ) / 100, 2)
-    credit_recovered_today = round(sum(
-        float(p.get("amount", 0) or 0) for p in credit_recovery_payments
-    ), 2)
+    credit_recovered_today = round(
+        sum(float(p.get("amount", 0) or 0) for p in credit_recovery_payments),
+        2,
+    )
+    # Today Revenue follows the dashboard definition: sales, credit recovered,
+    # and membership payments received today.
+    today_revenue = round(
+        game_revenue_today
+        + today_snacks_revenue
+        + credit_recovered_today
+        + membership_revenue_today,
+        2,
+    )
     cash_collected_today = round(
-        sum(float(p.get("amount", 0) or 0) for p in session_payments)
-        + sum(float(p.get("amount", 0) or 0) for p in membership_payments_today)
+        sum(float(p.get("amount", 0) or 0) for p in all_payments_today)
         + sum(
             float(o.get("final_total", o.get("total", 0)) or 0)
             for o in food_orders_today
             if o.get("billing_type") != "credit"
-        )
-        + sum(float(p.get("amount", 0) or 0) for p in all_credit_payments),
+        ),
         2,
     )
 
