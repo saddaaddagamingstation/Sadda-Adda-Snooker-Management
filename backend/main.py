@@ -7865,9 +7865,9 @@ async def dashboard_stats(user=Depends(require_permission("view_dashboard"))):
         timed_dashboard_query(
             "credit_invoices_today",
             db.customer_credit_invoices.find(
-                {"created_at": {"$gte": today_start_iso, "$lt": today_end_iso}},
-                # Credit Added is the original value of invoices created today,
-                # not the remaining balance after repayments/advance allocations.
+                {"created_at": {"$gte": today_start_iso, "$lt": today_end_iso},
+                 "status": {"$ne": "reversed"}},
+                # Credit Added excludes invoices reversed by a payment correction.
                 {"_id": 0, "amount_paise": 1},
             ).to_list(5000),
         ),
@@ -7880,7 +7880,7 @@ async def dashboard_stats(user=Depends(require_permission("view_dashboard"))):
         "all_cash_collections_today",
         db.payments.find(
             {"created_at": {"$gte": today_start_iso, "$lt": today_end_iso}},
-            {"_id": 0, "amount": 1, "source_type": 1},
+            {"_id": 0, "amount": 1, "source_type": 1, "method": 1, "status": 1},
         ).to_list(10000),
     )
     credit_recovery_payments = [
@@ -7925,7 +7925,12 @@ async def dashboard_stats(user=Depends(require_permission("view_dashboard"))):
         2,
     )
     cash_collected_today = round(
-        sum(float(p.get("amount", 0) or 0) for p in all_payments_today)
+        sum(
+            float(p.get("amount", 0) or 0)
+            for p in all_payments_today
+            if str(p.get("method") or "").lower() != "credit"
+            and str(p.get("status") or "").lower() not in {"reversed", "superseded", "void"}
+        )
         + sum(
             float(o.get("final_total", o.get("total", 0)) or 0)
             for o in food_orders_today
@@ -8520,7 +8525,8 @@ async def bill_payment_correction_options(
         raise HTTPException(status_code=404, detail="Current bill not found. Reload the latest bill.")
 
     rows = await db.payments.find(
-        {"session_id": current["id"], "source_type": {"$ne": "customer_credit_payment"}},
+        {"session_id": current["id"], "source_type": {"$ne": "customer_credit_payment"},
+         "status": {"$nin": ["reversed", "superseded", "void"]}},
         {"_id": 0, "id": 1, "method": 1, "amount": 1, "source_type": 1},
     ).sort("created_at", 1).to_list(1000)
 
@@ -8550,7 +8556,8 @@ async def correct_bill_payment(
         raise HTTPException(status_code=404, detail="Current bill not found. Reload the latest bill.")
 
     payment_rows = await db.payments.find(
-        {"session_id": current["id"], "source_type": {"$ne": "customer_credit_payment"}},
+        {"session_id": current["id"], "source_type": {"$ne": "customer_credit_payment"},
+         "status": {"$nin": ["reversed", "superseded", "void"]}},
         {"_id": 0},
     ).sort("created_at", 1).to_list(1000)
     legacy_rows = not payment_rows
@@ -8634,15 +8641,23 @@ async def correct_bill_payment(
 
             if selected_ids:
                 live_rows = await db.payments.find(
-                    {"id": {"$in": list(selected_ids)}, "session_id": current["id"]},
+                    {"id": {"$in": list(selected_ids)}, "session_id": current["id"],
+                     "status": {"$nin": ["reversed", "superseded", "void"]}},
                     {"_id": 0}, session=mongo_session,
                 ).to_list(1000)
                 if len(live_rows) != len(selected_ids):
                     raise HTTPException(status_code=409, detail="Payment rows changed. Reload the bill before correcting it.")
+                # Keep the original transaction immutable for audit history.
+                # Its status removes it from effective collection totals; the
+                # replacement transaction is written below exactly once.
                 await db.payments.update_many(
-                    {"id": {"$in": list(selected_ids)}, "session_id": current["id"]},
-                    {"$set": {"method": body.new_method, "corrected_at": now_value,
-                              "corrected_by": user.get("id"), "correction_id": correction["id"]}},
+                    {"id": {"$in": list(selected_ids)}, "session_id": current["id"],
+                     "status": {"$nin": ["reversed", "superseded", "void"]}},
+                    {"$set": {"status": "reversed", "reversed_at": now_value,
+                              "reversed_by": user.get("id"),
+                              "reversal_reason": body.reason.strip(),
+                              "correction_id": correction["id"],
+                              "replaced_by_correction": True}},
                     session=mongo_session,
                 )
 
@@ -8740,50 +8755,73 @@ async def correct_bill_payment(
                     "correction_id": correction["id"], "created_at": now_value,
                     "created_by": user.get("id"), "created_by_name": user.get("name", ""),
                 }, session=mongo_session)
-                customer_doc = await db.customers.find_one(
-                    {"id": current["credit_customer_id"]}, {"_id": 0, "name": 1}, session=mongo_session
-                )
-                new_payment_id = str(uuid.uuid4())
-                await db.payments.insert_one({
-                    "id": new_payment_id, "source_type": "bill_payment_correction",
-                    "source_id": current["id"], "session_id": current["id"],
-                    "invoice_no": invoice_no, "amount": _paise_to_money(amount_paise),
-                    "method": body.new_method, "notes": f"Reclassified from Customer Credit. {body.reason.strip()}",
-                    "table_number": current.get("table_number", ""),
-                    "customer_name": (customer_doc or {}).get("name", ""),
-                    "created_at": now_value, "correction_id": correction["id"],
-                }, session=mongo_session)
                 await _khata_refresh_account(current["credit_customer_id"], mongo_session)
                 await invalidate_app_cache_namespace("credit")
 
-            # Rebuild totals from payment documents, then include the session's
-            # remaining credit breakdown for mixed-payment bills.
+            # A correction is a reversal plus one replacement, never a relabel
+            # of the original payment. Credit is represented by its Khata invoice
+            # and the session breakdown, not by a cash-collection payment row.
+            if body.new_method != "credit":
+                replacement_amount = round(sum(float(row.get("amount") or 0) for row in selected_rows), 2)
+                customer_doc = await db.customers.find_one(
+                    {"id": current.get("credit_customer_id")}, {"_id": 0, "name": 1},
+                    session=mongo_session,
+                ) if credit_rows else None
+                await db.payments.insert_one({
+                    "id": str(uuid.uuid4()),
+                    "source_type": "bill_payment_correction",
+                    "source_id": current["id"],
+                    "session_id": current["id"],
+                    "invoice_no": invoice_no,
+                    "amount": replacement_amount,
+                    "method": body.new_method,
+                    "notes": f"Replacement payment after correction. {body.reason.strip()}",
+                    "table_number": current.get("table_number", ""),
+                    "customer_name": (customer_doc or {}).get("name", ""),
+                    "created_at": now_value,
+                    "correction_id": correction["id"],
+                }, session=mongo_session)
+
+            # Rebuild effective non-credit payments from payment documents.
+            # Credit rows are added from the session breakdown exactly once.
             all_rows = await db.payments.find(
-                {"session_id": current["id"], "source_type": {"$ne": "customer_credit_payment"}},
+                {"session_id": current["id"],
+                 "source_type": {"$ne": "customer_credit_payment"},
+                 "status": {"$nin": ["reversed", "superseded", "void"]}},
                 {"_id": 0}, session=mongo_session,
             ).to_list(1000)
             totals = {}
-            for row in all_rows:
-                method = str(row.get("method") or "cash").lower()
-                totals[method] = round(totals.get(method, 0.0) + float(row.get("amount") or 0), 2)
             if legacy_rows:
-                totals = {}
                 for row in updated_breakdown:
                     method = str(row.get("method") or "cash").lower()
                     totals[method] = round(totals.get(method, 0.0) + float(row.get("amount") or 0), 2)
             else:
-                # Retain credit only when it was not the selected row.
-                for row in updated_breakdown:
-                    method = str(row.get("method") or "").lower()
-                    if method == "credit" and not credit_rows:
+                for row in all_rows:
+                    method = str(row.get("method") or "cash").lower()
+                    if method != "credit":
                         totals[method] = round(totals.get(method, 0.0) + float(row.get("amount") or 0), 2)
+                for row in updated_breakdown:
+                    if str(row.get("method") or "").lower() == "credit":
+                        totals["credit"] = round(totals.get("credit", 0.0) + float(row.get("amount") or 0), 2)
             breakdown = [{"method": method, "amount": amount} for method, amount in totals.items() if amount > 0.005]
             methods = {row["method"] for row in breakdown}
             primary_method = "split" if len(methods) > 1 else (next(iter(methods)) if methods else None)
+            session_update = {
+                "payments": breakdown,
+                "payment_method": primary_method,
+                "payment_corrections": list(latest.get("payment_corrections") or []) + [correction],
+            }
+            if credit_rows:
+                session_update.update({
+                    "credit_customer_id": None,
+                    "credit_customer_name": None,
+                    "credit_invoice_id": None,
+                    "credit_reference": None,
+                    "credit_remaining": 0,
+                })
             await db.sessions.update_one(
                 {"id": current["id"], "invoice_no": invoice_no, "status": "completed"},
-                {"$set": {"payments": breakdown, "payment_method": primary_method,
-                          "payment_corrections": list(latest.get("payment_corrections") or []) + [correction]}},
+                {"$set": session_update},
                 session=mongo_session,
             )
 
@@ -8883,6 +8921,7 @@ async def reports(
         {
             "session_id": {"$in": [x.get("id") for x in sessions if x.get("id")]},
             "source_type": {"$ne": "customer_credit_payment"},
+            "status": {"$nin": ["reversed", "superseded", "void"]},
             "created_at": {"$gte": iso(d_start), "$lt": iso(d_end)}
         },
         {"_id": 0}
@@ -10018,6 +10057,7 @@ async def profit_and_loss(period: str = "monthly", start: Optional[str] = None, 
             {
                 "session_id": {"$in": all_trend_session_ids},
                 "source_type": {"$ne": "customer_credit_payment"},
+                "status": {"$nin": ["reversed", "superseded", "void"]},
                 "created_at": {"$gte": trend_start, "$lt": trend_end},
             },
             {"_id": 0, "session_id": 1, "created_at": 1, "amount": 1},
@@ -10172,7 +10212,8 @@ async def report_payments(
             "created_at": {
                 "$gte": iso(d_start),
                 "$lt": iso(d_end)
-            }
+            },
+            "status": {"$nin": ["reversed", "superseded", "void"]},
         },
         {"_id": 0}
     ).sort("created_at", -1).to_list(20000)
