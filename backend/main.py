@@ -5126,6 +5126,19 @@ async def remove_push_subscription(body: dict, user=Depends(require_permission("
     return {"success": True}
 
 
+@api.get("/push/status")
+async def get_push_status(user=Depends(require_permission("view_sessions"))):
+    """Return non-secret diagnostics for the current user's push setup."""
+    configured = bool(webpush is not None and VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY)
+    subscription_count = await db.push_subscriptions.count_documents({"user_id": user["id"]})
+    return {
+        "configured": configured,
+        "pywebpush_available": webpush is not None,
+        "subscription_count": subscription_count,
+        "ready": configured and subscription_count > 0,
+    }
+
+
 @api.post("/push/test")
 async def send_push_test(user=Depends(require_permission("view_sessions"))):
     if webpush is None or not VAPID_PUBLIC_KEY or not VAPID_PRIVATE_KEY:

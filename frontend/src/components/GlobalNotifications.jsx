@@ -115,19 +115,34 @@ export default function GlobalNotifications() {
     return Uint8Array.from([...raw].map((char) => char.charCodeAt(0)));
   };
 
-  const enablePhonePush = async () => {
+  const enablePhonePush = async (showFeedback = true) => {
     if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
       toast.error("Push notifications are not supported by this browser.");
-      return;
+      return false;
     }
+
     try {
-      const permission = await Notification.requestPermission();
-      if (permission !== "granted") {
-        toast.error("Notification permission was not granted. Enable it in your browser settings.");
-        return;
+      let permission = Notification.permission;
+      if (permission === "default") {
+        permission = await Notification.requestPermission();
       }
-      const registration = await navigator.serviceWorker.ready;
+      if (permission !== "granted") {
+        toast.error("Notifications are blocked. Allow them in your browser or device settings, then try again.");
+        return false;
+      }
+
+      // Register explicitly instead of relying only on an earlier page-load
+      // registration. This also recovers when the worker was not ready yet.
+      const registration = await navigator.serviceWorker.register("/service-worker.js", {
+        scope: "/",
+        updateViaCache: "none",
+      });
+      await registration.update().catch(() => {});
+      await navigator.serviceWorker.ready;
+
       const { data } = await api.get("/push/vapid-public-key");
+      if (!data?.public_key) throw new Error("The server did not provide a VAPID public key.");
+
       let subscription = await registration.pushManager.getSubscription();
       if (!subscription) {
         subscription = await registration.pushManager.subscribe({
@@ -135,26 +150,49 @@ export default function GlobalNotifications() {
           applicationServerKey: decodeVapidKey(data.public_key),
         });
       }
+
+      // Always sync the current subscription with the logged-in account.
+      // A localStorage flag is not proof that the server still has it.
       await api.post("/push/subscribe", subscription.toJSON());
       localStorage.setItem("cueops_push_setup_complete", "true");
-      toast.success("Phone notifications enabled on this device.");
+      localStorage.removeItem("cueops_push_setup_dismissed");
+      if (showFeedback) toast.success("Push notifications are enabled on this device.");
+      return true;
     } catch (error) {
-      console.error("Could not enable phone push notifications", error);
-      toast.error(error?.response?.data?.detail || "Could not enable phone notifications. Check HTTPS and server push configuration.");
+      console.error("Could not enable push notifications", error);
+      if (showFeedback) {
+        toast.error(error?.response?.data?.detail || error?.message || "Could not enable notifications. Check HTTPS, VAPID configuration and the service worker.");
+      }
+      return false;
     }
   };
+
+  // If permission was granted earlier, silently re-sync this device's push
+  // subscription after login. Do not trust a localStorage completion flag:
+  // subscriptions can expire or be removed by the browser/OS.
+  useEffect(() => {
+    if (!user?.id || !can("view_sessions") || !("Notification" in window)) return undefined;
+    if (Notification.permission !== "granted") return undefined;
+
+    let cancelled = false;
+    const sync = async () => {
+      if (cancelled) return;
+      await enablePhonePush(false);
+    };
+    void sync();
+    return () => { cancelled = true; };
+  }, [user?.id, can]);
 
   useEffect(() => {
     if (!user?.id || !can("view_sessions")) return undefined;
     if (!("Notification" in window) || Notification.permission !== "default") return undefined;
-    if (localStorage.getItem("cueops_push_setup_complete") === "true" ||
-        localStorage.getItem("cueops_push_setup_dismissed") === "true") return undefined;
+    if (localStorage.getItem("cueops_push_setup_dismissed") === "true") return undefined;
 
     const id = "cueops-enable-phone-push";
     toast.custom(() => (
       <div className="w-[min(390px,calc(100vw-24px))] rounded-xl border border-sky-500/40 bg-[#171a17] p-4 text-white shadow-2xl">
-        <div className="font-bold">Enable phone notifications?</div>
-        <p className="mt-1 text-sm text-gray-300">Receive session and timer alerts even when Cue Ops is in the background.</p>
+        <div className="font-bold">Enable app notifications</div>
+        <p className="mt-1 text-sm text-gray-300">Receive session and timer alerts on this phone or computer, including when Cue Ops is in the background.</p>
         <div className="mt-3 flex gap-2">
           <button type="button" onClick={enablePhonePush} className="flex-1 rounded-lg bg-sky-600 px-3 py-2 text-sm font-semibold">Enable notifications</button>
           <button type="button" onClick={() => { localStorage.setItem("cueops_push_setup_dismissed", "true"); toast.dismiss(id); }} className="rounded-lg bg-white/10 px-3 py-2 text-sm">Later</button>
@@ -234,22 +272,37 @@ export default function GlobalNotifications() {
     let reconnectTimer = null;
     let reconnectDelay = 1000;
 
-    const showDesktopNotification = (title, body, tag) => {
+    const showDesktopNotification = async (title, body, tag) => {
+      // Use the service worker notification API on both mobile and desktop.
+      // The old localStorage === "true" gate silently suppressed notifications
+      // for users who had never manually enabled that legacy setting.
       if (
-        localStorage.getItem("cueops_timer_alert_desktop") === "true" &&
-        "Notification" in window && Notification.permission === "granted"
-      ) {
-        try {
-          const notification = new Notification(title, {
-            body,
-            tag,
-            renotify: false,
-            requireInteraction: true,
-          });
-          notification.onclick = () => { window.focus(); notification.close(); };
-        } catch (error) {
-          console.warn("Desktop alert could not be shown", error);
-        }
+        localStorage.getItem("cueops_timer_alert_desktop") === "false" ||
+        !("Notification" in window) ||
+        Notification.permission !== "granted" ||
+        !("serviceWorker" in navigator)
+      ) return;
+
+      // The service worker owns OS notifications when the page is visible but
+      // not focused (for example, another app/tab is in front). When this tab
+      // is focused, the WebSocket path owns the OS notification. This split
+      // prevents the WebSocket and Push paths from showing duplicates.
+      if (document.visibilityState !== "visible" || !document.hasFocus()) return;
+
+      try {
+        const registration = await navigator.serviceWorker.ready;
+        await registration.showNotification(title, {
+          body,
+          icon: "/logo.webp",
+          badge: "/favicon.webp",
+          tag,
+          renotify: false,
+          requireInteraction: true,
+          vibrate: [200, 100, 200],
+          data: { url: "/sessions", id: tag },
+        });
+      } catch (error) {
+        console.warn("System notification could not be shown", error);
       }
     };
 
