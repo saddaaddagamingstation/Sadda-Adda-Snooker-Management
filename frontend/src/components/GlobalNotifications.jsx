@@ -313,6 +313,28 @@ export default function GlobalNotifications() {
       if (message.type === "qr_snack_order") {
         window.dispatchEvent(new CustomEvent("sadda:qr-snack-order", { detail: alert }));
         showQrOrderToast(alert);
+        const items = (alert.items || []).map((item) => `${item.name} × ${item.quantity}`).join(", ");
+        showDesktopNotification(
+          `New QR Snack Order · Table ${alert.table_number || "Unknown"}`,
+          `${alert.customer_name || "Customer"} · ${items || "New order"} · ₹${Number(alert.total || 0).toFixed(2)}`,
+          `cueops-qr-order-${alert.id}`
+        );
+        return;
+      }
+      if (message.type === "food_order") {
+        window.dispatchEvent(new CustomEvent("sadda:food-order", { detail: alert }));
+        const items = (alert.items || []).map((item) => `${item.name} × ${item.quantity}`).join(", ");
+        const title = "New Food Only Order";
+        const body = `${alert.customer_name || "Customer"} · ${items || "New order"} · ₹${Number(alert.final_total ?? alert.total ?? 0).toFixed(2)}`;
+        toast.custom(() => (
+          <div className="w-[min(390px,calc(100vw-24px))] rounded-xl border border-amber-500/50 bg-[#171a17] p-4 text-white shadow-2xl">
+            <div className="font-bold text-amber-300">{title}</div>
+            <div className="mt-2 text-sm text-gray-300">{body}</div>
+            <div className="mt-3 text-xs text-gray-400">Open Snacks → Orders to review and approve.</div>
+          </div>
+        ), { id: `food-order-${alert.id}`, duration: 12000 });
+        showDesktopNotification(title, body, `cueops-food-order-${alert.id}`);
+        playQrOrderSound();
         return;
       }
       if (message.type === "qr_snack_order_decided") {
@@ -328,8 +350,6 @@ export default function GlobalNotifications() {
         const stableId = alert.timer_block_id || alert.id;
         const seenKey = `cueops_seen_timer_alert_${stableId}`;
         if (stableId && localStorage.getItem(seenKey) === "true") return;
-        if (stableId) localStorage.setItem(seenKey, "true");
-
         const title = `Timer Alert – ${alert.remaining_display} remaining`;
         const body = [
           `Game: ${alert.game_type}`,
@@ -349,8 +369,6 @@ export default function GlobalNotifications() {
         const stableId = alert.id || `session-time-expired-${alert.session_id}`;
         const seenKey = `cueops_seen_session_time_expired_${stableId}`;
         if (stableId && localStorage.getItem(seenKey) === "true") return;
-        if (stableId) localStorage.setItem(seenKey, "true");
-
         const title = `Session Time Expired – ${alert.game_type || "Game"}`;
         const body = [
           `Table: ${alert.table_number || "Unknown"}`,

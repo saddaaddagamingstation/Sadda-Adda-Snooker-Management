@@ -3607,6 +3607,8 @@ async def create_food_order(
         return order
 
     await db.food_orders.insert_one(order.copy())
+    if order_status == "pending":
+        await staff_alert_connections.broadcast({"type": "food_order", "alert": order})
     return order
 
 async def _session_with_details(s):
@@ -4949,19 +4951,28 @@ async def _send_web_push(subscription_doc: dict, payload: dict) -> bool:
 
 
 async def _dispatch_staff_alert_push(message: dict, user_ids=None) -> int:
-    """Send background notifications only to users allowed to view sessions."""
+    """Send background notifications to staff authorized for the relevant workflow."""
     if webpush is None or not VAPID_PUBLIC_KEY or not VAPID_PRIVATE_KEY:
         return 0
     alert = message.get("alert") or {}
     event_type = message.get("type")
-    if event_type not in {"timer_warning", "session_time_expired"}:
+    if event_type not in {"timer_warning", "session_time_expired", "qr_snack_order", "food_order"}:
         return 0
+    required_permission = "view_food_orders" if event_type == "food_order" else "view_sessions"
     if event_type == "timer_warning":
         title = f"Timer Alert – {alert.get('remaining_display', 'Time remaining')}"
         body = f"{alert.get('game_type', 'Game')} · Table {alert.get('table_number', 'Unknown')} · Please inform the customer."
     elif event_type == "session_time_expired":
         title = f"Session Time Expired – {alert.get('game_type', 'Game')}"
         body = f"Table {alert.get('table_number', 'Unknown')} · {alert.get('customer_name', 'Customer')} · Please attend."
+    elif event_type == "qr_snack_order":
+        title = f"New QR Snack Order · Table {alert.get('table_number', 'Unknown')}"
+        items = ", ".join(f"{item.get('name', 'Item')} × {item.get('quantity', 1)}" for item in alert.get("items", []))
+        body = f"{alert.get('customer_name', 'Customer')} · {items or 'New order'} · ₹{alert.get('total', 0)}"
+    else:
+        title = "New Food Only Order"
+        items = ", ".join(f"{item.get('name', 'Item')} × {item.get('quantity', 1)}" for item in alert.get("items", []))
+        body = f"{alert.get('customer_name', 'Customer')} · {items or 'New order'} · ₹{alert.get('final_total', alert.get('total', 0))}"
     push_payload = {
         "id": alert.get("id") or alert.get("session_id") or uuid.uuid4().hex,
         "title": title,
@@ -4973,7 +4984,7 @@ async def _dispatch_staff_alert_push(message: dict, user_ids=None) -> int:
             if event_type == "timer_warning"
             else f"cueops-{event_type}-{alert.get('id') or alert.get('session_id') or 'alert'}"
         ),
-        "url": "/sessions",
+        "url": "/food-orders" if event_type == "food_order" else "/sessions",
         "type": event_type,
     }
     query = {"user_id": {"$in": list(user_ids)}} if user_ids else {}
@@ -4982,7 +4993,7 @@ async def _dispatch_staff_alert_push(message: dict, user_ids=None) -> int:
         return 0
     user_ids_for_subs = list({item.get("user_id") for item in subscriptions if item.get("user_id")})
     users = await db.users.find({"id": {"$in": user_ids_for_subs}}, {"_id": 0, "password_hash": 0}).to_list(len(user_ids_for_subs))
-    allowed = {user.get("id") for user in users if has_permission(user, "view_sessions")}
+    allowed = {user.get("id") for user in users if has_permission(user, required_permission)}
     targets = [item for item in subscriptions if item.get("user_id") in allowed]
     results = await asyncio.gather(*[_send_web_push(item, push_payload) for item in targets], return_exceptions=True)
     return sum(result is True for result in results)
@@ -5036,7 +5047,7 @@ class StaffAlertConnections:
                 publish_ms = (time.perf_counter() - publish_started) * 1000
         # Web Push is an independent background channel. Do not block session
         # completion or billing on third-party push service latency.
-        if payload.get("type") in {"timer_warning", "session_time_expired"}:
+        if payload.get("type") in {"timer_warning", "session_time_expired", "qr_snack_order", "food_order"}:
             asyncio.create_task(_dispatch_staff_alert_push_safely(payload))
 
 
@@ -5234,10 +5245,10 @@ async def staff_alerts_websocket(websocket: WebSocket):
                     },
                 })
 
-        pending_qr_orders = await db.qr_snack_orders.find({"status": "pending"}, {"_id": 0}).sort("created_at", 1).to_list(100)
-        for order in pending_qr_orders:
-            await websocket.send_json({"type": "qr_snack_order", "alert": order})
-
+        if has_permission(user, "view_sessions"):
+            pending_qr_orders = await db.qr_snack_orders.find({"status": "pending"}, {"_id": 0}).sort("created_at", 1).to_list(100)
+            for order in pending_qr_orders:
+                await websocket.send_json({"type": "qr_snack_order", "alert": order})
         while True:
             # Keep the connection alive and detect disconnected clients.
             await websocket.receive_text()
@@ -5257,8 +5268,9 @@ def _timer_alert_remaining(session, segment, now):
     if segment.get("started_at") and not session.get("is_paused"):
         elapsed += _dt_seconds_since(segment.get("started_at"), now)
     remaining = max(0, int(math.ceil(duration - elapsed)))
-    threshold = min(duration * 0.25, 10 * 60)
-    return remaining, threshold
+    # The warning is a single exact 05:00 event. A block that starts at
+    # five minutes or less must never generate this warning.
+    return remaining, 300 if duration > 300 else None
 
 
 async def _scan_timer_alerts_once():
@@ -5289,9 +5301,10 @@ async def _scan_timer_alerts_once():
                 session["timer_expiry_alert_sent"] = True
                 await _send_session_time_expired_alert(session, segment)
 
-        # Existing near-expiry warnings remain unchanged.
+        # Send one warning only on the exact 05:00 observation. Blocks that
+        # began at <= 05:00 are excluded by _timer_alert_remaining.
         remaining, threshold = _timer_alert_remaining(session, segment, now)
-        if remaining is None or remaining > threshold:
+        if remaining is None or threshold is None or remaining != 300:
             continue
         alert = {
             "id": str(uuid.uuid4()), "timer_block_id": segment["id"],
