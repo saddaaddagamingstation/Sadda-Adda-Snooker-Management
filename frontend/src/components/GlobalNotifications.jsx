@@ -399,11 +399,41 @@ export default function GlobalNotifications() {
         connect();
       }
     };
+    const handleTimerSegmentExtended = async (event) => {
+      const { sessionId, previousTimerBlockId } = event.detail || {};
+
+      // Dismiss only the warning for the segment that was just replaced.
+      setCenterAlert((current) => (
+        current?.type === "timer_warning" &&
+        current?.alert?.session_id === sessionId &&
+        current?.alert?.timer_block_id === previousTimerBlockId
+          ? null
+          : current
+      ));
+
+      // Also close its already-displayed OS notification, if the browser
+      // exposes it through the active service-worker registration.
+      if (previousTimerBlockId && "serviceWorker" in navigator) {
+        try {
+          const registration = await navigator.serviceWorker.ready;
+          const notifications = await registration.getNotifications();
+          const oldTag = `cueops-timer-${previousTimerBlockId}`;
+          notifications.forEach((notification) => {
+            if (notification.tag === oldTag) notification.close();
+          });
+        } catch (error) {
+          console.warn("Could not clear superseded timer notification", error);
+        }
+      }
+    };
+
+    window.addEventListener("sadda:timer-segment-extended", handleTimerSegmentExtended);
     window.addEventListener("online", handleOnline);
     connect();
 
     return () => {
       alive = false;
+      window.removeEventListener("sadda:timer-segment-extended", handleTimerSegmentExtended);
       window.removeEventListener("online", handleOnline);
       if (reconnectTimer) window.clearTimeout(reconnectTimer);
       if (socket && socket.readyState < WebSocket.CLOSING) socket.close();

@@ -141,7 +141,7 @@ const removeCategory = async (category) => {
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <div className="text-xs uppercase tracking-[0.25em] text-green-500 font-bold mb-2">Menu</div>
-          <h1 className="text-3xl sm:text-4xl font-bold tracking-tight">Snacks & Drinks</h1>
+          <h1 className="text-3xl sm:text-4xl font-bold tracking-tight">Snacks &amp; Drinks</h1>
           <p className="text-gray-400 mt-2 text-sm">{snacks.length} items on the menu</p>
         </div>
         {(canCreate || canManageCategories) && (
@@ -181,7 +181,7 @@ const removeCategory = async (category) => {
   </div>
 )}
       </div>
-        <div className="flex items-center gap-3 flex-wrap">
+      <div className="flex items-center gap-3 flex-wrap">
          <div className="relative flex-1 min-w-[240px]">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500" />
           <input data-testid="snacks-search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search snacks…" className="w-full h-11 pl-10 pr-4 rounded-lg bg-[#0f0f0f] border border-[#262626] text-white placeholder-gray-600 focus:outline-none focus:border-green-700" />

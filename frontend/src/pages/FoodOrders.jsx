@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import OrdersBoard from "@/pages/OrdersBoard";
 import { Play, RefreshCw, Trash2, UtensilsCrossed } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import api, { inr, formatApiErrorDetail } from "@/lib/api";
@@ -12,6 +13,7 @@ export default function FoodOrders() {
   const canCancel = can("food_orders_cancel");
   const canStartTable = can("food_orders_start_table");
 
+  const [activeView, setActiveView] = useState("board");
   const [orders, setOrders] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -55,6 +57,7 @@ export default function FoodOrders() {
   };
 
   useEffect(() => {
+    if (activeView !== "pending") return undefined;
     void loadOrders();
     const interval = setInterval(() => {
       if (document.visibilityState === "visible") {
@@ -75,7 +78,7 @@ export default function FoodOrders() {
       document.removeEventListener("visibilitychange", refreshWhenVisible);
       window.removeEventListener("focus", refreshWhenVisible);
     };
-  }, []);
+  }, [activeView]);
 
   useEffect(() => {
     const query = customerSearch.trim();
@@ -174,7 +177,12 @@ export default function FoodOrders() {
   return (
     <>
     <div className="space-y-6" data-testid="food-orders-page">
-
+      <div className="flex gap-2 border-b border-[#262626] pb-3" role="tablist" aria-label="Food order views">
+        <button type="button" role="tab" aria-selected={activeView === "board"} onClick={() => setActiveView("board")} className={`px-4 py-2 rounded-lg text-sm font-semibold ${activeView === "board" ? "bg-green-700 text-white" : "bg-[#141414] text-gray-400 hover:text-white"}`}>Orders Board</button>
+        <button type="button" role="tab" aria-selected={activeView === "pending"} onClick={() => setActiveView("pending")} className={`px-4 py-2 rounded-lg text-sm font-semibold ${activeView === "pending" ? "bg-green-700 text-white" : "bg-[#141414] text-gray-400 hover:text-white"}`}>Pending Food Orders</button>
+      </div>
+      {activeView === "board" ? <OrdersBoard /> : <>
+      {/* Existing pending food-order workflow is intentionally preserved below. */}
       {/* Header */}
       <div className="flex items-end justify-between gap-4 flex-wrap">
         <div>
@@ -649,6 +657,7 @@ export default function FoodOrders() {
           </div>
         </div>
       )}
+      </>}
     </div>
   </>
   );

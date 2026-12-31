@@ -561,6 +561,15 @@ export default function Sessions() {
     if (!canExtend) return;
     try {
       await api.post(`/sessions/${session.id}/timer/extend`, { duration_minutes: durationMinutes });
+
+      // Invalidate the previous segment's visible warning immediately.
+      const previousTimerBlockId = [...(session.game_billing_segments || [])]
+        .reverse()
+        .find((segment) => segment.kind === "fixed")?.id;
+      window.dispatchEvent(new CustomEvent("sadda:timer-segment-extended", {
+        detail: { sessionId: session.id, previousTimerBlockId },
+      }));
+
       toast.success(`${durationMinutes}-minute timer started`);
       dismissedTimerPromptIdsRef.current.add(session.id);
       setTimerPromptTargets((current) => current.filter((x) => x.id !== session.id));
@@ -855,7 +864,7 @@ export default function Sessions() {
         </div>
       )}
 
-      <div className="columns-1 lg:columns-2 gap-6">
+      <div className="grid grid-cols-1 lg:grid-cols-2 items-start gap-6">
         {sessions.map((s) => {
           const e = computeBill(
             s.rate_used,
@@ -885,7 +894,7 @@ export default function Sessions() {
             <div
               key={s.id}
               data-testid={`active-session-${s.table_number}`}
-              className={`relative inline-flex w-full break-inside-avoid mb-6 align-top flex-col bg-[#141414] border ${timerColor?.border || "border-amber-500/30"} rounded-2xl overflow-hidden ${timerColor?.shadow || "shadow-[0_0_30px_rgba(245,158,11,0.05)]"}`}
+              className={`relative flex w-full min-w-0 flex-col bg-[#141414] border ${timerColor?.border || "border-amber-500/30"} rounded-2xl overflow-hidden ${timerColor?.shadow || "shadow-[0_0_30px_rgba(245,158,11,0.05)]"}`}
             >
               <div className={`p-6 border-b border-[#262626] flex items-center justify-between gap-4 flex-wrap bg-gradient-to-r ${timerColor?.header || "from-amber-500/5"} to-transparent`}>
                 <div>

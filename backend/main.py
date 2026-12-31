@@ -4966,7 +4966,13 @@ async def _dispatch_staff_alert_push(message: dict, user_ids=None) -> int:
         "id": alert.get("id") or alert.get("session_id") or uuid.uuid4().hex,
         "title": title,
         "body": body,
-        "tag": f"cueops-{event_type}-{alert.get('id') or alert.get('session_id') or 'alert'}",
+        # Use the timer block as the stable notification tag so an extension
+        # can replace or close the superseded block's OS notification.
+        "tag": (
+            f"cueops-timer-{alert.get('timer_block_id') or alert.get('id')}"
+            if event_type == "timer_warning"
+            else f"cueops-{event_type}-{alert.get('id') or alert.get('session_id') or 'alert'}"
+        ),
         "url": "/sessions",
         "type": event_type,
     }
@@ -5186,6 +5192,25 @@ async def staff_alerts_websocket(websocket: WebSocket):
             {"created_at": {"$gte": cutoff}}, {"_id": 0}
         ).sort("created_at", -1).to_list(100)
         for alert in reversed(recent_timer_alerts):
+            # A warning belongs to one fixed billing segment. Do not replay it
+            # after that segment has been superseded by an extension.
+            session_id = alert.get("session_id")
+            timer_block_id = alert.get("timer_block_id")
+            if not session_id or not timer_block_id:
+                continue
+            active_session = await db.sessions.find_one(
+                {"id": session_id, "status": "active", "game_timer_enabled": True},
+                {"_id": 0, "timer_mode": 1, "game_billing_segments": 1},
+            )
+            if not active_session or active_session.get("timer_mode") != "countdown":
+                continue
+            latest_fixed = next(
+                (item for item in reversed(active_session.get("game_billing_segments") or [])
+                 if item.get("kind") == "fixed"),
+                None,
+            )
+            if not latest_fixed or latest_fixed.get("id") != timer_block_id:
+                continue
             await websocket.send_json({"type": "timer_warning", "alert": alert})
 
         recent_expired_sessions = await db.sessions.find(
